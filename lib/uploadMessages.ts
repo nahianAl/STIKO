@@ -1,13 +1,21 @@
 import { MAX_MODEL_LABEL } from './fileFormats.ts';
 /**
- * Copy for the banner both upload screens show when a run left files behind.
+ * Copy for the two places the upload screens tell someone a file didn't go in:
  *
- * Pure (its one import, lib/fileFormats.ts, is pure too) so it can be unit tested under plain `node --test`
- * (lib/useUpload.ts is a React hook) and shared by the new-package page and the
+ * - the "not uploaded" banner both upload screens show when a run left files behind
+ *   (`notUploadedMessage`);
+ * - the red notice under the dropzone when it turns files away before upload
+ *   (`refusalSentence`, `sizeRefusalText`, `unsupportedFormatText`, `formatLargeSize`).
+ *
+ * Pure (its one import, lib/fileFormats.ts, is pure too, and imports stay relative `.ts` ones)
+ * so it can be unit tested under plain `node --test` (lib/useUpload.ts is a React hook, and
+ * components/ui/FileDropzone.tsx a component) and shared by the new-package page and the
  * add-submission drawer rather than copied between them.
- *
- * `blocked` is the hook's `wasBlocked()`: a full plan reads differently to a flaky
- * network, and only the former is fixed by upgrading rather than by trying again.
+ */
+
+/**
+ * The banner's copy. `blocked` is the hook's `wasBlocked()`: a full plan reads differently to a
+ * flaky network, and only the former is fixed by upgrading rather than by trying again.
  */
 export function notUploadedMessage(blocked: boolean): string {
   return blocked
@@ -26,15 +34,22 @@ export interface Refusal {
 }
 
 /**
- * The sentence under the notice's heading. With only format refusals it is the sentence the notice
- * has always shown. Once any file is refused for size, the reasons differ line by line, so each line
- * carries its own and this only says the rest went in.
+ * The sentence under the notice's heading, or null when the heading and the rows say it all.
+ * `added` is how many files that same add accepted: "Everything else was added." is only true
+ * when something was.
+ *
+ * With only format refusals it is the sentence the notice has always shown (minus the tail when
+ * nothing was added). Once any file is refused for size, the reasons differ line by line, so each
+ * line carries its own and this only says the rest went in, or nothing when none did.
  */
-export function refusalSentence(refusals: readonly Refusal[]): string {
-  if (refusals.some((r) => r.reason === 'size')) return 'Everything else was added.';
-  return refusals.length === 1
-    ? "stiko can't open this format yet. Everything else was added."
-    : "stiko can't open these formats yet. Everything else was added.";
+export function refusalSentence(refusals: readonly Refusal[], added: number): string | null {
+  if (refusals.some((r) => r.reason === 'size')) {
+    return added > 0 ? 'Everything else was added.' : null;
+  }
+  const lead = refusals.length === 1
+    ? "stiko can't open this format yet."
+    : "stiko can't open these formats yet.";
+  return added > 0 ? `${lead} Everything else was added.` : lead;
 }
 
 /** Tenths, rounded UP: a file 1 byte over the limit must not read as "100.0 MB". */
@@ -42,10 +57,13 @@ function ceilTenths(n: number): string {
   return (Math.ceil(n * 10) / 10).toFixed(1);
 }
 
-/** A refused file's size in the dropzone's own 1024-based units. */
+/**
+ * A refused file's size in the dropzone's own 1024-based units. The unit is chosen on the ROUNDED
+ * value, so 1023.97 MiB (which rounds up to 1024.0) reads "1.0 GB", never "1024.0 MB".
+ */
 export function formatLargeSize(bytes: number): string {
   const mb = bytes / (1024 * 1024);
-  return mb < 1024 ? `${ceilTenths(mb)} MB` : `${ceilTenths(mb / 1024)} GB`;
+  return Math.ceil(mb * 10) < 1024 * 10 ? `${ceilTenths(mb)} MB` : `${ceilTenths(mb / 1024)} GB`;
 }
 
 /**

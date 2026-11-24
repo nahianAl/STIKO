@@ -100,12 +100,17 @@ export default function FileDropzone({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  // Files refused by the last add, shown until the next one. Drag-drop, the
-  // file picker and the folder picker all funnel through addFiles, so this is
-  // the only gate the feature needs: an unsupported format, or a 3D file over
-  // MAX_MODEL_BYTES. A refused file never reaches onFilesChange, so nothing of
-  // it uploads and no storage is used.
-  const [rejected, setRejected] = useState<Refusal[]>([]);
+  // Files refused by the last add, shown until the next one, with how many that same add
+  // accepted (the notice must not say "Everything else was added." when nothing was). They are
+  // set together so the two can never disagree. Drag-drop, the file picker and the folder
+  // picker all funnel through addFiles, so this is the only gate the feature needs: an
+  // unsupported format, or a 3D file over MAX_MODEL_BYTES. A refused file never reaches
+  // onFilesChange, so nothing of it uploads and no storage is used.
+  const [notice, setNotice] = useState<{ refusals: Refusal[]; added: number }>({
+    refusals: [],
+    added: 0,
+  });
+  const { refusals, added } = notice;
 
   const addFiles = useCallback(
     (newFiles: FileWithPath[]) => {
@@ -119,10 +124,15 @@ export default function FileDropzone({
       for (const f of supported) {
         (isModelTooLarge(f.file.name, f.file.size) ? tooLarge : accepted).push(f);
       }
-      setRejected([
-        ...unsupported.map((f) => ({ name: f.file.name, reason: 'format' as const, bytes: f.file.size })),
-        ...tooLarge.map((f) => ({ name: f.file.name, reason: 'size' as const, bytes: f.file.size })),
-      ]);
+      // Oversized files first: the notice shows 5 rows, and a folder drop with many unsupported
+      // files must not push the one model that needs re-exporting under "+N more".
+      setNotice({
+        refusals: [
+          ...tooLarge.map((f) => ({ name: f.file.name, reason: 'size' as const, bytes: f.file.size })),
+          ...unsupported.map((f) => ({ name: f.file.name, reason: 'format' as const, bytes: f.file.size })),
+        ],
+        added: accepted.length,
+      });
       if (unsupported.length > 0) {
         // Demand data for formats stiko can't open: extensions only, never names. Nothing
         // waits on this and a failure changes nothing for the person uploading. Size
@@ -247,7 +257,8 @@ export default function FileDropzone({
   }
 
   // With a size refusal in the notice, its sentence no longer explains the format lines.
-  const hasSizeRefusal = rejected.some((r) => r.reason === 'size');
+  const hasSizeRefusal = refusals.some((r) => r.reason === 'size');
+  const sentence = refusalSentence(refusals, added);
 
   return (
     <div>
@@ -311,7 +322,7 @@ export default function FileDropzone({
         />
       </div>
 
-      {rejected.length > 0 && (
+      {refusals.length > 0 && (
         <div
           role="alert"
           className="mt-3 rounded-[10px] px-[13px] py-[11px] text-[12.5px]"
@@ -320,13 +331,13 @@ export default function FileDropzone({
           <div className="flex items-start justify-between gap-3">
             <div className="min-w-0">
               <p className="font-bold">
-                {rejected.length === 1
+                {refusals.length === 1
                   ? "1 file can't be added"
-                  : `${rejected.length} files can't be added`}
+                  : `${refusals.length} files can't be added`}
               </p>
-              <p className="mt-[3px] leading-[1.5]">{refusalSentence(rejected)}</p>
+              {sentence !== null && <p className="mt-[3px] leading-[1.5]">{sentence}</p>}
               <ul className="mt-[6px] flex flex-col gap-[2px]">
-                {rejected.slice(0, 5).map((r, i) => {
+                {refusals.slice(0, 5).map((r, i) => {
                   if (r.reason === 'size') {
                     return (
                       <li key={`${r.name}-${i}`} className="font-medium [overflow-wrap:anywhere]">
@@ -361,8 +372,8 @@ export default function FileDropzone({
                     </li>
                   );
                 })}
-                {rejected.length > 5 && (
-                  <li className="opacity-70">+{rejected.length - 5} more</li>
+                {refusals.length > 5 && (
+                  <li className="opacity-70">+{refusals.length - 5} more</li>
                 )}
               </ul>
             </div>
@@ -371,7 +382,7 @@ export default function FileDropzone({
               aria-label="Dismiss"
               onClick={(e) => {
                 e.stopPropagation();
-                setRejected([]);
+                setNotice({ refusals: [], added: 0 });
               }}
               className="shrink-0 opacity-60 transition hover:opacity-100"
             >
