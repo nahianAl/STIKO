@@ -6,8 +6,16 @@ import {
   ACCEPT_ATTRIBUTE,
   adviceFor,
   extensionOf,
+  isModelTooLarge,
   partitionBySupport,
 } from '@/lib/fileFormats';
+import {
+  refusalSentence,
+  sizeRefusalText,
+  unsupportedFormatText,
+  type Refusal,
+} from '@/lib/uploadMessages';
+import { captureClient } from '@/lib/analytics/client';
 
 export interface FileWithPath {
   file: File;
@@ -92,27 +100,49 @@ export default function FileDropzone({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const folderInputRef = useRef<HTMLInputElement>(null);
   const [isDragging, setIsDragging] = useState(false);
-  // Names refused by the last add, shown until the next one. Drag-drop, the
+  // Files refused by the last add, shown until the next one. Drag-drop, the
   // file picker and the folder picker all funnel through addFiles, so this is
-  // the only gate the feature needs.
-  const [rejected, setRejected] = useState<string[]>([]);
+  // the only gate the feature needs: an unsupported format, or a 3D file over
+  // MAX_MODEL_BYTES. A refused file never reaches onFilesChange, so nothing of
+  // it uploads and no storage is used.
+  const [rejected, setRejected] = useState<Refusal[]>([]);
 
   const addFiles = useCallback(
     (newFiles: FileWithPath[]) => {
-      const { accepted, rejected: refused } = partitionBySupport(
+      const { accepted: supported, rejected: unsupported } = partitionBySupport(
         newFiles,
         (f) => f.file.name
       );
-      setRejected(refused.map((f) => f.file.name));
-      if (refused.length > 0) {
+      // The format check runs first, so a file both unsupported and huge is a format refusal.
+      const accepted: FileWithPath[] = [];
+      const tooLarge: FileWithPath[] = [];
+      for (const f of supported) {
+        (isModelTooLarge(f.file.name, f.file.size) ? tooLarge : accepted).push(f);
+      }
+      setRejected([
+        ...unsupported.map((f) => ({ name: f.file.name, reason: 'format' as const, bytes: f.file.size })),
+        ...tooLarge.map((f) => ({ name: f.file.name, reason: 'size' as const, bytes: f.file.size })),
+      ]);
+      if (unsupported.length > 0) {
         // Demand data for formats stiko can't open: extensions only, never names. Nothing
-        // waits on this and a failure changes nothing for the person uploading.
+        // waits on this and a failure changes nothing for the person uploading. Size
+        // refusals are NOT sent here: that table counts formats stiko can't open.
         fetch('/api/uploads/rejected', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ extensions: refused.map((f) => extensionOf(f.file.name)) }),
+          body: JSON.stringify({ extensions: unsupported.map((f) => extensionOf(f.file.name)) }),
           keepalive: true,
         }).catch(() => {});
+      }
+      for (const f of tooLarge) {
+        // How often the limit bites, by format and by how much: the evidence for raising it.
+        // Never the name. The extension is always a 3D format Stiko knows (isModelTooLarge
+        // only matches MODEL_FORMATS), so it can't be a fragment of a file name.
+        captureClient('file_upload_failed', {
+          extension: extensionOf(f.file.name),
+          reason_code: 'too_large',
+          size_mb: Math.round(f.file.size / (1024 * 1024)),
+        });
       }
       if (accepted.length > 0) onFilesChange([...files, ...accepted]);
     },
@@ -216,6 +246,9 @@ export default function FileDropzone({
     if (folder !== null) groupedFiles.push({ folder, items });
   }
 
+  // With a size refusal in the notice, its sentence no longer explains the format lines.
+  const hasSizeRefusal = rejected.some((r) => r.reason === 'size');
+
   return (
     <div>
       <div
@@ -291,27 +324,38 @@ export default function FileDropzone({
                   ? "1 file can't be added"
                   : `${rejected.length} files can't be added`}
               </p>
-              <p className="mt-[3px] leading-[1.5]">
-                stiko can&apos;t open{' '}
-                {rejected.length === 1 ? "this format" : "these formats"} yet.
-                Everything else was added.
-              </p>
+              <p className="mt-[3px] leading-[1.5]">{refusalSentence(rejected)}</p>
               <ul className="mt-[6px] flex flex-col gap-[2px]">
-                {rejected.slice(0, 5).map((name, i) => {
-                  const advice = adviceFor(name);
+                {rejected.slice(0, 5).map((r, i) => {
+                  if (r.reason === 'size') {
+                    return (
+                      <li key={`${r.name}-${i}`} className="font-medium [overflow-wrap:anywhere]">
+                        {r.name}
+                        <span className="ml-1 font-normal">— {sizeRefusalText(r.bytes)}</span>
+                      </li>
+                    );
+                  }
+                  const advice = adviceFor(r.name);
+                  const ext = extensionOf(r.name);
                   return (
                     <li
-                      key={`${name}-${i}`}
-                      className={advice ? 'font-medium [overflow-wrap:anywhere]' : 'truncate font-medium'}
+                      key={`${r.name}-${i}`}
+                      className={
+                        advice || hasSizeRefusal
+                          ? 'font-medium [overflow-wrap:anywhere]'
+                          : 'truncate font-medium'
+                      }
                     >
-                      {name}
+                      {r.name}
                       {advice ? (
                         <span className="ml-1 font-normal">
                           — {advice.app}. {advice.advice}
                         </span>
+                      ) : hasSizeRefusal ? (
+                        <span className="ml-1 font-normal">— {unsupportedFormatText(ext)}</span>
                       ) : (
                         <span className="ml-1 opacity-70">
-                          ({extensionOf(name) ? `.${extensionOf(name)}` : "no extension"})
+                          ({ext ? `.${ext}` : 'no extension'})
                         </span>
                       )}
                     </li>
