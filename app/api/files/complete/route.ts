@@ -10,6 +10,8 @@ import { track } from '@/lib/analytics/server';
 import { extensionOf } from '@/lib/analytics/events';
 import { isDrawingFilename } from '@/lib/drawingConversion';
 import { isPendingCad } from '@/lib/cadConversion';
+import { isModelTooLarge } from '@/lib/fileFormats';
+import { modelTooLargeResponse } from '@/lib/modelSizeGate';
 
 // Step 2: After the client has uploaded to S3, register the file in the DB
 export async function POST(request: NextRequest) {
@@ -105,6 +107,22 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'The upload was not found in storage' }, { status: 400 });
   }
 
+  // The 3D size limit again, on the bytes R2 actually holds. The presign signed the declared
+  // length, but R2 has never been shown to enforce a signed ContentLength, so without this a
+  // script could presign 1 byte, PUT 500 MB and register it. Before the plan check: this is
+  // not a plan limit and must not answer 402. Same steps as the storage refusal below.
+  if (isModelTooLarge(filename, storedSize)) {
+    if (await isRegistered(fileId, storageKey)) {
+      return NextResponse.json({ error: 'This file is already registered' }, { status: 409 });
+    }
+    await deleteUpload(storageKey, filename);
+    await track('file_upload_failed', {
+      userId: session.user.id,
+      properties: { extension: extensionOf(filename), reason_code: 'too_large' },
+    });
+    return modelTooLargeResponse();
+  }
+
   // The plan check again, on the bytes R2 actually holds. The presign check
   // reserves nothing, so without this a script — or several presigns made
   // before any of them completed — could each pass against the same free
@@ -124,10 +142,7 @@ export async function POST(request: NextRequest) {
     if (await isRegistered(fileId, storageKey)) {
       return NextResponse.json({ error: 'This file is already registered' }, { status: 409 });
     }
-    await deleteObjects([
-      storageKey,
-      isOptimizableFilename(filename) ? optimizedVariantKey(storageKey) : null,
-    ]);
+    await deleteUpload(storageKey, filename);
     await track('file_upload_failed', {
       userId: session.user.id,
       properties: { extension: extensionOf(filename), reason_code: 'storage_limit' },
@@ -190,4 +205,13 @@ async function isRegistered(fileId: string, storageKey: string): Promise<boolean
     SELECT 1 FROM files WHERE id = ${fileId} OR storage_key = ${storageKey} LIMIT 1
   `;
   return rows.length > 0;
+}
+
+/** Delete an upload nothing will reference: the object, and its variant when the type has one. */
+async function deleteUpload(storageKey: string, filename: string): Promise<void> {
+  // Deleting a key that does not exist is a no-op, and deleteObjects never throws.
+  await deleteObjects([
+    storageKey,
+    isOptimizableFilename(filename) ? optimizedVariantKey(storageKey) : null,
+  ]);
 }

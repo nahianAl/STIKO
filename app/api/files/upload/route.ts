@@ -7,6 +7,10 @@ import { auth } from '@/lib/auth';
 import { getPackageAccess } from '@/lib/access';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
 import { isDeclaredFileSize } from '@/lib/planLimits';
+import { isModelTooLarge } from '@/lib/fileFormats';
+import { modelTooLargeResponse } from '@/lib/modelSizeGate';
+import { track } from '@/lib/analytics/server';
+import { extensionOf } from '@/lib/analytics/events';
 
 // Step 1: Request a presigned URL for direct S3 upload
 export async function POST(request: NextRequest) {
@@ -17,7 +21,7 @@ export async function POST(request: NextRequest) {
 
   const { versionId, filename, contentType, fileSize } = await request.json();
 
-  if (!versionId || !filename) {
+  if (!versionId || typeof filename !== 'string' || !filename) {
     return NextResponse.json(
       { error: 'versionId and filename are required' },
       { status: 400 }
@@ -29,6 +33,18 @@ export async function POST(request: NextRequest) {
   // Zero is a real size (an empty file) and is signed as ContentLength: 0.
   if (!isDeclaredFileSize(fileSize)) {
     return NextResponse.json({ error: 'fileSize must be a non-negative integer' }, { status: 400 });
+  }
+
+  // 3D files over 100 MB are refused before anything is signed, on every plan: the limit is
+  // what the viewer opens well, not a plan limit, so this is a 413 and never the upgrade
+  // dialog's 402. It needs only the body, so it runs before the version lookup. The dropzone
+  // refuses these first; this is for tabs opened before the limit shipped, and for scripts.
+  if (isModelTooLarge(filename, fileSize)) {
+    await track('file_upload_failed', {
+      userId: session.user.id,
+      properties: { extension: extensionOf(filename), reason_code: 'too_large' },
+    });
+    return modelTooLargeResponse();
   }
 
   // This route used to mint a presigned PUT for anyone who asked, so an
