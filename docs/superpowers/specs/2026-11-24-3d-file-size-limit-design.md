@@ -1,6 +1,6 @@
 # 100 MB limit for 3D files: design
 
-Date: 2026-11-24. Status: approved in conversation and awaiting review of this written spec.
+Date: 2026-11-24. Status: approved; built on feature/3d-size-limit.
 Branch: `feature/3d-size-limit`, worktree `~/Desktop/STIKO-3d-size-limit`, cut from origin/main at ff1980f.
 
 ## Why
@@ -52,16 +52,19 @@ The browser and both routes use these and keep no copy of their own. The module 
 
 The one place where the drop, the file picker and the folder picker all meet is `addFiles`. There, after `partitionBySupport`, the supported files are split again: those where `isModelTooLarge(f.file.name, f.file.size)` is true are refused and never reach `onFilesChange`. Nothing about them uploads, and no storage is used. Both upload screens use this component: `app/new/page.tsx` and `components/portal/NewVersionDrawer.tsx`.
 
-The existing red notice shows both kinds of refusal. Its `rejected` state changes from names to entries `{ name, reason: 'format' | 'size', bytes }`.
+The existing red notice shows both kinds of refusal. Its `rejected` state (names) becomes a `notice` state, `{ refusals, added }`: `refusals` are entries `{ name, reason: 'format' | 'size', bytes }`, and `added` is how many files that same add accepted. Both are set in one state update, so the notice can never show a count that belongs to another add.
 
 - **Heading:** unchanged, "1 file can't be added" or "N files can't be added".
-- **Sentence under it:**
-  - When every refusal is a format refusal, keep today's sentence: "stiko can't open this format yet. Everything else was added." (or "these formats").
-  - When any refusal is a size refusal, use "Everything else was added." Each line gives its own reason.
-- **Line for a size refusal:** **`<name>`** followed by " — `<size>`. 3D files can be up to 100 MB. Export a lighter file, then upload." The size is formatted with the component's own `formatFileSize`, for example "142.3 MB".
+- **Sentence under it** (`refusalSentence(refusals, added)` in `lib/uploadMessages.ts`). "Everything else was added." is only said when something was added, so the sentence depends on `added`, the number of files the same add accepted:
+  - When every refusal is a format refusal and `added` is above 0, keep today's sentence: "stiko can't open this format yet. Everything else was added." (or "these formats").
+  - When every refusal is a format refusal and nothing was added, the same sentence without its tail: "stiko can't open this format yet." (or "stiko can't open these formats yet.").
+  - When any refusal is a size refusal and `added` is above 0, use "Everything else was added." Each line gives its own reason.
+  - When any refusal is a size refusal and nothing was added, there is no sentence at all (the function returns `null` and the line is not rendered): the heading and the rows say it all.
+- **Order of the lines:** size refusals come before format refusals. The notice shows 5 lines, and a folder drop with many unsupported files must not push the one model that needs re-exporting under "+N more".
+- **Line for a size refusal:** **`<name>`** followed by " — `<size>`. 3D files can be up to 100 MB. Export a lighter file, then upload." The size is formatted with `formatLargeSize` in `lib/uploadMessages.ts`, for example "142.3 MB". It rounds up, so a refused file never reads as within the limit (100 MiB plus 1 byte reads "100.1 MB", not "100.0 MB"), and it picks the unit after rounding, so a size just under 1 GiB reads "1.0 GB", never "1024.0 MB".
 - **Line for a format refusal:** unchanged, with the advice or the extension. There is one exception, in the mixed case. When the notice also holds a size refusal, the format sentence above is not shown. A format line with no advice would then give no reason, so it reads **`<name>`** — "stiko can't open .`<ext>` files yet." (or "files with no extension").
 - **A file that is both unsupported and over 100 MB** is a format refusal: the format check runs first.
-- **The cap of 5 lines and "+N more"** apply to the combined list, unchanged.
+- **The cap of 5 lines and "+N more"** apply to the combined list, after the ordering above.
 
 The copy must not suggest compressing the file. Draco- and meshopt-compressed GLBs don't open, because the viewer has no decoders, and ZIP files aren't accepted.
 
@@ -99,7 +102,7 @@ A new `UploadState` would touch `retryFailed`, the publish gate and the "not upl
 
 ### 4. Counting refusals
 
-When the dropzone refuses files for size, it calls `captureClient('file_upload_failed', { extension, reason_code: 'too_large', size_mb })` once per refused file. `extension` goes through `reportableExtension`, and every 3D format is known, so the real extension is kept. `size_mb` is `Math.round(bytes / 1048576)`. No file name is sent.
+When the dropzone refuses files for size, it calls `captureClient('file_upload_failed', { extension, reason_code: 'too_large', size_mb })` once per refused file. `extension` is `extensionOf(file.name)`, not `reportableExtension`. The two are equivalent here: `isModelTooLarge` only matches `MODEL_FORMATS`, all of which are known extensions, so `reportableExtension` would always keep the real extension too. `size_mb` is `Math.round(bytes / 1048576)`. No file name is sent.
 
 `captureClient` holds events until PostHog consent and the keys allow sending. The PostHog keys are not set in production yet, so nothing is sent until they are.
 
