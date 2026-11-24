@@ -58,7 +58,7 @@ The existing red notice shows both kinds of refusal. Its `rejected` state change
 - **Sentence under it:**
   - When every refusal is a format refusal, keep today's sentence: "stiko can't open this format yet. Everything else was added." (or "these formats").
   - When any refusal is a size refusal, use "Everything else was added." Each line gives its own reason.
-- **Line for a size refusal:** **`<name>`** followed by " — `<size>`. 3D files can be up to 100 MB. Export a lighter version, then upload." The size is formatted with the component's own `formatFileSize`, for example "142.3 MB".
+- **Line for a size refusal:** **`<name>`** followed by " — `<size>`. 3D files can be up to 100 MB. Export a lighter file, then upload." The size is formatted with the component's own `formatFileSize`, for example "142.3 MB".
 - **Line for a format refusal:** unchanged, with the advice or the extension. There is one exception, in the mixed case. When the notice also holds a size refusal, the format sentence above is not shown. A format line with no advice would then give no reason, so it reads **`<name>`** — "stiko can't open .`<ext>` files yet." (or "files with no extension").
 - **A file that is both unsupported and over 100 MB** is a format refusal: the format check runs first.
 - **The cap of 5 lines and "+N more"** apply to the combined list, unchanged.

@@ -181,7 +181,7 @@ test('once any file is refused for size, each line gives its own reason', () => 
 test('a too-large file reads its size, the limit and what to do', () => {
   assert.equal(
     sizeRefusalText(150 * MIB),
-    '150.0 MB. 3D files can be up to 100 MB. Export a lighter version, then upload.'
+    '150.0 MB. 3D files can be up to 100 MB. Export a lighter file, then upload.'
   );
 });
 
@@ -279,7 +279,7 @@ export function formatLargeSize(bytes: number): string {
  * GLBs don't open (the viewer has no decoders) and archives aren't accepted.
  */
 export function sizeRefusalText(bytes: number): string {
-  return `${formatLargeSize(bytes)}. 3D files can be up to ${MAX_MODEL_LABEL}. Export a lighter version, then upload.`;
+  return `${formatLargeSize(bytes)}. 3D files can be up to ${MAX_MODEL_LABEL}. Export a lighter file, then upload.`;
 }
 
 /** What follows an unsupported file's name when the notice's sentence no longer says why. */
@@ -952,7 +952,7 @@ const MIB = 1024 * 1024;
   let t = await alertText();
   assert.match(t, /1 file can't be added/);
   assert.match(t, /Everything else was added\./);
-  assert.match(t, /big\.glb— 120\.0 MB\. 3D files can be up to 100 MB\. Export a lighter version, then upload\./);
+  assert.match(t, /big\.glb— 120\.0 MB\. 3D files can be up to 100 MB\. Export a lighter file, then upload\./);
   assert.equal(await listed(), 'set.pdf');
   await page.screenshot({ path: 'size-refusal.png' });
   await clear();
