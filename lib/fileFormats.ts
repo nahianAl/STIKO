@@ -201,6 +201,30 @@ export function isSupportedFilename(filename: string): boolean {
   return SUPPORTED_EXTENSIONS.has(extensionOf(filename));
 }
 
+/**
+ * The largest 3D file Stiko accepts. 100 MiB, so a file Stiko lists as "100.0 MB" (sizes are shown
+ * 1024-based) is the largest that gets in. It is what the viewer opens well, not a plan limit: the
+ * same on every plan, with billing on or off. Checked by the dropzone, the presign and the complete
+ * route; see docs/superpowers/specs/2026-11-24-3d-file-size-limit-design.md.
+ */
+export const MAX_MODEL_BYTES = 100 * 1024 * 1024;
+
+/** The limit as copy says it. */
+export const MAX_MODEL_LABEL = `${MAX_MODEL_BYTES / (1024 * 1024)} MB`;
+
+/**
+ * Whether a file is a 3D format over MAX_MODEL_BYTES. Only 3D files are limited: a 500 MB PDF or
+ * video is not. `models` is for tests; it defaults to the formats this build opens, which includes
+ * every converted CAD format switched on.
+ */
+export function isModelTooLarge(
+  filename: string,
+  bytes: number,
+  models: readonly string[] = MODEL_FORMATS
+): boolean {
+  return bytes > MAX_MODEL_BYTES && models.includes(extensionOf(filename));
+}
+
 /** Split a list in two, preserving input order within each side. */
 export function partitionBySupport<T>(
   files: T[],

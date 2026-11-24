@@ -7,6 +7,9 @@ import {
   adviceFor,
   extensionOf,
   isSupportedFilename,
+  MAX_MODEL_BYTES,
+  MAX_MODEL_LABEL,
+  isModelTooLarge,
   partitionBySupport,
   ACCEPT_ATTRIBUTE,
   formatTables,
@@ -292,4 +295,42 @@ test("Creo's version suffix is read as the real extension", () => {
   assert.equal(extensionOf('.prt.5'), '5');
   assert.equal(extensionOf('a.step.5'), '5');
   assert.equal(extensionOf('a.prt.x'), 'x');
+});
+
+const MIB = 1024 * 1024;
+
+test('a 3D file of exactly 100 MiB is accepted and one byte more is refused', () => {
+  assert.equal(MAX_MODEL_BYTES, 104_857_600);
+  assert.equal(isModelTooLarge('part.glb', 104_857_600), false);
+  assert.equal(isModelTooLarge('part.glb', 104_857_601), true);
+});
+
+test('every 3D format this build opens is limited', () => {
+  for (const ext of MODEL_FORMATS) {
+    assert.equal(isModelTooLarge(`model.${ext}`, MAX_MODEL_BYTES + 1), true, ext);
+  }
+});
+
+test('files that are not 3D are never limited by size', () => {
+  for (const name of ['set.pdf', 'walkthrough.mp4', 'render.png', 'plan.dwg', 'plan.dxf']) {
+    assert.equal(isModelTooLarge(name, 500 * MIB), false, name);
+  }
+});
+
+test('the extension is matched however the name is written', () => {
+  assert.equal(isModelTooLarge('MODEL.GLB', MAX_MODEL_BYTES + 1), true);
+  assert.equal(isModelTooLarge('Rev1.2/assembly.step', MAX_MODEL_BYTES + 1), true);
+  assert.equal(isModelTooLarge('Rev1.2/sheet', MAX_MODEL_BYTES + 1), false);
+});
+
+test('a converted CAD format counts as 3D only while it is switched on', () => {
+  const prtOn = formatTables(['prt']).model;
+  const allOff = formatTables([]).model;
+  // Creo saves versions as name.prt.<n>; extensionOf reads that as prt.
+  assert.equal(isModelTooLarge('bracket.prt.5', MAX_MODEL_BYTES + 1, prtOn), true);
+  assert.equal(isModelTooLarge('bracket.prt.5', MAX_MODEL_BYTES + 1, allOff), false);
+});
+
+test('the limit reads as 100 MB in copy', () => {
+  assert.equal(MAX_MODEL_LABEL, '100 MB');
 });
