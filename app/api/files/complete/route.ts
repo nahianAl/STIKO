@@ -3,7 +3,7 @@ import { sql } from '@/lib/db';
 import { auth } from '@/lib/auth';
 import { getPackageAccess } from '@/lib/access';
 import { isOptimizableFilename, optimizedVariantKey, uploadStorageKey } from '@/lib/storageKeys';
-import { deleteObjects, headObjectSize } from '@/lib/s3';
+import { completeMultipartUpload, deleteObjects, headObjectSize } from '@/lib/s3';
 import { isDeclaredFileSize } from '@/lib/planLimits';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
 import { track } from '@/lib/analytics/server';
@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
 
   const {
     fileId, versionId, filename, storageKey, fileSize, fileType, folderPath,
-    hasOptimizedVariant,
+    hasOptimizedVariant, uploadId,
   } = await request.json();
 
   if (!versionId) {
@@ -78,6 +78,30 @@ export async function POST(request: NextRequest) {
   // without the delete route's permission check or its row-before-bytes order.
   if (await isRegistered(fileId, storageKey)) {
     return NextResponse.json({ error: 'This file is already registered' }, { status: 409 });
+  }
+
+  // Sent in parts: put them together now. The parts are read back from R2, never from the body, and
+  // the key was derived above, so this can only finish an upload this version was given.
+  if (typeof uploadId === 'string' && uploadId) {
+    if (!isDeclaredFileSize(fileSize)) {
+      return NextResponse.json({ error: 'fileSize must be a non-negative integer' }, { status: 400 });
+    }
+    let outcome: Awaited<ReturnType<typeof completeMultipartUpload>>;
+    try {
+      outcome = await completeMultipartUpload(storageKey, uploadId, fileSize);
+    } catch (err) {
+      // Storage had a problem. The parts are still there, so the client's retry can finish the job.
+      console.error('[files/complete] could not assemble the parts', err);
+      return NextResponse.json(
+        { error: 'Could not finish the upload. Please try again.' },
+        { status: 503 }
+      );
+    }
+    if (outcome === 'missing') {
+      return NextResponse.json({ error: 'Some of the upload is missing' }, { status: 400 });
+    }
+    // 'unknown' falls through: it is what a replay sees when the first call assembled the parts and
+    // its answer was lost, and the HEAD below finds the object. If there is none, that says so.
   }
 
   // Record what R2 holds, not what the client says. The PUT URL was signed

@@ -76,6 +76,10 @@ export function routeDecision(pathname: string, isAuthenticated: boolean): Route
   // app and the Webflow marketing site. Returns one boolean. Exact match.
   if (pathname === '/api/geo') return 'pass';
 
+  // The browser reports a page that died here, after the page is gone. Stores a reason code only
+  // and caps itself. Exact match: /api/client-reports beside it needs a session.
+  if (pathname === '/api/client-reports/crash') return 'pass';
+
   if (PUBLIC_PATHS.some((p) => pathname.startsWith(p))) return 'pass';
 
   // /portal/[id] is public (viewer access) — no auth needed

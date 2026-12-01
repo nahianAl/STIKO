@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/Primitives';
 import { useToast } from '@/components/ui/Toast';
 import { useUpload } from '@/lib/useUpload';
-import { notUploadedMessage } from '@/lib/uploadMessages';
+import { notUploadedMessage, publishWithoutLabel, skippedMessage } from '@/lib/uploadMessages';
 import { submissionBadge } from '@/lib/submissionName';
 
 /**
@@ -149,7 +149,9 @@ export function NewVersionDrawer({
       // also require every file to be done; allLanded() reads the hook's ref,
       // which is current on the line after the await.
       if (!ok || !upload.allLanded()) {
-        setError(notUploadedMessage(upload.wasBlocked()));
+        // Skipped files alone are not an error: the person chose them, and the
+        // footer asks before anything is published without them.
+        setError(upload.hasFailedOrBlocked() ? notUploadedMessage(upload.wasBlocked()) : null);
         setBusy(false);
         return;
       }
@@ -161,6 +163,25 @@ export function NewVersionDrawer({
       setBusy(false);
     }
   };
+
+  /** Publish what is in and leave the rest out. Only ever by this click. */
+  const publishWithout = async () => {
+    if (!draftVersionId || !upload.canPublishWithout()) return;
+    upload.releaseUnlanded();
+    setError(null);
+    setBusy(true);
+    try {
+      await finishPublish(draftVersionId);
+    } catch (err) {
+      console.error(err);
+      setError(err instanceof Error ? err.message : 'Something went wrong');
+      setBusy(false);
+    }
+  };
+
+  // Some files are in, some are not, and nothing is moving.
+  const canLeaveRest = !upload.busy && upload.doneCount > 0 && upload.leftCount > 0;
+  const onlySkipped = upload.leftCount > 0 && !upload.anyFailed && !upload.anyBlocked;
 
   const finishPublish = async (versionId: string) => {
     const res = await fetch('/api/versions/publish', {
@@ -198,13 +219,24 @@ export function NewVersionDrawer({
           <Button variant="ghost" onClick={close} disabled={busy}>
             Save as draft
           </Button>
-          <Button onClick={publish} disabled={busy}>
-            {busy
-              ? 'Publishing…'
-              : upload.anyFailed || upload.anyBlocked
-                ? 'Retry failed files'
-                : `Publish submission ${nextVersionNumber}`}
-          </Button>
+          {canLeaveRest && !onlySkipped && (
+            <Button variant="secondary" onClick={publishWithout} disabled={busy}>
+              {publishWithoutLabel(upload.leftCount)}
+            </Button>
+          )}
+          {onlySkipped && !upload.busy ? (
+            <Button onClick={publishWithout} disabled={busy || !canLeaveRest}>
+              {busy ? 'Publishing…' : publishWithoutLabel(upload.leftCount)}
+            </Button>
+          ) : (
+            <Button onClick={publish} disabled={busy}>
+              {busy
+                ? 'Publishing…'
+                : upload.anyFailed || upload.anyBlocked
+                  ? 'Retry failed files'
+                  : `Publish submission ${nextVersionNumber}`}
+            </Button>
+          )}
         </>
       }
     >
@@ -217,7 +249,9 @@ export function NewVersionDrawer({
               <UploadProgressRow
                 key={item.path}
                 item={item}
-                onRetry={async (path) => {
+                onSkip={upload.skip}
+                // A row cannot be re-run while the batch is still being sent.
+                onRetry={upload.running ? undefined : async (path) => {
                   // Deliberately does NOT auto-publish here. `upload` is a fresh
                   // object literal per render, so the old `upload.allDone` check
                   // read a boolean frozen at a render where this row was 'failed'
@@ -231,6 +265,9 @@ export function NewVersionDrawer({
                 }}
               />
             ))}
+            {!upload.busy && upload.skippedCount > 0 && (
+              <Note>{skippedMessage(upload.skippedCount, upload.doneCount)}</Note>
+            )}
           </div>
         ) : (
           <FileDropzone

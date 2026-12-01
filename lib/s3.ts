@@ -1,6 +1,18 @@
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand, HeadObjectCommand } from '@aws-sdk/client-s3';
+import {
+  S3Client,
+  PutObjectCommand,
+  GetObjectCommand,
+  DeleteObjectCommand,
+  HeadObjectCommand,
+  CreateMultipartUploadCommand,
+  UploadPartCommand,
+  ListPartsCommand,
+  CompleteMultipartUploadCommand,
+  AbortMultipartUploadCommand,
+} from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { URL_WINDOW_MS, signingWindowStart } from './urlWindow.ts';
+import { missingParts, partRange, type PartPlan, type StoredPart } from './uploadPlan.ts';
 
 if (!process.env.R2_ACCESS_KEY_ID) throw new Error('R2_ACCESS_KEY_ID is not set');
 if (!process.env.R2_SECRET_ACCESS_KEY) throw new Error('R2_SECRET_ACCESS_KEY is not set');
@@ -17,6 +29,20 @@ export const s3 = new S3Client({
 });
 
 export const BUCKET = process.env.R2_BUCKET_NAME;
+
+/**
+ * Signs part links. Separate from `s3` only to leave out the checksum the SDK otherwise signs in: it
+ * is the checksum of an EMPTY body, because the bytes are not here to be read.
+ */
+const partSigner = new S3Client({
+  region: 'auto',
+  endpoint: process.env.R2_ENDPOINT_URL,
+  credentials: {
+    accessKeyId: process.env.R2_ACCESS_KEY_ID,
+    secretAccessKey: process.env.R2_SECRET_ACCESS_KEY,
+  },
+  requestChecksumCalculation: 'WHEN_REQUIRED',
+});
 
 // Generate a presigned URL for a direct client → R2 PUT upload.
 //
@@ -209,5 +235,99 @@ export async function headObjectSize(storageKey: string): Promise<number | null>
     const status = (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode;
     if (status === 404) return null;
     throw err;
+  }
+}
+
+/** How long part links live. They die sooner, with the upload they belong to. */
+const PART_URL_TTL_S = 12 * 60 * 60;
+
+/**
+ * Start an upload in parts and sign one link per part, each bound to that part's exact length (R2
+ * refuses a body of any other size, verified 2026-12-01), so the parts together can only ever add
+ * up to the size the plan check approved.
+ *
+ * All the links are signed up front rather than on demand: signing is local arithmetic, and a large
+ * file over a slow connection outlives the one-hour link a single PUT gets. A long life is safe
+ * here because the links stop working the moment the upload is completed or aborted.
+ *
+ * An upload nobody finishes is removed by R2 itself after seven days.
+ */
+export async function createMultipartUpload(
+  storageKey: string,
+  contentType: string,
+  fileSize: number,
+  plan: PartPlan
+): Promise<{ uploadId: string; partSize: number; urls: string[] }> {
+  const created = await s3.send(
+    new CreateMultipartUploadCommand({ Bucket: BUCKET, Key: storageKey, ContentType: contentType })
+  );
+  const uploadId = created.UploadId;
+  if (!uploadId) throw new Error('R2 returned no UploadId');
+  const urls = await Promise.all(
+    Array.from({ length: plan.partCount }, (_, i) => {
+      const { start, end } = partRange(i + 1, plan.partSize, fileSize);
+      return getSignedUrl(
+        partSigner,
+        new UploadPartCommand({
+          Bucket: BUCKET,
+          Key: storageKey,
+          UploadId: uploadId,
+          PartNumber: i + 1,
+          ContentLength: end - start,
+        }),
+        { expiresIn: PART_URL_TTL_S }
+      );
+    })
+  );
+  return { uploadId, partSize: plan.partSize, urls };
+}
+
+/**
+ * Put the parts together. 'missing' when storage does not hold every part at its right size, and
+ * 'unknown' when there is no such upload, which includes one this call already finished: the
+ * caller's own look at the stored object tells those two apart.
+ */
+export async function completeMultipartUpload(
+  storageKey: string,
+  uploadId: string,
+  fileSize: number
+): Promise<'completed' | 'missing' | 'unknown'> {
+  try {
+    const listed = await s3.send(
+      new ListPartsCommand({ Bucket: BUCKET, Key: storageKey, UploadId: uploadId })
+    );
+    const parts: StoredPart[] = (listed.Parts ?? []).map((p) => ({
+      partNumber: p.PartNumber ?? 0,
+      size: p.Size ?? -1,
+      etag: p.ETag ?? '',
+    }));
+    if (parts.length === 0 || missingParts(parts, fileSize).length > 0) return 'missing';
+    await s3.send(
+      new CompleteMultipartUploadCommand({
+        Bucket: BUCKET,
+        Key: storageKey,
+        UploadId: uploadId,
+        MultipartUpload: {
+          Parts: parts
+            .sort((a, b) => a.partNumber - b.partNumber)
+            .map((p) => ({ PartNumber: p.partNumber, ETag: p.etag })),
+        },
+      })
+    );
+    return 'completed';
+  } catch (err) {
+    if ((err as { name?: string }).name === 'NoSuchUpload') return 'unknown';
+    throw err;
+  }
+}
+
+/** Throw an unfinished upload's parts away. Best effort, like deleteObjects and for the same reason. */
+export async function abortMultipartUpload(storageKey: string, uploadId: string): Promise<void> {
+  try {
+    await s3.send(
+      new AbortMultipartUploadCommand({ Bucket: BUCKET, Key: storageKey, UploadId: uploadId })
+    );
+  } catch (err) {
+    console.error(`[s3] could not abort multipart upload: ${storageKey}`, err);
   }
 }

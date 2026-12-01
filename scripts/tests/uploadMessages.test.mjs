@@ -11,7 +11,7 @@ test('a batch stopped by a full plan says storage is full and how to recover', (
 test('any other left-behind file keeps the generic retry copy', () => {
   const msg = notUploadedMessage(false);
   assert.match(msg, /Some files didn’t upload/);
-  assert.match(msg, /nothing is published until they all land/);
+  assert.match(msg, /publish without them/);
   assert.doesNotMatch(msg, /Storage is full/);
 });
 

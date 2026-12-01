@@ -16,7 +16,7 @@ import {
 } from '@/components/ui/Primitives';
 import { useToast } from '@/components/ui/Toast';
 import { useUpload } from '@/lib/useUpload';
-import { notUploadedMessage } from '@/lib/uploadMessages';
+import { notUploadedMessage, publishWithoutLabel, skippedMessage } from '@/lib/uploadMessages';
 import { openUpgradeDialog, readPlanLimit } from '@/lib/planLimitClient';
 import { derivePackageName } from '@/lib/design';
 import { companyProfilePath, isCompanyProfileRequired } from '@/lib/kyc/companyGateClient';
@@ -62,6 +62,7 @@ function NewPackage() {
     versionId: string;
   } | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const finishingRef = useRef(false);
   const [retrying, setRetrying] = useState(false);
 
   useEffect(() => {
@@ -208,8 +209,10 @@ function NewPackage() {
 
       if (!ok) {
         // Stay on the uploading screen so the failed rows can be retried. The
-        // version is still a draft, so reviewers have seen nothing.
-        setError(notUploadedMessage(upload.wasBlocked()));
+        // version is still a draft, so reviewers have seen nothing. Skipped
+        // files alone are not an error: the person chose them, and is asked
+        // below before anything is published without them.
+        setError(upload.hasFailedOrBlocked() ? notUploadedMessage(upload.wasBlocked()) : null);
         return;
       }
 
@@ -231,6 +234,10 @@ function NewPackage() {
 
   /** Publish atomically, then invite, then open the package. */
   const finish = async (portalId: string, versionId: string) => {
+    // create() and the buttons below can both get here: every file can have
+    // landed while create() is still waiting on the lighter copies.
+    if (finishingRef.current) return;
+    finishingRef.current = true;
     setPublishing(true);
     const publishRes = await fetch('/api/versions/publish', {
       method: 'POST',
@@ -240,10 +247,12 @@ function NewPackage() {
         changelog: changelog.trim() || 'First submission',
         notify: false, // nobody is on the package yet
       }),
-    });
-    if (!publishRes.ok) {
-      const data = await publishRes.json().catch(() => ({}));
+      // A dropped connection reads as a failed publish, so the button comes back.
+    }).catch(() => null);
+    if (!publishRes?.ok) {
+      const data = (await publishRes?.json().catch(() => null)) ?? {};
       setError(data.error ?? 'Could not publish the submission');
+      finishingRef.current = false;
       setPublishing(false);
       return;
     }
@@ -291,7 +300,7 @@ function NewPackage() {
       // actually be done — allLanded() reads the hook's ref, which is already
       // current here, where `upload.allDone` would still be last render's value.
       if (!ok || !upload.allLanded()) {
-        setError(notUploadedMessage(upload.wasBlocked()));
+        setError(upload.hasFailedOrBlocked() ? notUploadedMessage(upload.wasBlocked()) : null);
         return;
       }
       setError(null);
@@ -299,9 +308,25 @@ function NewPackage() {
     } catch (err) {
       console.error(err);
       setError(err instanceof Error ? err.message : 'Something went wrong');
+      finishingRef.current = false;
       setPublishing(false);
     } finally {
       setRetrying(false);
+    }
+  };
+
+  /** Publish what is in and leave the rest out. Only ever by this click. */
+  const publishWithout = async (portalId: string, versionId: string) => {
+    if (!upload.canPublishWithout()) return;
+    upload.releaseUnlanded();
+    setError(null);
+    try {
+      await finish(portalId, versionId);
+    } catch (err) {
+      console.error(err);
+      setError(err instanceof Error ? err.message : 'Something went wrong');
+      finishingRef.current = false;
+      setPublishing(false);
     }
   };
 
@@ -340,13 +365,16 @@ function NewPackage() {
                 <UploadProgressRow
                   key={item.path}
                   item={item}
-                  onRetry={retryFailed}
+                  // A row cannot be re-run while the batch is still being sent.
+                  onRetry={upload.running ? undefined : retryFailed}
+                  onSkip={publishing ? undefined : upload.skip}
                 />
               ))}
 
               <Note>
-                The submission is published only when every file lands — a failure
-                here never leaves a half-empty S1 for your reviewers.
+                {!upload.busy && upload.skippedCount > 0
+                  ? skippedMessage(upload.skippedCount, upload.doneCount)
+                  : 'Nothing is published until every file lands, or until you choose to publish without the rest. Skip a file that is stuck and the others carry on.'}
               </Note>
 
               {/* Files left behind (a failure, or storage full): re-run just
@@ -357,15 +385,25 @@ function NewPackage() {
                   "Publish and open" below so the two never stack. */}
               {draft &&
                 !upload.allDone &&
-                (retrying ||
-                  (!upload.busy && (upload.anyFailed || upload.anyBlocked))) && (
-                <div className="flex justify-end">
-                  <Button
-                    disabled={retrying || publishing}
-                    onClick={() => retryRemaining(draft.portalId, draft.versionId)}
-                  >
-                    {publishing ? 'Publishing…' : retrying ? 'Retrying…' : 'Retry remaining files'}
-                  </Button>
+                (retrying || (!upload.busy && upload.leftCount > 0)) && (
+                <div className="flex flex-wrap justify-end gap-3">
+                  {!retrying && upload.doneCount > 0 && (
+                    <Button
+                      variant={upload.anyFailed || upload.anyBlocked ? 'secondary' : 'primary'}
+                      disabled={publishing}
+                      onClick={() => publishWithout(draft.portalId, draft.versionId)}
+                    >
+                      {publishing ? 'Publishing…' : publishWithoutLabel(upload.leftCount)}
+                    </Button>
+                  )}
+                  {(retrying || upload.anyFailed || upload.anyBlocked) && (
+                    <Button
+                      disabled={retrying || publishing}
+                      onClick={() => retryRemaining(draft.portalId, draft.versionId)}
+                    >
+                      {retrying ? 'Retrying…' : 'Retry remaining files'}
+                    </Button>
+                  )}
                 </div>
               )}
 

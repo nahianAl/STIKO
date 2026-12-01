@@ -1,6 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
+  shouldOptimize,
   shouldPrepareVariant,
   MAX_OPTIMIZE_BYTES,
   MAX_STEP_BYTES,
@@ -36,4 +38,14 @@ test('the reference file is comfortably inside the STEP cap', () => {
   // 13,748,500 bytes. If a future edit tightens MAX_STEP_BYTES below this, the file that
   // motivated this whole change stops being converted.
   assert.equal(shouldPrepareVariant('Clamp 9inch reach.stp', 13_748_500), true);
+});
+
+// The 2026-09-03 kill switch. Nearly undone on 2026-12-01 by wiring the wrong predicate.
+test('the uploader never tessellates STEP, IGES or BREP in the tab', () => {
+  for (const name of ['m.stp', 'm.step', 'm.igs', 'm.iges', 'm.brep', 'm.obj']) {
+    assert.equal(shouldOptimize(name, 1 * MB), false, name);
+  }
+  assert.equal(shouldOptimize('m.glb', 35 * MB), true);
+  const hook = fs.readFileSync(new URL('../../lib/useUpload.ts', import.meta.url), 'utf8');
+  assert.match(hook, /shouldPrepareVariant: shouldOptimize\b/);
 });
