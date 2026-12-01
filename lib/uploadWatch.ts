@@ -10,6 +10,8 @@ import { deviceDetails } from './sendClientReports.ts';
 import type { UploadItem } from '../components/ui/UploadProgress';
 import type { UploadActivity } from './uploadEngine.ts';
 
+const FIRST_BEAT_MS = 1_500;
+
 let uploading = 0;
 
 function warnBeforeLeaving(e: BeforeUnloadEvent) {
@@ -77,6 +79,10 @@ export function createUploadWatch(items: () => UploadItem[]) {
       startedAt = Date.now();
       window.addEventListener('pagehide', onPageHide);
       timer = setInterval(beat, BEAT_MS);
+      // The first note is written before anything has started moving; this one says what is.
+      setTimeout(() => {
+        if (current !== 'idle') beat();
+      }, FIRST_BEAT_MS);
     }
     if (next === 'idle') {
       if (timer) clearInterval(timer);

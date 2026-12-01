@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { UploadItem } from '@/components/ui/UploadProgress';
-import { prepareViewerVariant, shouldPrepareVariant } from '@/lib/model/runOptimize';
+import { prepareViewerVariant, shouldOptimize } from '@/lib/model/runOptimize';
 import { isDrawingFilename } from '@/lib/drawingConversion';
 import { cadFormatEnabled } from '@/lib/cadConversion';
 import { openUpgradeDialog, readPlanLimit } from '@/lib/planLimitClient';
@@ -79,7 +79,8 @@ export function useUpload() {
         fetch: (input, init) => fetch(input, init),
         requestTimeoutMs: REQUEST_TIMEOUT_MS,
         isOnline: () => navigator.onLine,
-        shouldPrepareVariant,
+        // GLB only, deliberately: see shouldOptimize.
+        shouldPrepareVariant: shouldOptimize,
         prepareVariant: prepareViewerVariant,
         readPlanLimit,
         openUpgradeDialog,

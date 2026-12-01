@@ -2,12 +2,12 @@ import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
 import { createMultipartUpload, getUploadPresignedUrl, getPublicUrl } from '@/lib/s3';
 import { isOptimizableFilename, optimizedVariantKey, uploadStorageKey } from '@/lib/storageKeys';
+import { planParts } from '@/lib/uploadPlan';
 import { sql } from '@/lib/db';
 import { auth } from '@/lib/auth';
 import { getPackageAccess } from '@/lib/access';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
 import { isDeclaredFileSize } from '@/lib/planLimits';
-import { planParts } from '@/lib/uploadPlan';
 
 // Step 1: Request a presigned URL for direct S3 upload
 export async function POST(request: NextRequest) {

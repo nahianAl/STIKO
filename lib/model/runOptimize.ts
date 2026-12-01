@@ -24,10 +24,12 @@ export const MAX_OPTIMIZE_BYTES = 100 * 1024 * 1024;
 const TIMEOUT_MS = 120_000;
 
 /**
- * Retained deliberately as the GLB-only public API, even though `shouldPrepareVariant` below
- * is the only predicate the app actually calls now (it covers STEP too). Nothing in this
- * codebase references `shouldOptimize` anymore — don't take that as license to edit it
- * expecting an observable effect, and don't read its absence of callers as dead code to prune.
+ * Whether the uploader makes a lighter copy of this file. GLB only, and that IS the kill switch of
+ * 2026-09-03: tessellating STEP in the uploader's tab killed in-flight transfers and WebGL contexts
+ * (see the note in app/api/files/upload/route.ts). It used to be enforced by the server handing
+ * back no link for the copy; now that the copy is attached after the upload, it is enforced here
+ * and by app/api/files/[id]/variant/route.ts. Do not swap in `shouldPrepareVariant`, which covers
+ * STEP too, without measuring the memory ceiling first.
  */
 export function shouldOptimize(filename: string, bytes: number): boolean {
   return isOptimizableFilename(filename) && bytes <= MAX_OPTIMIZE_BYTES;
