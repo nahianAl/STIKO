@@ -1,6 +1,6 @@
 'use client';
 
-import { isPlanLimitPayload, type PlanLimitPayload } from '@/lib/planLimits';
+import { isPlanLimitPayload, type PlanLimitPayload } from './planLimits.ts';
 
 export const UPGRADE_EVENT = 'stiko:upgrade';
 

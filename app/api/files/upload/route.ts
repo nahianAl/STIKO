@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
-import { getUploadPresignedUrl, getPublicUrl } from '@/lib/s3';
+import { createMultipartUpload, getUploadPresignedUrl, getPublicUrl } from '@/lib/s3';
 import { isOptimizableFilename, optimizedVariantKey, uploadStorageKey } from '@/lib/storageKeys';
 import { sql } from '@/lib/db';
 import { auth } from '@/lib/auth';
 import { getPackageAccess } from '@/lib/access';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
 import { isDeclaredFileSize } from '@/lib/planLimits';
+import { planParts } from '@/lib/uploadPlan';
 
 // Step 1: Request a presigned URL for direct S3 upload
 export async function POST(request: NextRequest) {
@@ -15,7 +16,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
 
-  const { versionId, filename, contentType, fileSize } = await request.json();
+  const { versionId, filename, contentType, fileSize, protocol } = await request.json();
 
   if (!versionId || !filename) {
     return NextResponse.json(
@@ -67,6 +68,21 @@ export async function POST(request: NextRequest) {
     fileId,
     filename,
   });
+
+  // Protocol 2 (the tab says so): a large file goes up in parts, and the lighter viewer copy is
+  // attached afterwards through /api/files/[id]/variant, so no link for it is minted here. A tab
+  // opened before that shipped sends no protocol and gets exactly the answer below.
+  if (protocol === 2) {
+    const plan = planParts(fileSize);
+    const type =
+      typeof contentType === 'string' && contentType ? contentType : 'application/octet-stream';
+    return NextResponse.json({
+      fileId,
+      storageKey,
+      presignedUrl: plan ? null : await getUploadPresignedUrl(storageKey, type, 3600, fileSize),
+      multipart: plan ? await createMultipartUpload(storageKey, type, fileSize, plan) : null,
+    });
+  }
 
   // One hour, not the 300s default. Three reasons, and the asymmetry with the
   // variant below used to run the wrong way round — the ORIGINAL is the larger

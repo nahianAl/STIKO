@@ -559,3 +559,15 @@ CREATE INDEX IF NOT EXISTS payments_user_id_paid_at_idx ON payments (user_id, pa
 CREATE INDEX IF NOT EXISTS payments_stripe_customer_id_idx ON payments (stripe_customer_id);
 CREATE INDEX IF NOT EXISTS payments_checkout_session_idx
   ON payments (stripe_checkout_session_id) WHERE stripe_checkout_session_id IS NOT NULL;
+
+-- Browser reports, mirrored in lib/migrations/022-client-reports.sql (see it for why).
+CREATE TABLE IF NOT EXISTS client_reports (
+  id TEXT PRIMARY KEY,
+  user_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+  kind TEXT NOT NULL,
+  details JSONB NOT NULL DEFAULT '{}'::jsonb,
+  user_agent TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS client_reports_created_at_idx ON client_reports (created_at DESC);
+CREATE INDEX IF NOT EXISTS client_reports_user_id_idx ON client_reports (user_id, created_at DESC);

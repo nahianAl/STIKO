@@ -23,6 +23,12 @@
  */
 export const MAX_UPLOAD_ATTEMPTS = 4;
 
+/**
+ * Attempts for one part of a large file. More than a whole file gets, because a retried part costs
+ * at most one part, and because giving up on one part fails the whole file.
+ */
+export const MAX_PART_ATTEMPTS = 6;
+
 /** First backoff, doubling each attempt. */
 const BASE_DELAY_MS = 1000;
 

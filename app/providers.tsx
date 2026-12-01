@@ -3,6 +3,7 @@
 import { AuthClientProvider } from '@/lib/authClient';
 import type { AuthProviderName } from '@/lib/authProvider';
 import AnalyticsProvider from '@/components/analytics/AnalyticsProvider';
+import DeadTabReporter from '@/components/DeadTabReporter';
 
 export default function Providers({
   provider,
@@ -14,6 +15,7 @@ export default function Providers({
   return (
     <AuthClientProvider provider={provider}>
       <AnalyticsProvider>{children}</AnalyticsProvider>
+      <DeadTabReporter />
     </AuthClientProvider>
   );
 }

@@ -4,6 +4,7 @@ import { storageKeysForFiles } from '@/lib/access';
 import { deleteObjects } from '@/lib/s3';
 import { TRASH_RETENTION_DAYS } from '@/lib/trash';
 import { flushOutbox, pruneOutbox } from '@/lib/analytics/outbox';
+import { pruneClientReports } from '@/lib/clientReportStore';
 
 // The default Vercel maxDuration is not enough headroom for a batch of
 // PURGE_BATCH_SIZE ids plus their cascades plus a chunked deleteObjects walk.
@@ -71,6 +72,14 @@ export async function GET(request: NextRequest) {
     analytics = { ...flushed, pruned: await pruneOutbox() };
   } catch (err) {
     analytics = { error: err instanceof Error ? err.message : String(err) };
+  }
+
+  // Independent of the purge for the same reason.
+  let clientReportsPruned: number | string;
+  try {
+    clientReportsPruned = await pruneClientReports();
+  } catch (err) {
+    clientReportsPruned = err instanceof Error ? err.message : String(err);
   }
 
   const cutoff = `${TRASH_RETENTION_DAYS} days`;
@@ -182,6 +191,7 @@ export async function GET(request: NextRequest) {
 
   const summary = {
     analytics,
+    clientReportsPruned,
     purgedProjects: projects.length,
     purgedPackages: packages.length,
     // Keys ATTEMPTED, not confirmed deleted. deleteObjects swallows every

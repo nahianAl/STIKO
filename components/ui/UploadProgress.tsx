@@ -5,7 +5,11 @@ import { FileChip } from './Primitives';
 import { formatBytes } from '@/lib/design';
 import { submissionBadge } from '@/lib/submissionName';
 
-export type UploadState = 'pending' | 'uploading' | 'optimizing' | 'done' | 'failed' | 'blocked';
+/**
+ * 'optimizing': the file is in, and a lighter copy for the viewer is being made.
+ * 'skipped': the person chose to leave it out.
+ */
+export type UploadState = 'pending' | 'uploading' | 'optimizing' | 'done' | 'failed' | 'blocked' | 'skipped';
 
 export interface UploadItem {
   path: string;
@@ -14,25 +18,56 @@ export interface UploadItem {
   progress: number;
   bytes: number;
   state: UploadState;
+  /** Why a failed row failed, in words the person can act on. */
+  error?: string;
+  /** An attempt dropped and another is on its way. */
+  reconnecting?: boolean;
   /** 2e: a file that supersedes an existing one carries a REPLACES S4 chip. */
   replacesVersion?: number | null;
 }
 
 /**
- * Upload progress row (02). Three states share one shape so nothing jumps as a
+ * Upload progress row (02). Every state shares one shape so nothing jumps as a
  * file moves between them.
+ *
+ * `onSkip` leaves the file out (or, on a row being optimised, skips that step).
+ * `onRetry` runs a failed row again, or adds a skipped one back.
  */
 export function UploadProgressRow({
   item,
   onRetry,
+  onSkip,
 }: {
   item: UploadItem;
   onRetry?: (path: string) => void;
+  onSkip?: (path: string) => void;
 }) {
+  const skip = onSkip && item.state !== 'done' && item.state !== 'skipped' && (
+    <button
+      onClick={() => onSkip(item.path)}
+      aria-label={
+        item.state === 'optimizing' ? `Skip optimising ${item.filename}` : `Skip ${item.filename}`
+      }
+      className="font-bold text-stiko-muted hover:text-stiko-ink"
+    >
+      Skip
+    </button>
+  );
+  const retry = (label: string) =>
+    onRetry && (
+      <button
+        onClick={() => onRetry(item.path)}
+        aria-label={`${label} ${item.filename}`}
+        className="font-bold text-stiko-primary hover:text-stiko-primary-hover"
+      >
+        {label}
+      </button>
+    );
+
   const track =
     item.state === 'done'
       ? '#EDFFDA'
-      : item.state === 'blocked'
+      : item.state === 'blocked' || item.state === 'skipped'
         ? '#F1F1F4'
         : item.state === 'failed'
           ? '#FFE2E2'
@@ -63,25 +98,35 @@ export function UploadProgressRow({
           {item.state === 'failed' && (
             <span className="flex items-center gap-2">
               <span className="font-bold text-[#B23A52]">Upload failed</span>
-              {onRetry && (
-                <button
-                  onClick={() => onRetry(item.path)}
-                  className="font-bold text-stiko-primary hover:text-stiko-primary-hover"
-                >
-                  Retry
-                </button>
-              )}
+              {retry('Retry')}
+              {skip}
             </span>
           )}
           {item.state === 'blocked' && (
-            <span className="text-[11.5px] font-semibold text-stiko-muted">Not uploaded — storage full</span>
+            <span className="flex items-center gap-2">
+              <span className="font-semibold text-stiko-muted">Not uploaded — storage full</span>
+              {skip}
+            </span>
+          )}
+          {item.state === 'skipped' && (
+            <span className="flex items-center gap-2">
+              <span className="font-semibold text-stiko-muted">Skipped</span>
+              {retry('Add back')}
+            </span>
           )}
           {item.state === 'optimizing' && (
-            <span className="text-stiko-muted">Optimising…</span>
+            <span className="flex items-center gap-2">
+              <span className="text-stiko-muted">Optimising…</span>
+              {skip}
+            </span>
           )}
           {(item.state === 'uploading' || item.state === 'pending') && (
-            <span className="text-stiko-muted">
-              {item.progress}% · {formatBytes(item.bytes)}
+            <span className="flex items-center gap-2">
+              <span className="text-stiko-muted">
+                {item.reconnecting ? 'Reconnecting… ' : ''}
+                {item.progress}% · {formatBytes(item.bytes)}
+              </span>
+              {skip}
             </span>
           )}
         </div>
@@ -95,17 +140,23 @@ export function UploadProgressRow({
           className={`h-full rounded-full transition-[width] duration-200 ${
             item.state === 'done'
               ? 'bg-[#7BC24A]'
-              : item.state === 'blocked'
+              : item.state === 'blocked' || item.state === 'skipped'
                 ? 'bg-stiko-faint'
                 : item.state === 'failed'
                   ? 'bg-[#FF6B6B]'
                   : 'bg-gradient-to-r from-[#8094F5] to-[#5B60FF]'
           }`}
           style={{
-            width: `${item.state === 'done' || item.state === 'failed' || item.state === 'blocked' ? 100 : item.progress}%`,
+            width: `${item.state === 'done' || item.state === 'optimizing' || item.state === 'failed' || item.state === 'blocked' ? 100 : item.state === 'skipped' ? 0 : item.progress}%`,
           }}
         />
       </div>
+
+      {item.state === 'failed' && item.error && (
+        <p className="text-[11.5px] text-[#B23A52]" role="status">
+          {item.error}
+        </p>
+      )}
     </div>
   );
 }

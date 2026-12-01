@@ -11,6 +11,20 @@ const nextConfig = {
   // browser's Cookie header (the sign-in session) and Referer to PostHog; the
   // route handler forwards an allowlist of headers only. Do not bring them back.
   skipTrailingSlashRedirect: true,
+  // Where the browser sends its own report when a page dies ("Aw, Snap"): the only thing that can
+  // speak for a tab that is gone. Chrome looks for `crash-reporting` and falls back to `default`.
+  // app/api/client-reports/crash/route.ts ignores every type but `crash`.
+  async headers() {
+    const endpoint = '"/api/client-reports/crash"';
+    return [
+      {
+        source: '/:path*',
+        headers: [
+          { key: 'Reporting-Endpoints', value: `default=${endpoint}, crash-reporting=${endpoint}` },
+        ],
+      },
+    ];
+  },
   webpack: (config, { isServer, webpack }) => {
     config.resolve.alias.canvas = false;
 

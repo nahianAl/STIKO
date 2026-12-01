@@ -6,6 +6,7 @@ import {
   producesViewerVariant,
 } from '../storageKeys.ts';
 import { runStepConvert } from './runStepConvert.ts';
+import { isVariantWorthStoring } from './variantWorth.ts';
 
 /**
  * Browser-side front door to the optimizer. Every failure path resolves `null`, which the
@@ -43,6 +44,8 @@ export interface VariantResult {
   buffer: ArrayBuffer;
   /** One line for the console. Its shape differs per source format. */
   summary: string;
+  /** False when the copy is no better than the original, so a second upload would buy nothing. */
+  worthStoring: boolean;
 }
 
 export function shouldPrepareVariant(filename: string, bytes: number): boolean {
@@ -86,8 +89,8 @@ export function runOptimize(file: File): Promise<OptimizeResult | null> {
  * format. Shares runOptimize's single-slot queue, so a multi-file upload never runs two
  * conversions at once regardless of which kind they are.
  */
-export function prepareViewerVariant(file: File): Promise<VariantResult | null> {
-  const result = optimizeQueue.then(() => prepareViewerVariantNow(file));
+export function prepareViewerVariant(file: File, signal?: AbortSignal): Promise<VariantResult | null> {
+  const result = optimizeQueue.then(() => (signal?.aborted ? null : prepareViewerVariantNow(file, signal)));
   optimizeQueue = result.then(
     () => undefined,
     () => undefined
@@ -95,7 +98,7 @@ export function prepareViewerVariant(file: File): Promise<VariantResult | null> 
   return result;
 }
 
-async function prepareViewerVariantNow(file: File): Promise<VariantResult | null> {
+async function prepareViewerVariantNow(file: File, signal?: AbortSignal): Promise<VariantResult | null> {
   const occtFormat = occtFormatOf(file.name);
   if (occtFormat) {
     const bytes = await file.arrayBuffer();
@@ -106,6 +109,7 @@ async function prepareViewerVariantNow(file: File): Promise<VariantResult | null
       summary:
         `Tessellated ${file.name}: ` +
         `${Math.round(file.size / 1024)}KB ${occtFormat.toUpperCase()} → ${Math.round(glb.byteLength / 1024)}KB GLB`,
+      worthStoring: true,
     };
   }
 
@@ -115,7 +119,7 @@ async function prepareViewerVariantNow(file: File): Promise<VariantResult | null
   // of optimizeQueue (see prepareViewerVariant above), and runOptimize chains onto that same
   // single-slot queue. Calling it here would enqueue behind a slot this call itself holds,
   // deadlocking the queue permanently rather than running the optimization.
-  const optimized = await runOptimizeNow(file);
+  const optimized = await runOptimizeNow(file, signal);
   if (!optimized) return null;
   const { before, after } = optimized.stats;
   return {
@@ -124,10 +128,11 @@ async function prepareViewerVariantNow(file: File): Promise<VariantResult | null
       `Optimised ${file.name}: ${before.primitives} → ${after.primitives} primitives, ` +
       `${after.parts} parts preserved, ${after.triangles} triangles preserved, ` +
       `${Math.round(before.bytes / 1024)}KB → ${Math.round(after.bytes / 1024)}KB`,
+    worthStoring: isVariantWorthStoring(optimized.stats),
   };
 }
 
-function runOptimizeNow(file: File): Promise<OptimizeResult | null> {
+function runOptimizeNow(file: File, signal?: AbortSignal): Promise<OptimizeResult | null> {
   return new Promise((resolve) => {
     let worker: Worker;
     try {
@@ -145,9 +150,13 @@ function runOptimizeNow(file: File): Promise<OptimizeResult | null> {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
       worker.terminate();
       resolve(result);
     };
+    // Skipping the step ends the worker, so its memory (many times the file's size) comes back now.
+    const onAbort = () => finish(null);
+    signal?.addEventListener('abort', onAbort, { once: true });
 
     const timer = setTimeout(() => {
       console.warn(`Model optimization exceeded ${TIMEOUT_MS}ms; uploading original.`);

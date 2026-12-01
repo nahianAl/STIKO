@@ -82,3 +82,9 @@ test('/api/geo is public, exactly', () => {
   assert.equal(routeDecision('/api/geo', false), 'pass');
   assert.equal(routeDecision('/api/geography', false), 'login');
 });
+
+test('only the browser crash report is open; the app’s own reports need a session', () => {
+  assert.equal(routeDecision('/api/client-reports/crash', false), 'pass');
+  assert.equal(routeDecision('/api/client-reports', false), 'login');
+  assert.equal(routeDecision('/api/client-reports/crash/x', false), 'login');
+});
