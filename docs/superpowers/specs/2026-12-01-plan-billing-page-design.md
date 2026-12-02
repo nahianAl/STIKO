@@ -1,6 +1,6 @@
 # Plan & billing page: design
 
-Date: 2026-12-01. Status: approved in conversation; not built.
+Date: 2026-12-01. Status: built on feature/plan-billing-page; sandbox-verified (real Stripe sandbox + PGlite) and browser-checked with stubbed data; not yet on production.
 Branch: `feature/plan-billing-page`, cut from origin/main at 345bf08.
 
 ## Why
@@ -290,3 +290,28 @@ Existing UI pieces are reused: `SettingsCard`, `DangerCard`, `Modal`, `Button`, 
 AI credits and add-ons, seats, a tier above Standard, a receipts toggle, an in-app card form (Stripe
 Elements), the invoice filter, refunds shown on rows, a retention offer in the cancel dialog, and
 emailing anyone on cancel.
+
+## Changed during the build
+
+- **Update card moves the card off the subscription first.** Stripe's portal card update sets only the
+  customer's default card, but Checkout puts the card on the subscription, where it overrides the
+  customer's. So `POST /api/billing/portal { flow: 'card' }` first runs `prepareCardUpdate`. It copies the
+  subscription's card to the customer, then clears it from the subscription. The same card stays in use
+  until the customer changes it, and after they change it, renewals and retries of a failed invoice use
+  the new card. Verified in the sandbox. One side effect: a customer who changed their card through the
+  old portal home (so the subscription was still charging the original card) has the customer default
+  reset to the card actually being charged, until they complete the update.
+- **Paying customers who reach Checkout** go to `/settings/billing` instead of the portal.
+- **`customer_update` was accepted by Stripe**, so Edit details opens the details form directly. The
+  fallback to the portal home has never fired.
+- **Phone layout:** banners, payment rows, the cancel row (shared `DangerCard`) and the Modal footer wrap
+  at 320–375px.
+
+## Follow-ups, not built
+
+- **"Pay now" in the payment-failed banner.** After a card update, the open invoice is paid only at
+  Stripe's next Smart Retry. Today the invoice row's Pay link is the only immediate way to pay.
+- **A test-clock proof** that a failed renewal retries onto the new card.
+- **Resume for a past_due subscription that is also cancelling.** The red banner outranks the
+  Cancelling banner.
+- **Remove `hasBillingHistory`** from the status payload, which nothing reads now.
