@@ -261,7 +261,7 @@ function BannerFrame({
           {tag}
         </span>
       )}
-      <div className="min-w-[14rem] flex-1">
+      <div className="min-w-0 flex-[1_1_14rem]">
         <div className={`text-[14.5px] font-extrabold ${tone === 'danger' ? 'text-[#B23A52]' : 'text-stiko-ink'}`}>
           {title}
         </div>
