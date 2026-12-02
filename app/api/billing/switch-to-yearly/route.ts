@@ -20,7 +20,7 @@ export const dynamic = 'force-dynamic';
  * the button can be stale, and a yearly or cancelling subscription must not be
  * offered a confirm screen.
  */
-export async function POST() {
+export async function POST(req: Request) {
   const session = await auth();
   if (!session?.user?.id) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
@@ -28,6 +28,13 @@ export async function POST() {
   if (!billingEnabled()) {
     return NextResponse.json({ error: 'Billing is not available.' }, { status: 404 });
   }
+
+  // From Settings → Plan & billing, backing out of Stripe's confirm screen returns there.
+  const body: unknown = await req.json().catch(() => null);
+  const backTo =
+    body && typeof body === 'object' && (body as { from?: unknown }).from === 'settings'
+      ? '/settings/billing'
+      : '/pricing';
 
   try {
     const user = await getUserBilling(session.user.id);
@@ -63,7 +70,7 @@ export async function POST() {
     const base = appBaseUrl();
     const portal = await stripe().billingPortal.sessions.create({
       customer: user.stripeCustomerId,
-      return_url: `${base}/pricing`,
+      return_url: `${base}${backTo}`,
       configuration: await portalConfigurationId(),
       flow_data: {
         type: 'subscription_update_confirm',

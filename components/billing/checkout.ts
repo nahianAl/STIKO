@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import type { BillingInterval } from '@/lib/billing';
+import type { PortalFlow } from '@/lib/billingOverview';
 
 async function follow(endpoint: string, body?: object): Promise<void> {
   const res = await fetch(endpoint, {
@@ -42,13 +43,18 @@ export async function openCheckout(interval: BillingInterval): Promise<void> {
   window.location.replace(data.url);
 }
 
-export function openPortal(): Promise<void> {
-  return follow('/api/billing/portal');
+/** Stripe's billing portal: on one screen ('card', 'details') or its home page. */
+export function openPortal(flow?: PortalFlow): Promise<void> {
+  return follow('/api/billing/portal', flow ? { flow } : undefined);
 }
 
-/** Stripe's confirm screen for moving a monthly subscription to yearly. Nothing changes until confirmed there. */
-export function startSwitchToYearly(): Promise<void> {
-  return follow('/api/billing/switch-to-yearly');
+/**
+ * Stripe's confirm screen for moving a monthly subscription to yearly. Nothing
+ * changes until confirmed there. `from: 'settings'` makes Back return to
+ * Settings → Plan & billing instead of /pricing.
+ */
+export function startSwitchToYearly(from?: 'settings'): Promise<void> {
+  return follow('/api/billing/switch-to-yearly', from ? { from } : undefined);
 }
 
 /**
