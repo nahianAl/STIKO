@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { appBaseUrl } from '@/lib/appUrl';
 import { billingEnabled, isBillingInterval, planForSubscriptionStatus } from '@/lib/billing';
-import { ensureCustomer, getUserBilling, portalConfigurationId, priceIdFor, stripe } from '@/lib/stripe';
+import { ensureCustomer, getUserBilling, priceIdFor, stripe } from '@/lib/stripe';
 import { track } from '@/lib/analytics/server';
 
 export const dynamic = 'force-dynamic';
@@ -42,14 +42,10 @@ export async function POST(req: Request) {
     const base = appBaseUrl();
 
     // Already paying: a second Checkout would start a second subscription and
-    // bill twice. Send them to manage the one they have instead.
+    // bill twice. Send them to Settings → Plan & billing to manage the one they
+    // have instead.
     if (planForSubscriptionStatus(user.stripeSubscriptionStatus) === 'standard') {
-      const portal = await stripe().billingPortal.sessions.create({
-        customer,
-        return_url: `${base}/`,
-        configuration: await portalConfigurationId(),
-      });
-      return NextResponse.json({ url: portal.url });
+      return NextResponse.json({ url: `${base}/settings/billing` });
     }
 
     const checkout = await stripe().checkout.sessions.create({
