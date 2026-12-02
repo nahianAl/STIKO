@@ -5,10 +5,27 @@ import { planFor, type PlanId } from '@/lib/plans';
 import {
   PRICE_LOOKUP_KEYS,
   decideBillingUpdate,
+  planForSubscriptionStatus,
   summarizeSubscription,
   type BillingInterval,
   type SubscriptionFacts,
 } from '@/lib/billing';
+import {
+  cancelParams,
+  emptyOverview,
+  invoiceRows,
+  isCancelling,
+  isOwnPayingSubscription,
+  nextCursor,
+  paymentMethodSummary,
+  resumeParams,
+  upcomingFromPreview,
+  type BillingOverview,
+  type CancelRequest,
+  type InvoicePage,
+  type OverviewPart,
+  type PaymentMethodLike,
+} from '@/lib/billingOverview';
 import { track } from '@/lib/analytics/server';
 import { billingTransitionEvents } from '@/lib/analytics/events';
 
@@ -33,12 +50,21 @@ export const PORTAL_CONFIG_METADATA_KEY = 'stiko_portal';
 
 const priceCache = new Map<BillingInterval, string>();
 
-/** The Stripe Price ID for an interval, found by lookup key. */
-export async function priceIdFor(interval: BillingInterval): Promise<string> {
+/**
+ * The Stripe Price ID for an interval, found by lookup key. Callers on a page
+ * that must not wait on a slow Stripe pass `requestOptions` to bound the call.
+ */
+export async function priceIdFor(
+  interval: BillingInterval,
+  requestOptions?: Stripe.RequestOptions
+): Promise<string> {
   const cached = priceCache.get(interval);
   if (cached) return cached;
   const lookupKey = PRICE_LOOKUP_KEYS[interval];
-  const { data } = await stripe().prices.list({ lookup_keys: [lookupKey], active: true, limit: 1 });
+  const { data } = await stripe().prices.list(
+    { lookup_keys: [lookupKey], active: true, limit: 1 },
+    requestOptions
+  );
   const price = data[0];
   if (!price) {
     throw new Error(
@@ -228,4 +254,266 @@ export async function subscriptionSummary(subscriptionId: string): Promise<Subsc
     { timeout: SUBSCRIPTION_LOOKUP_TIMEOUT_MS, maxNetworkRetries: 0 }
   );
   return summarizeSubscription(sub);
+}
+
+// ── Settings → Plan & billing (docs/superpowers/specs/2026-12-01-plan-billing-page-design.md) ──
+
+/** The same bounds as subscriptionSummary: a slow call fails its own part of the page, nothing more. */
+const OVERVIEW_REQUEST = { timeout: SUBSCRIPTION_LOOKUP_TIMEOUT_MS, maxNetworkRetries: 0 };
+
+export const INVOICE_PAGE_SIZE = 12;
+
+/**
+ * Price ID → interval for the two Standard prices. Empty if Stripe can't say, so rows read "Standard".
+ * Never rejects (it catches internally), so it is safe to start before it is awaited.
+ */
+async function intervalsByPrice(): Promise<Map<string, BillingInterval>> {
+  try {
+    const [month, year] = await Promise.all([
+      priceIdFor('month', OVERVIEW_REQUEST),
+      priceIdFor('year', OVERVIEW_REQUEST),
+    ]);
+    return new Map<string, BillingInterval>([
+      [month, 'month'],
+      [year, 'year'],
+    ]);
+  } catch (err) {
+    console.error('[stripe] price lookup for invoice rows', err instanceof Error ? err.message : err);
+    return new Map();
+  }
+}
+
+/** Stiko transaction IDs for these invoices, read only from this user's own payments rows. */
+async function transactionIdsFor(userId: string, invoiceIds: string[]): Promise<Map<string, string>> {
+  if (invoiceIds.length === 0) return new Map();
+  try {
+    const rows = await sql`
+      SELECT id, stripe_invoice_id AS "invoiceId"
+      FROM payments
+      WHERE user_id = ${userId} AND stripe_invoice_id = ANY(${invoiceIds})
+    `;
+    return new Map(rows.map((row): [string, string] => [String(row.invoiceId), String(row.id)]));
+  } catch (err) {
+    // History without the IDs beats no history.
+    console.error('[stripe] payments lookup for invoice rows', err instanceof Error ? err.message : err);
+    return new Map();
+  }
+}
+
+async function invoicePageFor(userId: string, customerId: string, after?: string): Promise<InvoicePage> {
+  // Started first so the price lookup runs alongside the invoice list, not after it.
+  const intervalsCall = intervalsByPrice();
+  const page = await stripe().invoices.list(
+    { customer: customerId, limit: INVOICE_PAGE_SIZE, ...(after ? { starting_after: after } : {}) },
+    OVERVIEW_REQUEST
+  );
+  const ids = page.data.flatMap((invoice) => (invoice.id ? [invoice.id] : []));
+  const [intervals, transactionIds] = await Promise.all([intervalsCall, transactionIdsFor(userId, ids)]);
+  return { invoices: invoiceRows(page.data, intervals, transactionIds), nextCursor: nextCursor(page) };
+}
+
+/** The next page of this user's invoice history, after the invoice `after`. */
+export async function loadInvoicePage(user: UserBillingRow, after: string): Promise<InvoicePage> {
+  if (!user.stripeCustomerId) return { invoices: [], nextCursor: null };
+  return invoicePageFor(user.id, user.stripeCustomerId, after);
+}
+
+function expandedPaymentMethod(value: unknown): PaymentMethodLike | null {
+  return value && typeof value === 'object' ? (value as PaymentMethodLike) : null;
+}
+
+function logOverviewPart(part: string, reason: unknown): void {
+  console.error(`[stripe] billing overview: ${part}`, reason instanceof Error ? reason.message : reason);
+}
+
+/**
+ * Everything Settings → Plan & billing shows, for this user's own customer.
+ * The calls run in parallel, each bounded, and each fails on its own: a slow
+ * card lookup lists 'card' in `failed` and the invoices still show.
+ */
+export async function loadBillingOverview(user: UserBillingRow): Promise<BillingOverview> {
+  const customerId = user.stripeCustomerId;
+  if (!customerId) return emptyOverview();
+  if (!process.env.STRIPE_SECRET_KEY) {
+    // Without this a misconfigured deploy makes a payer look like they never paid, silently.
+    console.error('[stripe] billing overview: STRIPE_SECRET_KEY is not set');
+    return emptyOverview();
+  }
+
+  // Only a paying subscription has anything to show. A churned user keeps the
+  // old ID and must not get a renewal date (the same guard as /api/billing/status).
+  const subscriptionId =
+    user.stripeSubscriptionId && planForSubscriptionStatus(user.stripeSubscriptionStatus) === 'standard'
+      ? user.stripeSubscriptionId
+      : null;
+
+  // Typed as one Promise: `.then` on a union of two Promise types does not type-check.
+  const subscriptionCall: Promise<Stripe.Subscription | null> = subscriptionId
+    ? stripe().subscriptions.retrieve(subscriptionId, { expand: ['default_payment_method'] }, OVERVIEW_REQUEST)
+    : Promise.resolve(null);
+  const customerCall = stripe().customers.retrieve(
+    customerId,
+    { expand: ['invoice_settings.default_payment_method'] },
+    OVERVIEW_REQUEST
+  );
+  const invoicesCall = invoicePageFor(user.id, customerId);
+  // The preview needs the live subscription: one that is set to end has nothing upcoming.
+  const upcomingCall = subscriptionCall.then((sub) =>
+    sub && isOwnPayingSubscription(sub, customerId) && !isCancelling(sub)
+      ? stripe().invoices.createPreview({ customer: customerId, subscription: sub.id }, OVERVIEW_REQUEST)
+      : null
+  );
+
+  const [subResult, customerResult, invoicesResult, upcomingResult] = await Promise.allSettled([
+    subscriptionCall,
+    customerCall,
+    invoicesCall,
+    upcomingCall,
+  ]);
+
+  const overview = emptyOverview();
+  overview.customer = true;
+  const failed = new Set<OverviewPart>();
+
+  let subscriptionCard: PaymentMethodLike | null = null;
+  if (subResult.status === 'fulfilled') {
+    const sub = subResult.value;
+    if (sub && isOwnPayingSubscription(sub, customerId)) {
+      overview.subscription = summarizeSubscription(sub);
+      subscriptionCard = expandedPaymentMethod(sub.default_payment_method);
+    }
+  } else {
+    failed.add('subscription');
+    logOverviewPart('subscription', subResult.reason);
+    // The failed-payment banner must survive a slow Stripe: the stored status is enough to say it.
+    if (user.stripeSubscriptionStatus === 'past_due') {
+      overview.subscription = {
+        status: 'past_due',
+        interval: null,
+        renewsAt: null,
+        cancelAtPeriodEnd: false,
+        cancelAt: null,
+      };
+    }
+  }
+
+  let customerCard: PaymentMethodLike | null = null;
+  if (customerResult.status === 'fulfilled') {
+    const customer = customerResult.value;
+    if (!('deleted' in customer && customer.deleted)) {
+      const live = customer as Stripe.Customer;
+      overview.details = { name: live.name ?? null, email: live.email ?? null };
+      customerCard = expandedPaymentMethod(live.invoice_settings?.default_payment_method);
+    }
+  } else {
+    failed.add('card');
+    logOverviewPart('customer', customerResult.reason);
+  }
+
+  if (subscriptionId) {
+    // Checkout sets the subscription's default card; the portal's card update sets the customer's.
+    overview.card = paymentMethodSummary(subscriptionCard ?? customerCard);
+    if (!overview.card && subResult.status === 'rejected') failed.add('card');
+  }
+
+  if (upcomingResult.status === 'fulfilled') {
+    const preview = upcomingResult.value;
+    if (preview && overview.subscription) {
+      overview.upcoming = upcomingFromPreview(preview, overview.subscription.renewsAt);
+    }
+  } else if (subResult.status === 'fulfilled') {
+    // When the subscription itself failed the preview never ran, so that is not a second failure.
+    failed.add('upcoming');
+    logOverviewPart('upcoming', upcomingResult.reason);
+  }
+
+  if (invoicesResult.status === 'fulfilled') {
+    overview.invoices = invoicesResult.value.invoices;
+    overview.nextCursor = invoicesResult.value.nextCursor;
+  } else {
+    failed.add('invoices');
+    logOverviewPart('invoices', invoicesResult.reason);
+  }
+
+  overview.failed = Array.from(failed);
+  return overview;
+}
+
+/** The live subscription, if it is this user's and still paid for; null otherwise. */
+async function ownPayingSubscription(user: UserBillingRow): Promise<Stripe.Subscription | null> {
+  if (!user.stripeCustomerId || !user.stripeSubscriptionId) return null;
+  const sub = await stripe().subscriptions.retrieve(user.stripeSubscriptionId);
+  return isOwnPayingSubscription(sub, user.stripeCustomerId) ? sub : null;
+}
+
+/** Stripe has already changed. A failed copy is caught up by the webhook, so it must not fail the request. */
+async function syncAfterChange(subscriptionId: string): Promise<void> {
+  try {
+    await syncSubscription(subscriptionId);
+  } catch (err) {
+    console.error('[stripe] sync after a Plan & billing change', err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * End this user's subscription at the end of the paid period, with the reason
+ * when one was given. Checked against the LIVE subscription. Null when they
+ * have no paying subscription. Already ending is a success that changes
+ * nothing, so the first reason given is the one kept.
+ */
+export async function scheduleCancellation(
+  user: UserBillingRow,
+  request: CancelRequest
+): Promise<SubscriptionFacts | null> {
+  const sub = await ownPayingSubscription(user);
+  if (!sub) return null;
+  if (isCancelling(sub)) return summarizeSubscription(sub);
+  const updated = await stripe().subscriptions.update(sub.id, cancelParams(request));
+  await syncAfterChange(updated.id);
+  await track('subscription_cancel_scheduled', {
+    userId: user.id,
+    properties: { feedback: request.feedback ?? null, stripe_subscription_id: updated.id },
+  });
+  return summarizeSubscription(updated);
+}
+
+/** Undo a scheduled end. Null when there is no paying subscription, including one that has already ended. */
+export async function undoCancellation(user: UserBillingRow): Promise<SubscriptionFacts | null> {
+  const sub = await ownPayingSubscription(user);
+  if (!sub) return null;
+  const params = resumeParams(sub);
+  if (!params) return summarizeSubscription(sub);
+  const updated = await stripe().subscriptions.update(sub.id, params);
+  await syncAfterChange(updated.id);
+  return summarizeSubscription(updated);
+}
+
+/**
+ * Make the subscription charge the customer's default card, so the portal's
+ * card update (which sets only the customer's default) changes the card Stripe
+ * actually charges, including retries of a failed invoice. Checkout puts the
+ * card on the subscription, where it would override the customer's default.
+ *
+ * Nothing changes for the customer: the card in use is copied to the customer
+ * before it is cleared from the subscription. A no-op when the subscription
+ * already has no card of its own.
+ */
+export async function prepareCardUpdate(user: UserBillingRow): Promise<void> {
+  if (!user.stripeCustomerId || !user.stripeSubscriptionId) return;
+  if (planForSubscriptionStatus(user.stripeSubscriptionStatus) !== 'standard') return;
+  const sub = await stripe().subscriptions.retrieve(user.stripeSubscriptionId);
+  if (!isOwnPayingSubscription(sub, user.stripeCustomerId)) return;
+  const subCard =
+    typeof sub.default_payment_method === 'string' ? sub.default_payment_method : sub.default_payment_method?.id;
+  if (!subCard) return;
+  const customer = await stripe().customers.retrieve(user.stripeCustomerId);
+  if ('deleted' in customer && customer.deleted) return;
+  const ref = (customer as Stripe.Customer).invoice_settings?.default_payment_method;
+  const customerCard = typeof ref === 'string' ? ref : (ref?.id ?? null);
+  if (customerCard !== subCard) {
+    await stripe().customers.update(user.stripeCustomerId, {
+      invoice_settings: { default_payment_method: subCard },
+    });
+  }
+  await stripe().subscriptions.update(sub.id, { default_payment_method: '' });
 }

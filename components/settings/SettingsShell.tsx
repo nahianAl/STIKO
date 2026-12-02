@@ -109,7 +109,7 @@ export function DangerCard({
             i > 0 ? 'border-t border-stiko-border' : ''
           }`}
         >
-          <div className="min-w-0 flex-1">
+          <div className="min-w-0 flex-[1_1_12rem]">
             <h3 className="text-[14px] font-extrabold text-stiko-ink">
               {row.title}
             </h3>

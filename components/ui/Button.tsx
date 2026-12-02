@@ -17,6 +17,7 @@ interface ButtonProps {
   disabled?: boolean;
   fullWidth?: boolean;
   title?: string;
+  autoFocus?: boolean;
 }
 
 const variantStyles: Record<ButtonVariant, string> = {
@@ -77,6 +78,7 @@ export default function Button({
   disabled = false,
   fullWidth = false,
   title,
+  autoFocus = false,
 }: ButtonProps) {
   return (
     <button
@@ -84,6 +86,7 @@ export default function Button({
       onClick={onClick}
       disabled={disabled}
       title={title}
+      autoFocus={autoFocus}
       className={`${buttonClasses(variant, size, disabled)} ${fullWidth ? 'w-full' : ''} ${className}`}
     >
       {children}

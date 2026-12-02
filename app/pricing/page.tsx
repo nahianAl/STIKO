@@ -9,7 +9,6 @@ import { PRICE_DISPLAY, type BillingInterval, type BillingStatusPayload } from '
 import { offersSwitchToYearly, pricingView } from '@/lib/pricingView';
 import { loginRedirectPath } from '@/lib/routeAccess';
 import {
-  openPortal,
   startCheckout,
   startSwitchToYearly,
   useResetOnPageShow,
@@ -121,20 +120,18 @@ export default function PricingPage() {
           </button>
           <p className="mt-2 text-center text-[12px] text-white/60">
             You&apos;re billed monthly.{' '}
-            <button
-              type="button"
-              className="font-semibold text-white/80 underline-offset-2 hover:text-white hover:underline disabled:opacity-60"
-              disabled={busy}
-              onClick={() => run(openPortal)}
+            <Link
+              href="/settings/billing"
+              className="font-semibold text-white/80 underline-offset-2 hover:text-white hover:underline"
             >
               Manage billing
-            </button>
+            </Link>
           </p>
         </>
       ) : (
-        <button type="button" className={BTN_ON_DARK} disabled={busy} onClick={() => run(openPortal)}>
-          {busy ? 'Opening…' : 'Manage billing'}
-        </button>
+        <Link href="/settings/billing" className={BTN_ON_DARK}>
+          Manage billing
+        </Link>
       );
       break;
     case 'current':
