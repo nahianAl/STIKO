@@ -53,7 +53,7 @@ export default function PaymentMethodCard({
           action={
             canManage ? (
               <Button variant="ghost" size="sm" disabled={disabled} onClick={() => go('details', () => openPortal('details'))}>
-                {busy === 'details' ? 'Opening…' : 'Edit'}
+                {busy === 'details' ? 'Opening…' : 'Edit details'}
               </Button>
             ) : null
           }
@@ -80,7 +80,7 @@ function Row({ label, action, children }: { label: string; action: ReactNode; ch
       <div className="w-[120px] shrink-0 text-[10.5px] font-extrabold uppercase tracking-label text-stiko-muted">
         {label}
       </div>
-      <div className="min-w-0 flex-1">{children}</div>
+      <div className="min-w-[12rem] flex-1">{children}</div>
       {action && <div className="shrink-0">{action}</div>}
     </div>
   );

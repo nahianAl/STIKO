@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import Button from '@/components/ui/Button';
 import {
   formatBillingDate,
@@ -31,24 +31,35 @@ export default function BillingHistory({ overview }: { overview: BillingOverview
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  // Tracks the newest overview so an in-flight Show more can tell it went stale.
+  const latest = useRef(overview);
+  useEffect(() => {
+    latest.current = overview;
+  }, [overview]);
+
   // A fresh overview (after Cancel or Resume) starts the list again. Adjusted
   // during render, React's pattern for state that follows a prop.
   if (source !== overview) {
     setSource(overview);
     setRows(overview.invoices);
     setCursor(overview.nextCursor);
+    setLoading(false);
     setError(null);
   }
 
   const more = async () => {
     if (!cursor) return;
+    const requestedFor = overview;
     setLoading(true);
     setError(null);
     try {
       const page = await fetchInvoicePage(cursor);
+      // A newer overview arrived while this page loaded; its list must not get the old page.
+      if (latest.current !== requestedFor) return;
       setRows((current) => [...current, ...page.invoices]);
       setCursor(page.nextCursor);
     } catch {
+      if (latest.current !== requestedFor) return;
       setError("Couldn't load more invoices. Try again.");
     } finally {
       setLoading(false);
@@ -113,7 +124,11 @@ export default function BillingHistory({ overview }: { overview: BillingOverview
           </Button>
         </div>
       )}
-      {error && <p className="mt-2 text-[12px] text-red-600">{error}</p>}
+      {error && (
+        <p role="alert" className="mt-2 text-[12px] text-red-600">
+          {error}
+        </p>
+      )}
     </section>
   );
 }
