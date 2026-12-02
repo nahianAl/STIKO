@@ -54,14 +54,15 @@ export default function BillingHistory({ overview }: { overview: BillingOverview
     setError(null);
     try {
       const page = await fetchInvoicePage(cursor);
-      // A newer overview arrived while this page loaded; its list must not get the old page.
+      // A newer overview arrived while this page loaded; its list must not get
+      // the old page, and its loading flag was already reset by the render.
       if (latest.current !== requestedFor) return;
       setRows((current) => [...current, ...page.invoices]);
       setCursor(page.nextCursor);
+      setLoading(false);
     } catch {
       if (latest.current !== requestedFor) return;
       setError("Couldn't load more invoices. Try again.");
-    } finally {
       setLoading(false);
     }
   };
