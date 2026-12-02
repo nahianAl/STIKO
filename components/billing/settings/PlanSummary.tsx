@@ -149,6 +149,7 @@ function Banner({
   onResume: () => void;
 }) {
   const disabled = busy !== null;
+  const prices = status?.prices ?? PRICE_DISPLAY;
 
   if (kind === 'granted') {
     return (
@@ -194,7 +195,7 @@ function Banner({
         tone="accent"
         tag={`Save ${YEARLY_SAVING}`}
         title="Switch to yearly"
-        body={`${PRICE_DISPLAY.year.note}: ${PRICE_DISPLAY.year.perMonth}/mo instead of ${PRICE_DISPLAY.month.perMonth}. Stripe shows the prorated amount before anything changes.`}
+        body={`${prices.year.note}: ${prices.year.perMonth}/mo instead of ${prices.month.perMonth}. Stripe shows the prorated amount before anything changes.`}
         action={
           <Button disabled={disabled} onClick={() => go('yearly', () => startSwitchToYearly('settings'))}>
             {busy === 'yearly' ? 'Opening…' : 'Switch to yearly'}
@@ -204,30 +205,34 @@ function Banner({
     );
   }
 
-  const prices = status?.prices ?? PRICE_DISPLAY;
-  return (
-    <BannerFrame
-      tone="accent"
-      title="Upgrade to Standard"
-      body={`${formatBytes(PLANS.standard.storageBytes)} storage, unlimited projects and packages.`}
-      action={
-        <div className="flex flex-wrap gap-2">
-          {(['month', 'year'] as BillingInterval[]).map((interval) => (
-            <Button
-              key={interval}
-              variant={interval === 'year' ? 'primary' : 'secondary'}
-              disabled={disabled}
-              onClick={() => go(interval, () => startCheckout(interval))}
-            >
-              {busy === interval
-                ? 'Opening…'
-                : `${interval === 'month' ? 'Monthly' : 'Yearly'} · ${prices[interval].perMonth}/mo`}
-            </Button>
-          ))}
-        </div>
-      }
-    />
-  );
+  if (kind === 'upgrade') {
+    return (
+      <BannerFrame
+        tone="accent"
+        title="Upgrade to Standard"
+        body={`${formatBytes(PLANS.standard.storageBytes)} storage, unlimited projects and packages.`}
+        action={
+          <div className="flex flex-wrap gap-2">
+            {(['month', 'year'] as BillingInterval[]).map((interval) => (
+              <Button
+                key={interval}
+                variant={interval === 'year' ? 'primary' : 'secondary'}
+                disabled={disabled}
+                onClick={() => go(interval, () => startCheckout(interval))}
+              >
+                {busy === interval
+                  ? 'Opening…'
+                  : `${interval === 'month' ? 'Monthly' : 'Yearly'} · ${prices[interval].perMonth}/mo`}
+              </Button>
+            ))}
+          </div>
+        }
+      />
+    );
+  }
+
+  const unreachable: never = kind;
+  return unreachable;
 }
 
 function BannerFrame({
@@ -250,19 +255,19 @@ function BannerFrame({
         ? 'border-stiko-card-line bg-stiko-tint'
         : 'border-stiko-divider bg-stiko-wash';
   return (
-    <div className={`relative mt-5 flex flex-wrap items-center gap-4 rounded-[12px] border px-5 py-4 ${frame}`}>
+    <div className={`relative mt-5 flex flex-wrap items-center gap-x-4 gap-y-3 rounded-[12px] border px-5 py-4 ${frame}`}>
       {tag && (
         <span className="absolute -top-[11px] right-6 rounded-[6px] bg-note-green-text px-2 py-[3px] text-[10.5px] font-extrabold uppercase tracking-label text-white">
           {tag}
         </span>
       )}
-      <div className="min-w-0 flex-1">
+      <div className="min-w-[14rem] flex-1">
         <div className={`text-[14.5px] font-extrabold ${tone === 'danger' ? 'text-[#B23A52]' : 'text-stiko-ink'}`}>
           {title}
         </div>
         <p className="mt-1 text-[12.5px] leading-[1.5] text-stiko-secondary">{body}</p>
       </div>
-      <div className="shrink-0">{action}</div>
+      <div className="max-w-full">{action}</div>
     </div>
   );
 }
