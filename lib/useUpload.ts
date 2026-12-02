@@ -7,7 +7,7 @@ import { isDrawingFilename } from '@/lib/drawingConversion';
 import { cadFormatEnabled } from '@/lib/cadConversion';
 import { openUpgradeDialog, readPlanLimit } from '@/lib/planLimitClient';
 import { REQUEST_TIMEOUT_MS } from '@/lib/uploadRetry';
-import { createTransferSlots } from '@/lib/transferSlots';
+import { slots, sleep, waitForOnline } from '@/lib/browserTransfer';
 import { createUploadEngine } from '@/lib/uploadEngine';
 import { createUploadWatch } from '@/lib/uploadWatch';
 import { buildUploadReport } from '@/lib/clientReports';
@@ -19,38 +19,6 @@ import { deviceDetails, sendClientReports } from '@/lib/sendClientReports';
  * The behaviour lives in lib/uploadEngine.ts, where it is tested. This gives it the browser and
  * mirrors its rows into React.
  */
-
-/** One per tab, not per hook: the browser's connection limit is shared by everything in the tab. */
-const slots = createTransferSlots();
-
-/** How long to wait for a dropped connection to come back before trying anyway. */
-const OFFLINE_WAIT_MS = 60_000;
-
-const sleep = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    if (signal?.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal?.addEventListener('abort', done, { once: true });
-  });
-
-const waitForOnline = (signal?: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    if (navigator.onLine || signal?.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      window.removeEventListener('online', done);
-      signal?.removeEventListener('abort', done);
-      resolve();
-    };
-    const timer = setTimeout(done, OFFLINE_WAIT_MS);
-    window.addEventListener('online', done);
-    signal?.addEventListener('abort', done, { once: true });
-  });
 
 function afterRegistered(fileId: string, filename: string) {
   // DWG/DXF: start the PDF conversion now so it is usually ready before anyone opens the file.
