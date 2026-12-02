@@ -47,12 +47,21 @@ export const PORTAL_CONFIG_METADATA_KEY = 'stiko_portal';
 
 const priceCache = new Map<BillingInterval, string>();
 
-/** The Stripe Price ID for an interval, found by lookup key. */
-export async function priceIdFor(interval: BillingInterval): Promise<string> {
+/**
+ * The Stripe Price ID for an interval, found by lookup key. Callers on a page
+ * that must not wait on a slow Stripe pass `requestOptions` to bound the call.
+ */
+export async function priceIdFor(
+  interval: BillingInterval,
+  requestOptions?: Stripe.RequestOptions
+): Promise<string> {
   const cached = priceCache.get(interval);
   if (cached) return cached;
   const lookupKey = PRICE_LOOKUP_KEYS[interval];
-  const { data } = await stripe().prices.list({ lookup_keys: [lookupKey], active: true, limit: 1 });
+  const { data } = await stripe().prices.list(
+    { lookup_keys: [lookupKey], active: true, limit: 1 },
+    requestOptions
+  );
   const price = data[0];
   if (!price) {
     throw new Error(
@@ -251,10 +260,16 @@ const OVERVIEW_REQUEST = { timeout: SUBSCRIPTION_LOOKUP_TIMEOUT_MS, maxNetworkRe
 
 export const INVOICE_PAGE_SIZE = 12;
 
-/** Price ID → interval for the two Standard prices. Empty if Stripe can't say, so rows read "Standard". */
+/**
+ * Price ID → interval for the two Standard prices. Empty if Stripe can't say, so rows read "Standard".
+ * Never rejects (it catches internally), so it is safe to start before it is awaited.
+ */
 async function intervalsByPrice(): Promise<Map<string, BillingInterval>> {
   try {
-    const [month, year] = await Promise.all([priceIdFor('month'), priceIdFor('year')]);
+    const [month, year] = await Promise.all([
+      priceIdFor('month', OVERVIEW_REQUEST),
+      priceIdFor('year', OVERVIEW_REQUEST),
+    ]);
     return new Map<string, BillingInterval>([
       [month, 'month'],
       [year, 'year'],
@@ -283,12 +298,14 @@ async function transactionIdsFor(userId: string, invoiceIds: string[]): Promise<
 }
 
 async function invoicePageFor(userId: string, customerId: string, after?: string): Promise<InvoicePage> {
+  // Started first so the price lookup runs alongside the invoice list, not after it.
+  const intervalsCall = intervalsByPrice();
   const page = await stripe().invoices.list(
     { customer: customerId, limit: INVOICE_PAGE_SIZE, ...(after ? { starting_after: after } : {}) },
     OVERVIEW_REQUEST
   );
   const ids = page.data.flatMap((invoice) => (invoice.id ? [invoice.id] : []));
-  const [intervals, transactionIds] = await Promise.all([intervalsByPrice(), transactionIdsFor(userId, ids)]);
+  const [intervals, transactionIds] = await Promise.all([intervalsCall, transactionIdsFor(userId, ids)]);
   return { invoices: invoiceRows(page.data, intervals, transactionIds), nextCursor: nextCursor(page) };
 }
 
@@ -313,7 +330,12 @@ function logOverviewPart(part: string, reason: unknown): void {
  */
 export async function loadBillingOverview(user: UserBillingRow): Promise<BillingOverview> {
   const customerId = user.stripeCustomerId;
-  if (!customerId || !process.env.STRIPE_SECRET_KEY) return emptyOverview();
+  if (!customerId) return emptyOverview();
+  if (!process.env.STRIPE_SECRET_KEY) {
+    // Without this a misconfigured deploy makes a payer look like they never paid, silently.
+    console.error('[stripe] billing overview: STRIPE_SECRET_KEY is not set');
+    return emptyOverview();
+  }
 
   // Only a paying subscription has anything to show. A churned user keeps the
   // old ID and must not get a renewal date (the same guard as /api/billing/status).
