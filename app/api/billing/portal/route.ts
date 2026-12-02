@@ -3,7 +3,7 @@ import { auth } from '@/lib/auth';
 import { appBaseUrl } from '@/lib/appUrl';
 import { billingEnabled } from '@/lib/billing';
 import { parsePortalFlow } from '@/lib/billingOverview';
-import { getUserBilling, portalConfigurationId, stripe } from '@/lib/stripe';
+import { getUserBilling, portalConfigurationId, prepareCardUpdate, stripe } from '@/lib/stripe';
 
 export const dynamic = 'force-dynamic';
 
@@ -37,6 +37,17 @@ export async function POST(req: Request) {
       return_url: `${base}/settings/billing`,
       configuration: await portalConfigurationId(),
     };
+
+    if (flow === 'card') {
+      // The portal's card update changes only the customer's default card. Make
+      // sure that is the card Stripe charges. A failure must not block the
+      // portal: a card update the customer can make beats a refusal.
+      try {
+        await prepareCardUpdate(user);
+      } catch (err) {
+        console.error('[api/billing/portal] prepare card update', err instanceof Error ? err.message : err);
+      }
+    }
 
     if (flow) {
       try {

@@ -487,3 +487,33 @@ export async function undoCancellation(user: UserBillingRow): Promise<Subscripti
   await syncAfterChange(updated.id);
   return summarizeSubscription(updated);
 }
+
+/**
+ * Make the subscription charge the customer's default card, so the portal's
+ * card update (which sets only the customer's default) changes the card Stripe
+ * actually charges, including retries of a failed invoice. Checkout puts the
+ * card on the subscription, where it would override the customer's default.
+ *
+ * Nothing changes for the customer: the card in use is copied to the customer
+ * before it is cleared from the subscription. A no-op when the subscription
+ * already has no card of its own.
+ */
+export async function prepareCardUpdate(user: UserBillingRow): Promise<void> {
+  if (!user.stripeCustomerId || !user.stripeSubscriptionId) return;
+  if (planForSubscriptionStatus(user.stripeSubscriptionStatus) !== 'standard') return;
+  const sub = await stripe().subscriptions.retrieve(user.stripeSubscriptionId);
+  if (!isOwnPayingSubscription(sub, user.stripeCustomerId)) return;
+  const subCard =
+    typeof sub.default_payment_method === 'string' ? sub.default_payment_method : sub.default_payment_method?.id;
+  if (!subCard) return;
+  const customer = await stripe().customers.retrieve(user.stripeCustomerId);
+  if ('deleted' in customer && customer.deleted) return;
+  const ref = (customer as Stripe.Customer).invoice_settings?.default_payment_method;
+  const customerCard = typeof ref === 'string' ? ref : (ref?.id ?? null);
+  if (customerCard !== subCard) {
+    await stripe().customers.update(user.stripeCustomerId, {
+      invoice_settings: { default_payment_method: subCard },
+    });
+  }
+  await stripe().subscriptions.update(sub.id, { default_payment_method: '' });
+}
