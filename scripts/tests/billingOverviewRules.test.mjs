@@ -82,7 +82,8 @@ test('the yearly saving matches the prices on display', () => {
 });
 
 test('dates read the way Stripe writes them', () => {
-  assert.equal(formatBillingDate('2027-11-26T12:00:00.000Z'), 'Nov 26, 2027');
+  // Local noon, so the day reads the same in every time zone.
+  assert.equal(formatBillingDate(new Date(2027, 10, 26, 12).toISOString()), 'Nov 26, 2027');
   assert.equal(formatBillingDate('not a date'), '—');
 });
 

@@ -80,7 +80,7 @@ export async function POST(req: Request) {
         },
         // Through the return route, which records the prorated charge and lands
         // on the confirmation screen. Backing out of the confirm screen uses
-        // return_url above, back to /pricing.
+        // return_url above: /pricing, or /settings/billing when it started there.
         after_completion: { type: 'redirect', redirect: { return_url: `${base}/api/billing/return?flow=switch` } },
       },
     });

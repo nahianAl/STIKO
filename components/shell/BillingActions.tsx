@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import { useState } from 'react';
 import type { BillingStatusPayload } from '@/lib/billing';
 import { startCheckout, useResetOnPageShow } from '@/components/billing/checkout';
 import { formatBytes } from '@/lib/design';

@@ -75,6 +75,13 @@ test('an unknown brand is title-cased and a missing one reads Card', () => {
   );
 });
 
+test("Stripe's brand 'unknown' reads like a missing brand", () => {
+  assert.deepEqual(
+    paymentMethodSummary({ type: 'card', card: { brand: 'unknown', last4: '4242', exp_month: 3, exp_year: 2030 } }),
+    { kind: 'card', label: 'Card •••• 4242', expires: '03/2030' }
+  );
+});
+
 test('a brand that names an Object.prototype key is still just a name', () => {
   assert.equal(paymentMethodSummary({ type: 'card', card: { brand: 'constructor', last4: '0001' } }).label, 'Constructor •••• 0001');
 });

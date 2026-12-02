@@ -135,7 +135,8 @@ function lastFour(last4: string | null | undefined): string {
 export function paymentMethodSummary(pm: PaymentMethodLike | null | undefined): PaymentMethodSummary | null {
   if (!pm) return null;
   if (pm.type === 'card' && pm.card) {
-    const raw = pm.card.brand ?? '';
+    // Stripe writes 'unknown' for a card whose network it could not tell.
+    const raw = pm.card.brand === 'unknown' ? '' : (pm.card.brand ?? '');
     const brand = CARD_BRANDS.get(raw) ?? (raw ? titleCase(raw) : 'Card');
     const month = pm.card.exp_month;
     const year = pm.card.exp_year;
