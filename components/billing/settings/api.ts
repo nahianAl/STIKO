@@ -7,23 +7,35 @@ import type { BillingOverview, CancelRequest, InvoicePage } from '@/lib/billingO
  */
 export type Go = (key: string, fn: () => Promise<void>) => void;
 
+/**
+ * The parsed body of a successful billing call. Throws on anything else,
+ * including a 200 that is not JSON (an expired session follows the redirect to
+ * the login page's HTML), so callers never see a half-shaped object.
+ */
 async function readJson<T>(res: Response): Promise<T> {
-  const data: unknown = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const message = (data as { error?: unknown }).error;
-    throw new Error(typeof message === 'string' ? message : 'Something went wrong.');
+  const data: unknown = await res.json().catch(() => null);
+  const body = typeof data === 'object' && data !== null ? (data as Record<string, unknown>) : null;
+  if (!body || !res.ok) {
+    const message = body?.error;
+    throw new Error(typeof message === 'string' && message ? message : 'Something went wrong.');
   }
-  return data as T;
+  return body as T;
 }
 
 export async function fetchOverview(): Promise<BillingOverview> {
-  return readJson<BillingOverview>(await fetch('/api/billing/overview', { cache: 'no-store' }));
+  const data = await readJson<Partial<BillingOverview>>(await fetch('/api/billing/overview', { cache: 'no-store' }));
+  if (!Array.isArray(data.failed) || !Array.isArray(data.invoices) || typeof data.customer !== 'boolean') {
+    throw new Error('Something went wrong.');
+  }
+  return data as BillingOverview;
 }
 
 export async function fetchInvoicePage(after: string): Promise<InvoicePage> {
-  return readJson<InvoicePage>(
+  const data = await readJson<Partial<InvoicePage>>(
     await fetch(`/api/billing/invoices?after=${encodeURIComponent(after)}`, { cache: 'no-store' })
   );
+  if (!Array.isArray(data.invoices)) throw new Error('Something went wrong.');
+  return data as InvoicePage;
 }
 
 async function post(endpoint: string, body?: object): Promise<{ subscription: SubscriptionFacts }> {
