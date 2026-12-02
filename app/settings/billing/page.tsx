@@ -64,7 +64,7 @@ export default function BillingSettings() {
     const message = updatedNotice(new URLSearchParams(window.location.search).get('updated'));
     if (message) {
       setNotice(message);
-      window.history.replaceState(null, '', window.location.pathname);
+      window.history.replaceState(window.history.state, '', window.location.pathname);
     }
   }, [loadOverview]);
 
@@ -72,6 +72,7 @@ export default function BillingSettings() {
   const go = (key: string, fn: () => Promise<void>) => {
     setBusy(key);
     setError(null);
+    setNotice(null);
     fn().catch((err: unknown) => {
       setError(err instanceof Error ? err.message : 'Something went wrong.');
       setBusy(null);
@@ -81,6 +82,7 @@ export default function BillingSettings() {
   const resume = () => {
     setBusy('resume');
     setError(null);
+    setNotice(null);
     resumeSubscription()
       .then(() => loadOverview())
       .catch((err: unknown) => setError(err instanceof Error ? err.message : 'Something went wrong.'))
