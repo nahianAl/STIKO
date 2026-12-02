@@ -1975,6 +1975,13 @@ export default function PortalPage() {
   });
 
   const handleSelectVersion = (versionId: string) => {
+    // Clicking the submission that is already open must change nothing. Everything below clears
+    // the file list and waits for the reload, but that reload is the effect keyed on
+    // selectedVersionId, which does not re-run when the id is the same. So the open submission
+    // read "No files in this submission" under a "Loading files…" that never ended, until another
+    // submission was picked. The newest submission is selected on open, so clicking it was the
+    // usual way in.
+    if (versionId === selectedVersionId) return;
     setSelectedVersionId(versionId);
     setFilesLoading(true);
     setSelectedFileId(null);
