@@ -11,14 +11,17 @@ import {
   type SubscriptionFacts,
 } from '@/lib/billing';
 import {
+  cancelParams,
   emptyOverview,
   invoiceRows,
   isCancelling,
   isOwnPayingSubscription,
   nextCursor,
   paymentMethodSummary,
+  resumeParams,
   upcomingFromPreview,
   type BillingOverview,
+  type CancelRequest,
   type InvoicePage,
   type OverviewPart,
   type PaymentMethodLike,
@@ -434,4 +437,53 @@ export async function loadBillingOverview(user: UserBillingRow): Promise<Billing
 
   overview.failed = Array.from(failed);
   return overview;
+}
+
+/** The live subscription, if it is this user's and still paid for; null otherwise. */
+async function ownPayingSubscription(user: UserBillingRow): Promise<Stripe.Subscription | null> {
+  if (!user.stripeCustomerId || !user.stripeSubscriptionId) return null;
+  const sub = await stripe().subscriptions.retrieve(user.stripeSubscriptionId);
+  return isOwnPayingSubscription(sub, user.stripeCustomerId) ? sub : null;
+}
+
+/** Stripe has already changed. A failed copy is caught up by the webhook, so it must not fail the request. */
+async function syncAfterChange(subscriptionId: string): Promise<void> {
+  try {
+    await syncSubscription(subscriptionId);
+  } catch (err) {
+    console.error('[stripe] sync after a Plan & billing change', err instanceof Error ? err.message : err);
+  }
+}
+
+/**
+ * End this user's subscription at the end of the paid period, with the reason
+ * when one was given. Checked against the LIVE subscription. Null when they
+ * have no paying subscription. Already ending is a success that changes
+ * nothing, so the first reason given is the one kept.
+ */
+export async function scheduleCancellation(
+  user: UserBillingRow,
+  request: CancelRequest
+): Promise<SubscriptionFacts | null> {
+  const sub = await ownPayingSubscription(user);
+  if (!sub) return null;
+  if (isCancelling(sub)) return summarizeSubscription(sub);
+  const updated = await stripe().subscriptions.update(sub.id, cancelParams(request));
+  await syncAfterChange(updated.id);
+  await track('subscription_cancel_scheduled', {
+    userId: user.id,
+    properties: { feedback: request.feedback ?? null, stripe_subscription_id: updated.id },
+  });
+  return summarizeSubscription(updated);
+}
+
+/** Undo a scheduled end. Null when there is no paying subscription, including one that has already ended. */
+export async function undoCancellation(user: UserBillingRow): Promise<SubscriptionFacts | null> {
+  const sub = await ownPayingSubscription(user);
+  if (!sub) return null;
+  const params = resumeParams(sub);
+  if (!params) return summarizeSubscription(sub);
+  const updated = await stripe().subscriptions.update(sub.id, params);
+  await syncAfterChange(updated.id);
+  return summarizeSubscription(updated);
 }
