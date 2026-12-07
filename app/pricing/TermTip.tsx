@@ -82,7 +82,7 @@ export default function TermTip({ term, dark = false }: { term: Term; dark?: boo
         id={id}
         role="tooltip"
         style={{ marginLeft: shift }}
-        className={`pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-30 w-[240px] max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-[12px] bg-stiko-ink px-[14px] py-3 text-left text-[12.5px] font-medium normal-case leading-[1.5] tracking-normal text-white/85 shadow-[0_16px_40px_-14px_rgba(28,32,48,0.55)] transition-[opacity,transform] duration-150 ${
+        className={`pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-30 w-[280px] max-w-[calc(100vw-24px)] -translate-x-1/2 rounded-[12px] bg-stiko-ink px-[14px] py-3 text-left text-[12.5px] font-medium normal-case leading-[1.5] tracking-normal text-white/85 shadow-[0_16px_40px_-14px_rgba(28,32,48,0.55)] transition-[opacity,transform] duration-150 ${
           open ? 'translate-y-0 opacity-100' : 'invisible translate-y-1 opacity-0'
         }`}
       >

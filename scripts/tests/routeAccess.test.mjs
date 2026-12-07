@@ -78,6 +78,12 @@ test('/pricing is public, exactly', () => {
   assert.equal(routeDecision('/pricingx', false), 'login');
 });
 
+test('the /pricing nav logo loads for a signed-out visitor, exactly', () => {
+  assert.equal(routeDecision('/marketing/stiko-logo.svg', false), 'pass');
+  assert.equal(routeDecision('/marketing/other.svg', false), 'login');
+  assert.equal(routeDecision('/marketing', false), 'login');
+});
+
 test('/api/geo is public, exactly', () => {
   assert.equal(routeDecision('/api/geo', false), 'pass');
   assert.equal(routeDecision('/api/geography', false), 'login');

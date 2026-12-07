@@ -72,6 +72,11 @@ export function routeDecision(pathname: string, isAuthenticated: boolean): Route
   // prefix reason as above.
   if (pathname === '/pricing') return 'pass';
 
+  // The logo in /pricing's marketing nav (public/marketing/). Files under
+  // public/ still pass through this middleware, so without this a signed-out
+  // visitor's logo request was redirected to /login and drew a broken image.
+  if (pathname === '/marketing/stiko-logo.svg') return 'pass';
+
   // The consent banner asks this before anyone has an account, from both the
   // app and the Webflow marketing site. Returns one boolean. Exact match.
   if (pathname === '/api/geo') return 'pass';
