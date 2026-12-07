@@ -153,10 +153,10 @@ export default function SiteNav({
           {session === 'signed-out' && (
             <>
               <Link href={loginHref} className={s.navLink}>
-                Log in
+                Log In
               </Link>
               <Link href={signupHref} className={`${s.btn} ${s.btnSm}`}>
-                Get started
+                Get Started
               </Link>
             </>
           )}
@@ -206,10 +206,10 @@ export default function SiteNav({
                 ) : (
                   <>
                     <Link href={loginHref} className={s.mnavLink}>
-                      Log in
+                      Log In
                     </Link>
                     <Link href={signupHref} className={`${s.btn} ${s.mnavCta}`}>
-                      Get started
+                      Get Started
                     </Link>
                   </>
                 )}

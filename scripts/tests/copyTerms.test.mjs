@@ -33,6 +33,11 @@ const ALLOWED = [
   (file, text) => /this version needs\. Run `npm run migrate`/.test(text),
   // The change feed's entity key: an identifier that happens to be a string.
   (file, text) => file === 'lib/portalActivity.ts' && text === 'versions',
+  // "Version control", the general idea, on /pricing (a compare-table group and
+  // the marketing site's FAQ question), asked for by the stiko team 2026-12-06.
+  // Any other "version" in the same string still fails.
+  (file, text) =>
+    file === 'app/pricing/content.ts' && !WORD.test(text.replace(/\bversion control\b/gi, '')),
 ];
 
 function sourceFiles() {

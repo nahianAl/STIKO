@@ -15,7 +15,7 @@ import {
 } from '@/components/billing/checkout';
 import {
   FAQ,
-  FEATURE_ROWS,
+  FEATURE_GROUPS,
   SITE_FAQ,
   FREE_COPY,
   LIMIT_ROWS,
@@ -290,7 +290,9 @@ export default function PricingPage() {
               <span className="text-center text-[14px] font-extrabold text-[#4247D6]">Standard</span>
             </div>
             <CompareGroup title="Limits" rows={LIMIT_ROWS} />
-            <CompareGroup title="Review tools" rows={FEATURE_ROWS} />
+            {FEATURE_GROUPS.map((g) => (
+              <CompareGroup key={g.title} title={g.title} rows={g.rows} />
+            ))}
           </div>
         </section>
 

@@ -9,7 +9,14 @@
   max-width: 1180px;
   margin: 0 auto;
   padding: 0 20px;
-  font-family: Manrope, 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  /* next/font registers Manrope under a hashed family name, exposed only as
+     --font-manrope. A bare `Manrope` here matched nothing and fell back to
+     Helvetica Neue Bold, which read heavier than the site's nav. */
+  font-family: var(--font-manrope), Manrope, 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  /* The app body sets antialiased; Webflow leaves the browser default, which
+     draws text a touch heavier on macOS. Match the site. */
+  -webkit-font-smoothing: auto;
+  -moz-osx-font-smoothing: auto;
 }
 
 .bar {
