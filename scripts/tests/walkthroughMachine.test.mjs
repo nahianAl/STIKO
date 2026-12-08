@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applySignal, canAutoSkip, commandsOnSkip, initialProgress, startStep,
+  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, startStep,
 } from '../../lib/walkthrough/machine.ts';
 
 /** Runs signals through one step, collecting every effect. */
@@ -167,4 +167,25 @@ test('steps 1, 3 and 9 are never auto-skipped; skips put tools down and close Sh
   assert.deepEqual(commandsOnSkip(5), ['reset-tools']);
   assert.deepEqual(commandsOnSkip(7), ['close-share']);
   assert.deepEqual(commandsOnSkip(6), []);
+});
+
+test('a model failure before step 4 is on screen still switches to the PDF when it starts', () => {
+  const failed = applySignal(initialProgress(), null, { name: 'viewer-load-failed' });
+  assert.deepEqual(failed.effects, [], 'nothing on screen yet');
+  assert.equal(failed.progress.modelFailed, true);
+  const entered = enterStep(failed.progress, 4);
+  assert.equal(entered.progress.fallbackPdf, true);
+  assert.deepEqual(entered.effects, [{ type: 'command', command: 'select-pdf' }]);
+  assert.deepEqual(enterStep(entered.progress, 5).effects, [], 'once per run');
+});
+
+test('entering a step without a model failure has no effects', () => {
+  for (const step of [1, 2, 3, 4, 5, 6, 7, 8]) assert.deepEqual(enterStep(initialProgress(), step).effects, [], String(step));
+  const failed = applySignal(initialProgress(), null, { name: 'viewer-load-failed' }).progress;
+  assert.deepEqual(enterStep(failed, 6).effects, [], 'only steps 4 and 5 fall back');
+});
+
+test('enterStep resets sub-hints exactly as startStep does', () => {
+  const p = { ...initialProgress(), sub: 2, demoCount: 4, currentFileId: 'f1' };
+  for (const step of [3, 5, 6]) assert.deepEqual(enterStep(p, step).progress, startStep(p, step));
 });

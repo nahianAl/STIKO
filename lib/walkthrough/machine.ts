@@ -24,13 +24,15 @@ export interface Progress {
   currentFileId: string | null;
   /** The 3D model failed, so steps 4 and 5 run on the PDF. Set once per run. */
   fallbackPdf: boolean;
+  /** The 3D viewer failed on this page. A page fact: steps 4 and 5 act on it when they start. */
+  modelFailed: boolean;
   /** Demo files in the drop box at step 3. */
   demoCount: number;
 }
 
 export type Effect = { type: 'complete' } | { type: 'command'; command: WalkthroughCommand };
 
-type Outcome = { progress: Progress; effects: Effect[] };
+export type Outcome = { progress: Progress; effects: Effect[] };
 
 /** Freehand, highlighter or any shape is the "draw" in "Mark it up". Arrow and text are their own. */
 export const DRAW_TYPES: ReadonlySet<string> = new Set(['freehand', 'highlight', 'line', 'rect', 'ellipse', 'cloud']);
@@ -42,9 +44,12 @@ const AUTO_SKIPPABLE: ReadonlySet<number> = new Set([2, 4, 5, 6, 7, 8]);
 
 const stay = (progress: Progress): Outcome => ({ progress, effects: [] });
 const complete = (progress: Progress): Outcome => ({ progress, effects: [{ type: 'complete' }] });
+/** Steps 4 and 5 move to the PDF when the model fails, once per run. */
+const fallBackToPdf = (p: Progress): Outcome =>
+  p.fallbackPdf ? stay(p) : { progress: { ...p, fallbackPdf: true }, effects: [{ type: 'command', command: 'select-pdf' }] };
 
 export function initialProgress(): Progress {
-  return { sub: 0, marks: NO_MARKS, stepStartFileId: null, currentFileId: null, fallbackPdf: false, demoCount: 0 };
+  return { sub: 0, marks: NO_MARKS, stepStartFileId: null, currentFileId: null, fallbackPdf: false, modelFailed: false, demoCount: 0 };
 }
 
 /** A new step begins: its sub-hints reset, while what is true of the page carries over. */
@@ -65,6 +70,7 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
   let next = p;
   if (s.name === 'file-switched') next = { ...next, currentFileId: s.fileId };
   if (s.name === 'demo-files-changed') next = { ...next, demoCount: s.count };
+  if (s.name === 'viewer-load-failed') next = { ...next, modelFailed: true };
 
   switch (step) {
     case 2:
@@ -73,10 +79,7 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
       return s.name === 'demo-files-changed' ? stay({ ...next, sub: s.count >= DEMO_COUNT ? 1 : 0 }) : stay(next);
     case 4:
     case 5:
-      if (s.name === 'viewer-load-failed') {
-        if (next.fallbackPdf) return stay(next);
-        return { progress: { ...next, fallbackPdf: true }, effects: [{ type: 'command', command: 'select-pdf' }] };
-      }
+      if (s.name === 'viewer-load-failed') return fallBackToPdf(next);
       return step === 4 ? pinStep(next, s) : markupStep(next, s);
     case 6:
       if (s.name !== 'file-switched') return stay(next);
@@ -89,6 +92,16 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
     default:
       return stay(next);
   }
+}
+
+/**
+ * Enters a step: startStep, plus the PDF fallback when the model failed before step 4 or 5 was on
+ * screen (a reload into the viewer can report the failure before the account's step has loaded).
+ * The provider dispatches the returned commands.
+ */
+export function enterStep(p: Progress, step: number): Outcome {
+  const progress = startStep(p, step);
+  return (step === 4 || step === 5) && progress.modelFailed ? fallBackToPdf(progress) : stay(progress);
 }
 
 /** Step 4: arm the pin (0), place it (1), write and send (2). */
@@ -132,7 +145,9 @@ function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
     case 'markup-applied':
       return stay(p.sub === 3 ? { ...p, sub: SEND } : restart);
     case 'markup-session':
-      // Closed without the tick (Discard, or a reset): start the step again.
+      // Closed without the tick (Discard, or a reset): start the step again. The app sends
+      // markup-applied before the session closes (app/portal/[id]/page.tsx, ahead of endSession),
+      // so the close that follows a tick lands on SEND and changes nothing.
       return !s.open && p.sub < SEND ? stay(restart) : stay(p);
     case 'comment-sent':
       if (p.sub !== SEND) return stay(p);
