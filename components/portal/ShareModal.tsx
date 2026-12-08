@@ -41,9 +41,10 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
   const [linkScopeIds, setLinkScopeIds] = useState<string[]>([]);
   const [versions, setVersions] = useState<{ id: string; versionNumber: number; name?: string | null }[]>([]);
 
-  // The walkthrough's practice package is deleted when the run ends, so its Share window never
-  // invites anyone while the run is active, even with the walkthrough hidden on a narrow window.
-  // tour.portalId is null unless a run is active. On step 7, I understand moves on.
+  // The walkthrough's practice package is deleted when the run ends, so nobody can be invited to
+  // it. The server refuses (POST /api/participants answers 409); the disabled fieldset below only
+  // explains why, even with the walkthrough hidden on a narrow window. tour.portalId is null
+  // unless a run is active. On step 7, I understand moves on.
   const tour = useWalkthrough();
   const practice = tour.portalId !== null && tour.portalId === portalId;
   const understanding = practice && tour.onScreen && tour.step === 7;
