@@ -205,12 +205,22 @@ const CUSTOM_CHIP_BORDER = '#6B4FC4';
 
 /**
  * The main bar's own recipe (BAR's look, but free to wrap). Where the pane is narrower than the
- * bar, the row breaks onto a second line instead of running out of the pane under its neighbours.
- * One line it is exactly BAR: 34 px slots + 2 × 5 px padding + 2 × 1 px border = 46 px. BAR itself
- * stays as it is: the sub-bars share it.
+ * bar's buttons, the row breaks onto a second line instead of running out of the pane under its
+ * neighbours. One line it is exactly BAR: 34 px slots + 2 × 5 px padding + 2 × 1 px border = 46 px.
+ * BAR itself stays as it is: the sub-bars share it.
+ *
+ * `shrink-0` keeps the strip it sits in from squeezing it below its own width (a flex item would
+ * otherwise shrink to the strip and wrap at once); `max-w-[calc(100%+15px)]` is what lets it be
+ * that much wider than the strip, so only its frame, never a button, may cross the pane edge:
+ *   14 px  its frame: px-[6px] + the 1 px border, on each side (the first and the last button sit
+ *          flush against the padding, nothing else lies between them and the border)
+ *   +1 px  slack: at the 620 px pane (1280 x 800, rail and comment panel open) the PDF bar's 18
+ *          slots span 621 px, so its outer buttons lie 0.5 px past the pane edge, clipped
+ *          invisibly, exactly as they have always been; the bar must stay one row there
+ * With `justify-center` on the strip the overflow splits evenly to both sides.
  */
 const MAIN_BAR =
-  'flex flex-wrap items-center justify-center gap-[4px] min-h-[46px] px-[6px] py-[5px] rounded-sheet bg-white border border-stiko-border shadow-stiko-panel';
+  'flex flex-wrap items-center justify-center gap-[4px] min-h-[46px] px-[6px] py-[5px] rounded-sheet bg-white border border-stiko-border shadow-stiko-panel shrink-0 max-w-[calc(100%+15px)]';
 
 /** A sub-bar opens over the second line when the main bar has wrapped, so it must sit above it. */
 const SUB_BAR_OVER = `${SUB_BAR} z-40`;
@@ -336,10 +346,10 @@ export default function DrawingTools({
   return (
     // A full-width, click-through strip with the bar centred in it. `left-1/2` would cap the bar's
     // shrink-to-fit width at half the pane and push its leading buttons out past the pane's left
-    // edge; here it can be as wide as the pane (less 8 px a side) and wraps beyond that. Only the
-    // bar takes the pointer, so the strip never blocks the viewer around it.
-    <div className="pointer-events-none absolute inset-x-2 z-30 flex select-none justify-center" style={{ top: offsetTop }}>
-      <div ref={rootRef} className={`${MAIN_BAR} pointer-events-auto max-w-full`}>
+    // edge; here the bar can be as wide as the pane plus its own frame (see MAIN_BAR) and wraps
+    // beyond that. Only the bar takes the pointer, so the strip never blocks the viewer around it.
+    <div className="pointer-events-none absolute inset-x-0 z-30 flex select-none justify-center" style={{ top: offsetTop }}>
+      <div ref={rootRef} className={`${MAIN_BAR} pointer-events-auto`}>
         {/* Comment pin — a mode of its own, not one of the drawing tools */}
         <ToolButton
           label="Comment pin"
@@ -516,58 +526,64 @@ export default function DrawingTools({
 
         {/* Move / rotate live in the 3D viewport itself — see components/viewers/TransformTools. */}
 
-        <div className="w-px h-[24px] bg-stiko-divider mx-[6px]" />
+        {/* The colour group: divider, swatches and the custom chip. One non-wrapping item, so when
+            the bar wraps in a narrow pane the colours move as a whole to the next row rather than
+            stranding the chip (or a swatch) on a row of its own. Inside it the spacing is what it
+            was as separate items: the bar's 4 px gap. */}
+        <div className="flex shrink-0 items-center gap-[4px]">
+          <div className="w-px h-[24px] bg-stiko-divider mx-[6px]" />
 
-        {/* Swatches — sets the markup stroke to the entry's saturated accent. Rendered from
-            MARKUP_COLORS, not PALETTE: black is a markup colour only, and adding it to the
-            comment palette would recolour every existing comment's pin and avatar.
-            No hover label: the chip is its own label, and a tooltip per colour would be six
-            tooltips fighting over the same strip of viewport. */}
-        <div className="flex items-center gap-[6px] pr-[2px]">
-          {MARKUP_COLORS.map((p) => {
-            const selected = sameColor(color, p.accent);
-            return (
-              <button
-                key={p.name}
-                title={p.name}
-                aria-label={p.name}
-                aria-pressed={selected}
-                onClick={() => onColorChange(p.accent)}
-                className="h-[20px] w-[20px] rounded-[7px] border border-stiko-divider transition-transform duration-150 hover:scale-[1.15]"
-                style={{ background: p.swatch, boxShadow: selected ? '0 0 0 2px #fff, 0 0 0 3.5px #5B60FF' : undefined }}
-              />
-            );
-          })}
-        </div>
+          {/* Swatches — sets the markup stroke to the entry's saturated accent. Rendered from
+              MARKUP_COLORS, not PALETTE: black is a markup colour only, and adding it to the
+              comment palette would recolour every existing comment's pin and avatar.
+              No hover label: the chip is its own label, and a tooltip per colour would be six
+              tooltips fighting over the same strip of viewport. */}
+          <div className="flex items-center gap-[6px] pr-[2px]">
+            {MARKUP_COLORS.map((p) => {
+              const selected = sameColor(color, p.accent);
+              return (
+                <button
+                  key={p.name}
+                  title={p.name}
+                  aria-label={p.name}
+                  aria-pressed={selected}
+                  onClick={() => onColorChange(p.accent)}
+                  className="h-[20px] w-[20px] rounded-[7px] border border-stiko-divider transition-transform duration-150 hover:scale-[1.15]"
+                  style={{ background: p.swatch, boxShadow: selected ? '0 0 0 2px #fff, 0 0 0 3.5px #5B60FF' : undefined }}
+                />
+              );
+            })}
+          </div>
 
-        {/* Custom colour — last in the row. The chip carries the gradient until a colour that
-            is not one of the swatches is in play, at which point it shows that colour over the
-            gradient so the current pick is visible without opening the panel. */}
-        <div className="relative flex">
-          <button
-            aria-label="Custom colour"
-            aria-expanded={menu === 'picker'}
-            onClick={() => setMenu(menu === 'picker' ? null : 'picker')}
-            // Round, ringed, and set apart from the swatch strip on purpose: this one opens a
-            // panel rather than setting a colour, and as another rounded square in the run of
-            // six it just read as a seventh preset.
-            className="ml-[10px] h-[20px] w-[20px] rounded-full border-[1.5px] transition-transform duration-150 hover:scale-[1.15]"
-            style={{
-              background: isPresetColor(color) ? CUSTOM_CHIP_GRADIENT : color,
-              borderColor: CUSTOM_CHIP_BORDER,
-              boxShadow: isPresetColor(color) ? undefined : '0 0 0 2px #fff, 0 0 0 3.5px #5B60FF',
-            }}
-          />
-          {menu === 'picker' && (
-            // Not SUB_BAR: that centres under the trigger, which is the toolbar's rightmost
-            // chip, and the 188px panel would hang well past the toolbar's right edge and
-            // clip in a narrow viewer pane. Anchor the panel's right edge to the trigger's
-            // right edge instead — same offset below the bar, but it grows leftward, staying
-            // inside the toolbar's own footprint.
-            <div className="absolute top-full mt-[13px] right-0">
-              <ColorPickerPopover color={color} onChange={onColorChange} />
-            </div>
-          )}
+          {/* Custom colour — last in the row. The chip carries the gradient until a colour that
+              is not one of the swatches is in play, at which point it shows that colour over the
+              gradient so the current pick is visible without opening the panel. */}
+          <div className="relative flex">
+            <button
+              aria-label="Custom colour"
+              aria-expanded={menu === 'picker'}
+              onClick={() => setMenu(menu === 'picker' ? null : 'picker')}
+              // Round, ringed, and set apart from the swatch strip on purpose: this one opens a
+              // panel rather than setting a colour, and as another rounded square in the run of
+              // six it just read as a seventh preset.
+              className="ml-[10px] h-[20px] w-[20px] rounded-full border-[1.5px] transition-transform duration-150 hover:scale-[1.15]"
+              style={{
+                background: isPresetColor(color) ? CUSTOM_CHIP_GRADIENT : color,
+                borderColor: CUSTOM_CHIP_BORDER,
+                boxShadow: isPresetColor(color) ? undefined : '0 0 0 2px #fff, 0 0 0 3.5px #5B60FF',
+              }}
+            />
+            {menu === 'picker' && (
+              // Not SUB_BAR: that centres under the trigger, which is the toolbar's rightmost
+              // chip, and the 188px panel would hang well past the toolbar's right edge and
+              // clip in a narrow viewer pane. Anchor the panel's right edge to the trigger's
+              // right edge instead — same offset below the bar, but it grows leftward, staying
+              // inside the toolbar's own footprint.
+              <div className="absolute top-full mt-[13px] right-0">
+                <ColorPickerPopover color={color} onChange={onColorChange} />
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>
