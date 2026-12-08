@@ -1677,6 +1677,11 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
   - demo package: `DemoPackage {portalId, versionId, modelFileId}`, `findDemoPackage(projectId)` and `ensureDemoPackage(userId, projectId, name)`;
   - responses: `walkthroughOn()`, `payloadFor(userId)`, `respondWith(userId, status?, extra?)`, `walkthroughOff()`, `unauthorized()`.
 
+**Review follow-up (applied after Tasks 5 and 6 were built).** This task's code, and Task 6's /project and /package routes, claimed a step first and wrote the row that proved the work had begun only afterwards. A heal-on-read in between could undo the claim. The as-built code claims a step only once that row exists:
+- `ensureWalkthroughProject` became `claimWalkthroughProject(userId): Promise<boolean>`. It inserts the project, then one conditional UPDATE sets `walkthrough_step = 2` and `walkthrough_project_id` together. A request that loses deletes its own project.
+- `ensureDemoPackage(userId, projectId, name, step: StepClaim): Promise<DemoPackage | null>` takes `StepClaim { claim(); release() }`. It inserts the portal and version, then claims. It cleans leftovers other than its own portal. On failure it releases the step before cleaning up. It returns null when another request holds the step.
+- Both routes dropped their rollbacks (fix commit d5473ef). The code blocks below are the original plan text.
+
 - [ ] **Step 1: Add `copyObject` to `lib/s3.ts`**
 
 In the `@aws-sdk/client-s3` import list at the top, add `CopyObjectCommand,` after `HeadObjectCommand,`. Then add this function directly after `headObjectSize`:
