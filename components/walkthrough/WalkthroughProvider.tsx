@@ -113,6 +113,9 @@ function dispatchCommands(effects: Effect[]): void {
 /** How long the off-route bar is held back while a walkthrough-driven navigation lands. */
 const ARRIVAL_GRACE_MS = 4000;
 
+/** How often step 4 re-reads the server while the demo package is still being copied. */
+const PACKAGE_POLL_MS = 1500;
+
 /**
  * The onboarding walkthrough's state (spec §3). Mounted once in app/providers.tsx. It loads the
  * account's walkthrough, listens for signals from the screens, saves progress, and draws
@@ -199,6 +202,21 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const offRoute = wide && running && !onPage && !arriving && showsOffRouteBar(pathname);
   const glowAllowed = ready && !helpEpilogue && !(wide && payload?.enabled === true && payload.status === 'active');
 
+  // Step 4 with no package yet: another tab (or a request whose answer was lost) is still copying
+  // the demo files. Re-read until the package lands, or until the server heals the step back to 3
+  // (it does once a dead copy is 2 minutes old).
+  const waitingForPackage = running && savedStep !== null && savedStep >= 4 && portalId === null;
+  useEffect(() => {
+    if (!waitingForPackage) return;
+    const t = setInterval(() => {
+      fetch('/api/walkthrough')
+        .then((r) => (r.ok ? r.json() : null))
+        .then(adopt)
+        .catch(() => {});
+    }, PACKAGE_POLL_MS);
+    return () => clearInterval(t);
+  }, [waitingForPackage, adopt]);
+
   // First automatic display, on the dashboard only. The server starts it, or retires an account
   // that already owns a project.
   const startAsked = useRef(false);
@@ -224,27 +242,37 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   }, [step, setProgressNow]);
 
   // Plain steps (2, 4–7) advance on screen at once and are saved in order. A save that fails is
-  // kept and retried when the next step completes; a 409 means another tab moved on: adopt it.
+  // kept and retried when the next step completes. A 409 from a server already past the step means
+  // the save landed (its answer was lost), so the entry is done; any other 409 means another tab
+  // moved on, so the queue is dropped and the server's step adopted. A second call while one runs
+  // gets the same promise, so callers can await the queue settling.
   const queue = useRef<{ step: number; skipped: boolean; auto: boolean }[]>([]);
-  const flushing = useRef(false);
-  const flush = useCallback(async () => {
-    if (flushing.current) return;
-    flushing.current = true;
-    try {
+  const flushing = useRef<Promise<void> | null>(null);
+  const flush = useCallback((): Promise<void> => {
+    if (flushing.current) return flushing.current;
+    const run = (async () => {
       while (queue.current.length > 0) {
-        const r = await post('/api/walkthrough/step', queue.current[0]);
+        const entry = queue.current[0];
+        const r = await post('/api/walkthrough/step', entry);
         if (!r || r.status >= 500) return;
-        queue.current.shift();
         if (r.status === 409) {
+          if (isPayload(r.data) && r.data.step !== null && r.data.step > entry.step) {
+            queue.current.shift();
+            if (queue.current.length === 0) adopt(r.data);
+            continue;
+          }
           queue.current = [];
           adopt(r.data);
           return;
         }
+        queue.current.shift();
         if (queue.current.length === 0) adopt(r.data);
       }
-    } finally {
-      flushing.current = false;
-    }
+    })().finally(() => {
+      flushing.current = null;
+    });
+    flushing.current = run;
+    return run;
   }, [adopt]);
 
   const completeStep = useCallback((completed: number, opts: { skipped: boolean; auto: boolean }) => {
@@ -261,6 +289,15 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const endRun = useCallback(async (outcome: 'finished' | 'skipped', extra: Record<string, unknown> = {}) => {
     if (busyRef.current) return;
     begin();
+    if (outcome === 'finished') {
+      // The server must be on step 8 for this call, so an earlier save that failed has to land first.
+      await flush();
+      if (queue.current.length > 0) {
+        done();
+        setError('Couldn’t save your progress. Check your connection and try again.');
+        return;
+      }
+    }
     const r = await post('/api/walkthrough/end', { outcome, ...extra });
     done();
     if (r?.status === 409) {
@@ -274,7 +311,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     else setPayload((p) => (p ? { ...p, status: outcome, step: null, projectId: null, portalId: null } : p));
     setHelpEpilogue(true);
     if (pathname !== '/') router.push('/');
-  }, [adopt, pathname, router]);
+  }, [adopt, flush, pathname, router]);
 
   const finish = useCallback((skipped: boolean, auto = false) => {
     void endRun('finished', { skippedStep: skipped, auto });
@@ -300,6 +337,13 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const createDemoPackage = useCallback(async (name: string): Promise<boolean> => {
     if (busyRef.current) return false;
     begin();
+    // The server must be on step 3 for this call, so an earlier save that failed has to land first.
+    await flush();
+    if (queue.current.length > 0) {
+      done();
+      setError('Couldn’t save your progress. Check your connection and try again.');
+      return false;
+    }
     const r = await post('/api/walkthrough/package', { name });
     done();
     const link = field(r, 'link');
@@ -310,10 +354,12 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
       return true;
     }
     if (r && isPayload(r.data)) adopt(r.data);
-    const message = field(r, 'error');
-    setError(typeof message === 'string' ? message : 'Couldn’t set up the demo files. Try again.');
+    if (r?.status !== 409) {
+      const message = field(r, 'error');
+      setError(typeof message === 'string' ? message : 'Couldn’t set up the demo files. Try again.');
+    }
     return false;
-  }, [adopt, router]);
+  }, [adopt, flush, router]);
 
   const skip = useCallback((auto: boolean) => {
     const s = savedStep;
@@ -377,7 +423,14 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   }, [adopt, pathname, router, setProgressNow]);
 
   const continueWalkthrough = useCallback(() => {
-    if (savedStep !== null) router.push(pathForStep(savedStep, ids));
+    if (savedStep === null) return;
+    const target = pathForStep(savedStep, ids);
+    const q = target.indexOf('?');
+    // A query-only move (/new → /new?project=) does not change the pathname, so the effect that
+    // re-reads the query would not run.
+    setSearch(q === -1 ? '' : target.slice(q));
+    setArriving(true);
+    router.push(target);
   }, [savedStep, ids, router]);
 
   const hint = useMemo<Hint | null>(
