@@ -333,6 +333,7 @@ function NewPackage() {
   return (
     <Shell>
       <TopBar
+        home
         right={
           <Button variant="ghost" onClick={() => router.back()}>
             Cancel

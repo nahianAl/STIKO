@@ -27,7 +27,7 @@ export function SettingsShell({
 }) {
   return (
     <Shell>
-      <TopBar crumbs={crumbs} right={<AvatarMenu />} />
+      <TopBar home crumbs={crumbs} right={<AvatarMenu />} />
 
       <div className="grid min-h-0 flex-1 gap-3 md:grid-cols-[216px_1fr]">
         <nav className="h-fit rounded-panel bg-white px-3 py-4 shadow-stiko-panel">

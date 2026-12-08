@@ -3,6 +3,9 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Modal from '@/components/ui/Modal';
+import Button from '@/components/ui/Button';
+import { useWalkthrough } from '@/components/walkthrough/WalkthroughProvider';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import { submissionBadge, submissionTitle } from '@/lib/submissionName';
 import InviteeInput from '@/components/portal/InviteeInput';
 import { looksLikeEmail } from '@/lib/peopleSuggest';
@@ -37,6 +40,11 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
   const [linkAllVersions, setLinkAllVersions] = useState(true);
   const [linkScopeIds, setLinkScopeIds] = useState<string[]>([]);
   const [versions, setVersions] = useState<{ id: string; versionNumber: number; name?: string | null }[]>([]);
+
+  // Walkthrough step 7: show what Share offers without inviting anyone to a package that is
+  // about to be deleted. The controls are disabled; I understand moves on.
+  const tour = useWalkthrough();
+  const practice = tour.onScreen && tour.step === 7;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -154,7 +162,8 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Share package">
-      <div className="flex flex-col gap-5">
+      <div data-walkthrough="share-modal" className="flex flex-col gap-5">
+        <fieldset disabled={practice} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
         {/* Invite by email */}
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-stiko-faint mb-2">Invite someone</p>
@@ -320,6 +329,19 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
         </div>
 
         {error && <p className="text-[12px] font-semibold text-[#B23A52]">{error}</p>}
+        </fieldset>
+        {practice && (
+          <div className="flex justify-end">
+            <Button
+              onClick={() => {
+                walkthroughSignal({ name: 'share-understood' });
+                onClose();
+              }}
+            >
+              I understand
+            </Button>
+          </div>
+        )}
       </div>
     </Modal>
   );
