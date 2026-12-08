@@ -41,10 +41,12 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
   const [linkScopeIds, setLinkScopeIds] = useState<string[]>([]);
   const [versions, setVersions] = useState<{ id: string; versionNumber: number; name?: string | null }[]>([]);
 
-  // Walkthrough step 7: show what Share offers without inviting anyone to a package that is
-  // about to be deleted. The controls are disabled; I understand moves on.
+  // The walkthrough's practice package is deleted when the run ends, so its Share window never
+  // invites anyone while the run is active, even with the walkthrough hidden on a narrow window.
+  // tour.portalId is null unless a run is active. On step 7, I understand moves on.
   const tour = useWalkthrough();
-  const practice = tour.onScreen && tour.step === 7;
+  const practice = tour.portalId !== null && tour.portalId === portalId;
+  const understanding = practice && tour.onScreen && tour.step === 7;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -317,20 +319,29 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
             Anyone with the link can sign in and join as {linkRole}. It stays
             usable by more than one person, expires in 14 days, and can be
             revoked from{' '}
-            <Link
-              href={`/portal/${portalId}/settings`}
-              onClick={onClose}
-              className="font-bold text-stiko-primary hover:text-stiko-primary-hover"
-            >
-              Settings
-            </Link>
+            {practice ? (
+              <span className="font-bold text-stiko-primary">Settings</span>
+            ) : (
+              <Link
+                href={`/portal/${portalId}/settings`}
+                onClick={onClose}
+                className="font-bold text-stiko-primary hover:text-stiko-primary-hover"
+              >
+                Settings
+              </Link>
+            )}
             .
           </p>
         </div>
 
         {error && <p className="text-[12px] font-semibold text-[#B23A52]">{error}</p>}
         </fieldset>
-        {practice && (
+        {practice && !understanding && (
+          <p className="text-[12px] font-semibold text-stiko-secondary">
+            Sharing is off for the walkthrough’s practice package.
+          </p>
+        )}
+        {understanding && (
           <div className="flex justify-end">
             <Button
               onClick={() => {
