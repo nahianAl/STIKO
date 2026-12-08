@@ -4,6 +4,7 @@ import { auth } from '@/lib/auth';
 import { getPackageAccess, isProjectMember } from '@/lib/access';
 import { packageCountedBytes } from '@/lib/queries';
 import { packageLimitRefusal, planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
+import { walkthroughProjectResponse } from '@/lib/walkthrough/guard';
 
 export async function GET(
   _request: NextRequest,
@@ -81,13 +82,17 @@ export async function PATCH(
     // owner or not: otherwise create-in-A-then-move-to-B fills B past it.
     const owners = await sql`
       SELECT po.project_id AS "srcProjectId",
-             src.owner_id AS "srcOwnerId", dest.owner_id AS "destOwnerId"
+             src.owner_id AS "srcOwnerId", dest.owner_id AS "destOwnerId",
+             src.is_walkthrough AS "srcWalkthrough", dest.is_walkthrough AS "destWalkthrough"
       FROM portals po
       JOIN projects src ON src.id = po.project_id
       JOIN projects dest ON dest.id = ${projectId}
       WHERE po.id = ${params.id}
     `;
     if (!owners[0]) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    // Moving the demo package out would break the walkthrough and carry uncounted bytes into a
+    // real project; moving anything in would fill an exempt project (lib/walkthrough/guard.ts).
+    if (owners[0].srcWalkthrough || owners[0].destWalkthrough) return walkthroughProjectResponse();
     const { srcProjectId, srcOwnerId, destOwnerId } = owners[0] as {
       srcProjectId: string;
       srcOwnerId: string;

@@ -439,7 +439,8 @@ export async function getAccountUsage(userId: string): Promise<AccountUsage> {
       JOIN versions v ON v.id = f.version_id
       JOIN portals po ON po.id = v.portal_id
       JOIN projects pr ON pr.id = po.project_id
-      WHERE pr.owner_id = ${userId}
+      -- The practice project is exempt (walkthrough spec): nothing but the demo can enter it.
+      WHERE pr.owner_id = ${userId} AND NOT pr.is_walkthrough
     ),
     file_bytes AS (
       SELECT
@@ -483,7 +484,7 @@ export async function getAccountUsage(userId: string): Promise<AccountUsage> {
            -- "how much space am I using" and "how many projects are in my way"
            -- are different questions.
            (SELECT COUNT(*) FROM projects
-             WHERE owner_id = ${userId} AND deleted_at IS NULL) AS "projectCount",
+             WHERE owner_id = ${userId} AND deleted_at IS NULL AND NOT is_walkthrough) AS "projectCount",
            (SELECT plan FROM users WHERE id = ${userId}) AS "planId"
   `;
 

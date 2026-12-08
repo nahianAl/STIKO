@@ -12,6 +12,7 @@ import { isModelTooLarge } from '@/lib/fileFormats';
 import { modelTooLargeResponse } from '@/lib/modelSizeGate';
 import { track } from '@/lib/analytics/server';
 import { extensionOf } from '@/lib/analytics/events';
+import { walkthroughProjectResponse } from '@/lib/walkthrough/guard';
 
 // Step 1: Request a presigned URL for direct S3 upload
 export async function POST(request: NextRequest) {
@@ -52,7 +53,8 @@ export async function POST(request: NextRequest) {
   // unauthenticated caller could write arbitrary objects into the bucket.
   // A version id is an identifier, not a capability.
   const versionRows = await sql`
-    SELECT po.id AS "portalId", po.project_id AS "projectId", pr.owner_id AS "ownerId"
+    SELECT po.id AS "portalId", po.project_id AS "projectId", pr.owner_id AS "ownerId",
+           pr.is_walkthrough AS "isWalkthrough"
     FROM versions v
     JOIN portals po ON po.id = v.portal_id
     JOIN projects pr ON pr.id = po.project_id
@@ -67,6 +69,9 @@ export async function POST(request: NextRequest) {
   if (!access.canUpload) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
+
+  // The practice project takes the server's demo copy only (lib/walkthrough/guard.ts).
+  if (versionRows[0].isWalkthrough) return walkthroughProjectResponse();
 
   // The OWNER's storage, not the uploader's: collaborators are free, and the
   // owner is the one who pays for the space.
