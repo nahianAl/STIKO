@@ -313,14 +313,19 @@ export default function Home() {
     void load();
   }, [tour.ready, tour.projectId, load]);
 
-  // Step 2: open the practice project's Packages panel, where Add a package lives.
+  // Step 2: open the practice project's Packages panel, where Add a package lives, and keep it
+  // open: closing it (the dim swallows clicks, but Tab and Enter reach its close button) or picking
+  // another project brings it back, because the lit button lives inside it. A rail-tile filter is
+  // dropped too: it hides the empty practice project, so the panel could never open. Each setter
+  // runs only when its value differs, so this settles after one pass.
   useEffect(() => {
     if (!tour.onScreen || tour.step !== 2 || !tour.projectId) return;
     if (!groups.some((g) => g.project.id === tour.projectId)) return;
-    setSelected(tour.projectId);
-    setLastId(tour.projectId);
+    if (focus !== null) setFocus(null);
+    if (selected !== tour.projectId) setSelected(tour.projectId);
+    if (lastId !== tour.projectId) setLastId(tour.projectId);
     setRailOpen(true);
-  }, [tour.onScreen, tour.step, tour.projectId, groups]);
+  }, [tour.onScreen, tour.step, tour.projectId, groups, selected, lastId, focus]);
 
   if (loading) return <HomeSkeleton />;
 
