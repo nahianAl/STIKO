@@ -1,0 +1,170 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  applySignal, canAutoSkip, commandsOnSkip, initialProgress, startStep,
+} from '../../lib/walkthrough/machine.ts';
+
+/** Runs signals through one step, collecting every effect. */
+function run(step, signals, from = startStep(initialProgress(), step)) {
+  let progress = from;
+  const effects = [];
+  for (const signal of signals) {
+    const out = applySignal(progress, step, signal);
+    progress = out.progress;
+    effects.push(...out.effects);
+  }
+  return { progress, effects, completed: effects.some((e) => e.type === 'complete') };
+}
+
+test('step 2 completes on Add a package', () => {
+  assert.equal(run(2, [{ name: 'add-package-clicked' }]).completed, true);
+  assert.equal(run(2, [{ name: 'share-opened' }]).completed, false);
+});
+
+test('step 3 moves to Send once all four demo files are in, and back if one is removed', () => {
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: 3 }]).progress.sub, 0);
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: 4 }]).progress.sub, 1);
+  const back = run(3, [{ name: 'demo-files-changed', count: 4 }, { name: 'demo-files-changed', count: 3 }]);
+  assert.equal(back.progress.sub, 0);
+  assert.equal(back.completed, false, 'step 3 completes on the server, never here');
+});
+
+test('step 4: pin, place, send', () => {
+  const r = run(4, [
+    { name: 'pin-mode', on: true },
+    { name: 'pin-placed' },
+    { name: 'pin-mode', on: false }, // placing a pin switches pin mode off by itself
+    { name: 'comment-sent', pinned: true, hasAttachment: false },
+  ]);
+  assert.equal(r.completed, true);
+});
+
+test('step 4: each signal moves the sub-hint', () => {
+  assert.equal(run(4, [{ name: 'pin-mode', on: true }]).progress.sub, 1);
+  assert.equal(run(4, [{ name: 'pin-mode', on: true }, { name: 'pin-placed' }]).progress.sub, 2);
+  assert.equal(run(4, [{ name: 'pin-mode', on: true }, { name: 'pin-mode', on: false }]).progress.sub, 0, 'switched off before placing');
+  assert.equal(run(4, [{ name: 'pin-placed' }, { name: 'pin-cleared' }]).progress.sub, 0, 'the placed pin was removed');
+  assert.equal(run(4, [{ name: 'pin-placed' }, { name: 'pin-mode', on: true }]).progress.sub, 2, 'arming again keeps the pin');
+});
+
+test('step 4: an unpinned comment does not count', () => {
+  assert.equal(run(4, [{ name: 'comment-sent', pinned: false, hasAttachment: false }]).completed, false);
+});
+
+test('step 5: mark, arrow, text, tick, send', () => {
+  const steps = [
+    [{ name: 'markup-session', open: true }, 0],
+    [{ name: 'markup-object-added', type: 'freehand' }, 1],
+    [{ name: 'markup-object-added', type: 'arrow' }, 2],
+    [{ name: 'markup-object-added', type: 'text' }, 3],
+    [{ name: 'markup-applied' }, 4],
+    [{ name: 'markup-session', open: false }, 4], // the session closing after the tick undoes nothing
+  ];
+  let progress = startStep(initialProgress(), 5);
+  for (const [signal, sub] of steps) {
+    progress = applySignal(progress, 5, signal).progress;
+    assert.equal(progress.sub, sub, signal.name);
+  }
+  const out = applySignal(progress, 5, { name: 'comment-sent', pinned: false, hasAttachment: true });
+  assert.deepEqual(out.effects, [{ type: 'complete' }]);
+});
+
+test('step 5: the marks can come in any order, and every shape counts as the drawing', () => {
+  for (const shape of ['line', 'rect', 'ellipse', 'cloud', 'highlight']) {
+    const r = run(5, [
+      { name: 'markup-object-added', type: 'text' },
+      { name: 'markup-object-added', type: 'arrow' },
+      { name: 'markup-object-added', type: shape },
+    ]);
+    assert.equal(r.progress.sub, 3, shape);
+  }
+});
+
+test('step 5: an arrow is not the drawing mark', () => {
+  assert.equal(run(5, [{ name: 'markup-object-added', type: 'arrow' }]).progress.sub, 0);
+});
+
+test('step 5: discarding the session starts the step again', () => {
+  const r = run(5, [
+    { name: 'markup-object-added', type: 'freehand' },
+    { name: 'markup-object-added', type: 'arrow' },
+    { name: 'markup-session', open: false },
+  ]);
+  assert.equal(r.progress.sub, 0);
+  assert.deepEqual(r.progress.marks, { draw: false, arrow: false, text: false });
+});
+
+test('step 5: pressing the tick before all three marks starts again', () => {
+  const r = run(5, [{ name: 'markup-object-added', type: 'freehand' }, { name: 'markup-applied' }]);
+  assert.equal(r.progress.sub, 0);
+});
+
+test('step 5: a comment without the markup attached does not count, and starts again', () => {
+  const r = run(5, [
+    { name: 'markup-object-added', type: 'rect' },
+    { name: 'markup-object-added', type: 'arrow' },
+    { name: 'markup-object-added', type: 'text' },
+    { name: 'markup-applied' },
+    { name: 'comment-sent', pinned: false, hasAttachment: false },
+  ]);
+  assert.equal(r.completed, false);
+  assert.equal(r.progress.sub, 0);
+});
+
+test('step 6: any other file completes it; the same file does not', () => {
+  const opened = applySignal(initialProgress(), null, { name: 'file-switched', fileId: 'model' }).progress;
+  const atSix = startStep(opened, 6);
+  assert.equal(atSix.stepStartFileId, 'model');
+  assert.equal(applySignal(atSix, 6, { name: 'file-switched', fileId: 'model' }).effects.length, 0);
+  assert.deepEqual(applySignal(atSix, 6, { name: 'file-switched', fileId: 'pdf' }).effects, [{ type: 'complete' }]);
+});
+
+test('step 6 resumed before the first file is known takes the first one as its start', () => {
+  const r = run(6, [{ name: 'file-switched', fileId: 'model' }]);
+  assert.equal(r.completed, false);
+  assert.equal(run(6, [{ name: 'file-switched', fileId: 'model' }, { name: 'file-switched', fileId: 'png' }]).completed, true);
+});
+
+test('step 7: open, close, open, understand', () => {
+  assert.equal(run(7, [{ name: 'share-opened' }]).progress.sub, 1);
+  assert.equal(run(7, [{ name: 'share-opened' }, { name: 'share-closed' }]).progress.sub, 0);
+  assert.equal(run(7, [{ name: 'share-opened' }, { name: 'share-understood' }]).completed, true);
+});
+
+test('the 3D model failing at step 4 or 5 switches to the PDF once', () => {
+  for (const step of [4, 5]) {
+    const first = run(step, [{ name: 'viewer-load-failed' }]);
+    assert.equal(first.progress.fallbackPdf, true);
+    assert.deepEqual(first.effects, [{ type: 'command', command: 'select-pdf' }]);
+    const again = run(step, [{ name: 'viewer-load-failed' }], first.progress);
+    assert.deepEqual(again.effects, [], 'no second fallback');
+  }
+  assert.deepEqual(run(6, [{ name: 'viewer-load-failed' }]).effects, []);
+});
+
+test('page facts are tracked even when no step is on screen', () => {
+  let p = applySignal(initialProgress(), null, { name: 'file-switched', fileId: 'f1' }).progress;
+  p = applySignal(p, null, { name: 'demo-files-changed', count: 2 }).progress;
+  assert.equal(p.currentFileId, 'f1');
+  assert.equal(p.demoCount, 2);
+  assert.deepEqual(applySignal(p, null, { name: 'add-package-clicked' }).effects, []);
+});
+
+test('a new step clears sub-hints and marks but keeps what is true of the page', () => {
+  const mid = run(5, [{ name: 'markup-object-added', type: 'freehand' }, { name: 'file-switched', fileId: 'f9' }]).progress;
+  const next = startStep(mid, 6);
+  assert.equal(next.sub, 0);
+  assert.deepEqual(next.marks, { draw: false, arrow: false, text: false });
+  assert.equal(next.currentFileId, 'f9');
+  assert.equal(next.stepStartFileId, 'f9');
+  const withFiles = { ...initialProgress(), demoCount: 4 };
+  assert.equal(startStep(withFiles, 3).sub, 1, 'step 3 resumed with all four already in');
+});
+
+test('steps 1, 3 and 9 are never auto-skipped; skips put tools down and close Share', () => {
+  assert.deepEqual([1, 2, 3, 4, 5, 6, 7, 8, 9].filter(canAutoSkip), [2, 4, 5, 6, 7, 8]);
+  assert.deepEqual(commandsOnSkip(4), ['reset-tools']);
+  assert.deepEqual(commandsOnSkip(5), ['reset-tools']);
+  assert.deepEqual(commandsOnSkip(7), ['close-share']);
+  assert.deepEqual(commandsOnSkip(6), []);
+});
