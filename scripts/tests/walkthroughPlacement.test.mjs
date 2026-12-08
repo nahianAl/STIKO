@@ -1,0 +1,68 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { BAR_CLEARANCE, GAP, MARGIN, placeBubble, sameRect, unionRect } from '../../lib/walkthrough/placement.ts';
+
+const view = { width: 1280, height: 800 };
+const bubble = { width: 320, height: 150 };
+
+test('below the target when there is room, kept inside the screen, arrow on the target', () => {
+  const target = { left: 1100, top: 80, width: 120, height: 34 }; // New project, top right
+  const p = placeBubble(target, bubble, view);
+  assert.equal(p.side, 'below');
+  assert.equal(p.top, 80 + 34 + GAP);
+  assert.equal(p.left, 1280 - 320 - MARGIN);
+  assert.equal(p.arrow, 1160 - p.left);
+});
+
+test('above when below would run into the bottom bar', () => {
+  const target = { left: 500, top: 560, width: 200, height: 40 };
+  const p = placeBubble(target, bubble, view);
+  assert.equal(p.side, 'above');
+  assert.equal(p.top, 560 - GAP - 150);
+});
+
+test('right of a tall target on the left, such as the file list', () => {
+  const target = { left: 12, top: 76, width: 260, height: 700 };
+  const p = placeBubble(target, bubble, view);
+  assert.equal(p.side, 'right');
+  assert.equal(p.left, 272 + GAP);
+  assert.ok(p.top + 150 <= 800 - BAR_CLEARANCE);
+});
+
+test('left of a tall target on the right', () => {
+  const target = { left: 1000, top: 76, width: 268, height: 700 };
+  const p = placeBubble(target, bubble, view);
+  assert.equal(p.side, 'left');
+  assert.equal(p.left, 1000 - GAP - 320);
+});
+
+test('inside the top-right corner when the target fills the screen', () => {
+  const target = { left: 290, top: 76, width: 700, height: 680 }; // the 3D viewport
+  const p = placeBubble(target, bubble, view);
+  assert.equal(p.side, 'inside');
+  assert.equal(p.arrow, null);
+  assert.equal(p.left, 990 - 320 - MARGIN - GAP);
+  assert.equal(p.top, 76 + MARGIN + GAP);
+});
+
+test('the arrow stays clear of the rounded corners', () => {
+  const p = placeBubble({ left: 0, top: 60, width: 20, height: 20 }, bubble, view);
+  assert.equal(p.left, MARGIN);
+  assert.equal(p.arrow, 18);
+});
+
+test('unionRect covers every rect with a size and ignores the rest', () => {
+  assert.deepEqual(
+    unionRect([{ left: 10, top: 10, width: 10, height: 10 }, { left: 40, top: 5, width: 5, height: 30 }, { left: 0, top: 0, width: 0, height: 0 }]),
+    { left: 10, top: 5, width: 35, height: 30 },
+  );
+  assert.equal(unionRect([]), null);
+  assert.equal(unionRect([{ left: 3, top: 3, width: 0, height: 9 }]), null);
+});
+
+test('sameRect ignores sub-pixel jitter', () => {
+  assert.equal(sameRect({ left: 1, top: 1, width: 10, height: 10 }, { left: 1.2, top: 1, width: 10, height: 10.3 }), true);
+  assert.equal(sameRect({ left: 1, top: 1, width: 10, height: 10 }, { left: 2, top: 1, width: 10, height: 10 }), false);
+  assert.equal(sameRect(null, null), true);
+  assert.equal(sameRect(null, { left: 0, top: 0, width: 1, height: 1 }), false);
+});
