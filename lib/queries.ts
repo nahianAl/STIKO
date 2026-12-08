@@ -399,6 +399,10 @@ export interface AccountUsage {
  *     /api/comments refuses a storage-key snapshotUrl outright (snapshots are
  *     sent as attachments, which ARE counted), so nothing new can park bytes
  *     there uncounted; only legacy rows can hold one.
+ *   - Walkthrough practice projects (projects.is_walkthrough) are left out,
+ *     files and comment attachments alike. Their files can only be the
+ *     server's demo copy (lib/walkthrough/guard.ts), and their attachments
+ *     are capped by WALKTHROUGH_ATTACHMENT_CAP_BYTES.
  *
  * So the figure is smaller than the true S3 footprint, on purpose: the number
  * on screen should be one the user can act on by deleting their own content.
@@ -557,6 +561,10 @@ export async function projectPackageUsage(
  * comments.attachments must be normalised to '[]' BEFORE
  * jsonb_array_elements() sees it, and a size is read as ::numeric, only when
  * it is a JSONB number.
+ *
+ * It deliberately does not apply the is_walkthrough filter that getAccountUsage
+ * does: every move into or out of a practice project is refused before this
+ * runs (app/api/portals/[id]/route.ts), so a package it measures is never one.
  */
 export async function packageCountedBytes(portalId: string): Promise<number> {
   const rows = await sql`

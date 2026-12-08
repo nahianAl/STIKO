@@ -5,6 +5,11 @@ import { getUploadPresignedUrl } from '@/lib/s3';
 import { validateAttachmentRequest } from '@/lib/attachmentUpload';
 import { fileOwnerId, getFileAccess } from '@/lib/access';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
+import {
+  WALKTHROUGH_ATTACHMENT_CAP_BYTES,
+  walkthroughAttachmentBytes,
+  walkthroughProjectResponse,
+} from '@/lib/walkthrough/guard';
 
 export async function POST(request: NextRequest) {
   // This route had no auth() call at all, and middleware does not cover it:
@@ -57,12 +62,21 @@ export async function POST(request: NextRequest) {
   // This is the early refusal. POST /api/comments checks again against the
   // owner of the file the comment is actually posted on, because this key is
   // not tied to a project and could be attached anywhere.
-  const ownerId = await fileOwnerId(validated.fileId);
-  // getFileAccess just resolved this file, so a missing owner means the file
-  // vanished underneath us. Never skip the gate on that: refuse instead.
-  if (!ownerId) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-  const refusal = await storageLimitRefusal(ownerId, session.user.id, validated.size);
-  if (refusal) return planLimitResponse(refusal);
+  //
+  // The practice project is outside the storage limit (walkthrough spec), within its own cap.
+  const practiceBytes = await walkthroughAttachmentBytes(validated.fileId);
+  if (practiceBytes !== null) {
+    if (practiceBytes + validated.size > WALKTHROUGH_ATTACHMENT_CAP_BYTES) {
+      return walkthroughProjectResponse('The practice project can’t hold more attachments.');
+    }
+  } else {
+    const ownerId = await fileOwnerId(validated.fileId);
+    // getFileAccess just resolved this file, so a missing owner means the file
+    // vanished underneath us. Never skip the gate on that: refuse instead.
+    if (!ownerId) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+    const refusal = await storageLimitRefusal(ownerId, session.user.id, validated.size);
+    if (refusal) return planLimitResponse(refusal);
+  }
 
   const storageKey = `comment-attachments/${uuidv4()}${validated.extension}`;
 

@@ -5,6 +5,11 @@ import { auth } from '@/lib/auth';
 import { getCommentAssetPresignedUrl, headObjectSize } from '@/lib/s3';
 import { fileOwnerId, getFileAccess } from '@/lib/access';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
+import {
+  WALKTHROUGH_ATTACHMENT_CAP_BYTES,
+  walkthroughAttachmentBytes,
+  walkthroughProjectResponse,
+} from '@/lib/walkthrough/guard';
 import { isAllowedCommentKey, isCommentStorageKey } from '@/lib/storageKeys';
 import {
   MAX_ATTACHMENTS_PER_COMMENT,
@@ -209,11 +214,19 @@ export async function POST(request: NextRequest) {
   // Only now are the real sizes known; nothing is counted until the INSERT, so
   // this is usage + these bytes, the same arithmetic as the presign check.
   if (attachedBytes > 0) {
-    const ownerId = await fileOwnerId(fileId);
-    // getFileAccess resolved this file above; a missing owner means it vanished.
-    if (!ownerId) return NextResponse.json({ error: 'Not found' }, { status: 404 });
-    const refusal = await storageLimitRefusal(ownerId, session.user.id, attachedBytes);
-    if (refusal) return planLimitResponse(refusal);
+    // The practice project is outside the storage limit (walkthrough spec), within its own cap.
+    const practiceBytes = await walkthroughAttachmentBytes(fileId);
+    if (practiceBytes !== null) {
+      if (practiceBytes + attachedBytes > WALKTHROUGH_ATTACHMENT_CAP_BYTES) {
+        return walkthroughProjectResponse('The practice project can’t hold more attachments.');
+      }
+    } else {
+      const ownerId = await fileOwnerId(fileId);
+      // getFileAccess resolved this file above; a missing owner means it vanished.
+      if (!ownerId) return NextResponse.json({ error: 'Not found' }, { status: 404 });
+      const refusal = await storageLimitRefusal(ownerId, session.user.id, attachedBytes);
+      if (refusal) return planLimitResponse(refusal);
+    }
   }
 
   // The author is the session, never a client-supplied string.
