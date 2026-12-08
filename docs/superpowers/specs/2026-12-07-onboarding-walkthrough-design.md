@@ -118,8 +118,12 @@ the hint goes back to "Click the pin"; if a markup session is discarded mid-step
 
 ### While it runs
 
-Suppressed while a step is on screen (not in the off-route state): the upgrade dialog, `PlanBanner`,
-the ⌘K command palette, and the activity rail. Toasts still show (z-80 is above the walkthrough).
+Suppressed while a step is on screen (not in the off-route state): the ⌘K command palette. The
+upgrade dialog cannot fire (the walkthrough project is exempt from every limit), and `PlanBanner` and
+the activity rail stay where they are under the dim: hiding them would shift the layout under the
+lit target. Toasts still show (z-80 is above the walkthrough).
+
+*Amended 2026-12-07 while planning (was: also hide the upgrade dialog, PlanBanner and the rail).*
 
 ### The walkthrough project
 
@@ -129,7 +133,9 @@ the ⌘K command palette, and the activity rail. Toasts still show (z-80 is abov
   comment attachments (step 5's markup snapshot is one). The package limit (2 per project) is never
   reached: it has one package.
 - **Closed to everything but the demo:** presigned file uploads into it, new packages in it, new
-  submissions in it, and package moves into it are refused (409, `{code:'walkthrough_project'}`).
+  submissions in it, and package moves into **or out of** it are refused (409,
+  `{code:'walkthrough_project'}`). Moving the demo package out would both break the walkthrough and
+  carry uncounted bytes into a real project.
   Comment attachments are allowed (step 5 needs them). This is what makes the limit exemption safe.
 - **Purged** at the end of the walkthrough (finished or skipped), and by the daily cleanup cron when
   it is older than 7 days, whatever its account's status.
@@ -218,29 +224,30 @@ running, nothing listens. Each call site is one line.
 |--------|-----------|
 | `add-package-clicked` | `components/home/PackagesPanel.tsx`, Add a package |
 | `demo-files-changed` `{count}` | the demo tray on `/new` |
-| `pin-mode` `{on}`, `pin-placed`, `comment-sent` `{pinned, hasAttachment}` | `app/portal/[id]/page.tsx` (tagging toggle, pin placement, successful comment POST) |
+| `pin-mode` `{on}`, `pin-placed`, `pin-cleared`, `comment-sent` `{pinned, hasAttachment}` | `app/portal/[id]/page.tsx` (tagging toggle, pin placement, successful comment POST) |
 | `markup-session` `{open}`, `markup-object-added` `{type}`, `markup-applied` | portal page (`startAnnotationSession`, `endSession`, object creation, `handleAnnotationDone`) |
 | `file-switched` | portal page, selected file changes |
-| `share-opened`, `share-understood` | `components/portal/PortalTopBar.tsx`, `ShareModal.tsx` |
-| `home-clicked` | the Home button |
+| `share-opened`, `share-closed`, `share-understood` | `components/portal/PortalTopBar.tsx`, `ShareModal.tsx` |
+| (a direct call, not a signal) | the Home button calls `finish()` at step 8, because it must also stop its own navigation |
 | `viewer-load-failed` `{fileId}` | the 3D viewer's existing error path |
 
 `project-created` and `package-created` come from the provider itself, since it makes those calls.
 Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop" | "create-package" |
-"comment-pin" | "viewport" | "composer" | "draw-tools" | "arrow-tool" | "text-tool" | "markup-apply" |
+"comment-pin" | "viewport" | "composer" | "draw-tools" | "shapes-menu" | "arrow-tool" | "text-tool" | "markup-apply" |
 "file-list" | "share" | "share-modal" | "home" | "help"`.
 
 ### 5. The demo package
 
-- **Files:** `lib/walkthrough/demoFiles.ts` lists the four: id, display name, extension, byte size,
-  and the storage key under the fixed prefix `demo/walkthrough/`. For the GLB, the prebuilt optimised
-  variant (`optimizedVariantKey`, `lib/storageKeys.ts`) is stored beside it, so nothing is optimised
-  in the browser. Swapping a file means replacing the object and updating its entry. Stand-ins until
-  the user sends the real files; each real file should be under about 3 MB.
+- **Files:** `lib/walkthrough/demoFiles.ts` lists the four: id, display name, content type, and the
+  storage key under the fixed prefix `demo/walkthrough/`, model first. No optimised GLB variant is
+  stored: the demo GLB is prepared light, and the viewer loads the original (amended while planning).
+  Sizes are read from R2 after the copy, not configured. Swapping a file means replacing the object
+  and updating its entry. Stand-ins until the user sends the real files; each real file should be
+  under about 3 MB.
 - **Upload screen (`app/new/page.tsx`) in walkthrough mode** (active, step 3, `project` is the
   walkthrough project):
-  - `DemoFilesTray` sits inside the card, right of `FileDropzone`, labelled "Demo files: practice
-    files for the walkthrough". Cards can be dragged onto the drop box or clicked; **Add all** adds
+  - `components/walkthrough/DemoUpload.tsx` replaces `FileDropzone` in this mode: a drop box on the
+    left and the demo tray on the right, labelled "Demo files: practice files for the walkthrough". Cards can be dragged onto the drop box or clicked; **Add all** adds
     the rest. Added cards dim and read "Added".
   - Files dropped from the computer are refused with an inline note: *In the walkthrough, use the
     demo files.*
@@ -251,21 +258,24 @@ Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop"
   - The real upload path is untouched outside walkthrough mode.
 - **Server copy:** `lib/s3.ts` gains `copyObject(sourceKey, destKey)` (S3 `CopyObjectCommand`,
   which R2 supports). Destination keys come from the same `uploadStorageKey` helper real uploads use,
-  so purge and access treat them like any other file. Rows are inserted with the configured sizes.
-  The route reuses the insert helpers the upload routes use where they exist; it does not call the
-  HTTP routes.
+  so purge and access treat them like any other file. Rows are inserted with the size R2 reports
+  for the copy (HeadObject). The route writes the rows itself; it does not call the HTTP routes.
 - **No normal analytics:** creating the walkthrough project, package and files does not fire
   `project_created`, `sent_for_review`, `file_uploaded` or `file_processed`, so activation numbers
   stay real.
 
 ### 6. Purge
 
-The cascade-and-storage delete currently inline in `app/api/cron/purge-trash/route.ts` moves to
-`lib/purge.ts` as `purgeProjects(projectIds)` (rows, cascades, `storageKeysForFiles` +
-chunked `deleteObjects`, comment attachments). The cron calls it for trash past 28 days, as today,
-**and** for walkthrough projects older than 7 days. `POST /api/walkthrough/end` and
-`/start` (replay) call it for the one project. The cron's idempotence and its storage-failure
-ordering stay as they are.
+A new `lib/purge.ts` exports `purgeProjects(projectIds)`, with the same order and key collection as
+the trash purge in `app/api/cron/purge-trash/route.ts`: collect the files' keys with
+`storageKeysForFiles`, `DELETE FROM projects` (portals, versions, files and comments cascade), then
+chunked `deleteObjects`. Comment snapshots and attachments are orphaned in the bucket exactly as the
+trash purge orphans them (see the note above `storageKeysForFiles`). `POST /api/walkthrough/end` and
+`/start` (replay) call it for the account's walkthrough projects, and the cron calls it for
+walkthrough projects older than 7 days, in its own try/catch after the trash purge.
+
+*Amended while planning: the trash purge's existing code is left as it is rather than moved, so the
+change cannot disturb its batching and ordering guarantees.*
 
 ### 7. Changes to existing screens
 
@@ -287,8 +297,10 @@ ordering stay as they are.
   divider and a **← Home** link to `/` after the logo. `app/new/page.tsx` and
   `components/settings/SettingsShell.tsx` pass it; the dashboard does not. `PortalTopBar` renders the
   same control, only for a signed-in viewer (a public-link viewer has no dashboard).
-- **Share window:** during step 7, `ShareModal` shows an **I understand** primary button in its
-  footer that closes it and sends `share-understood`.
+- **Share window:** during step 7, `ShareModal` shows an **I understand** primary button at the
+  bottom of its body that closes it and sends `share-understood`. Its invite and link controls are
+  disabled for the step (a disabled `fieldset`), so nobody is invited to a package about to be
+  deleted.
 - **Plan gates:** `getAccountUsage` (`lib/queries.ts`) leaves walkthrough projects out of
   `projectCount` and out of the file and attachment byte sums. `POST /api/files/upload` (presign),
   `POST /api/portals` (new package), `POST /api/versions` (new submission) and
@@ -296,10 +308,12 @@ ordering stay as they are.
 
 ### 8. Analytics
 
-Added to `lib/analytics/events.ts` and sent through the existing client and server helpers:
+Sent through the existing helpers (`track` on the server, `captureClient` in the browser). Event
+names are plain strings at the call site, as everywhere else in the app:
 
 - `walkthrough_started` `{ replay }`
-- `walkthrough_step_completed` `{ step, step_name, skipped, auto_skipped }`
+- `walkthrough_step_completed` `{ step, step_key, skipped, auto_skipped }` (`step_key`, not
+  `step_name`: the analytics scrubber drops any key ending in `_name`)
 - `walkthrough_finished`
 - `walkthrough_skipped` `{ at_step }`
 - `walkthrough_help_opened` `{ item: 'video' | 'replay' }`
@@ -314,13 +328,18 @@ Added to `lib/analytics/events.ts` and sent through the existing client and serv
 
 ## Failure handling
 
-- **Target missing:** if a step's target has not mounted within 4 s, the step is auto-skipped
-  (`auto_skipped: true`) so nobody is left behind a dim with nothing to click.
+- **Target missing:** if a step's target has not mounted within 8 s (the 3D toolbar can be slow),
+  the step is auto-skipped (`auto_skipped: true`) so nobody is left behind a dim with nothing to
+  click. Steps 1 and 3 are never auto-skipped (step 3 cannot be skipped at all); if their target is
+  missing the dim lifts and the bar stays, with Skip walkthrough.
 - **3D will not load** (`viewer-load-failed` on the model, or no WebGL): the provider selects the
-  PDF and runs steps 4 and 5 there with "the drawing" copy. If the PDF also fails, steps 4 and 5 are
-  auto-skipped.
-- **Demo package fails:** the step 3 bubble shows the error and **Try again**; Skip walkthrough
-  stays available. The route is idempotent, so a retry never makes a second package.
+  PDF once and runs steps 4 and 5 there with "the drawing" copy. If the PDF then fails too, the
+  missing-target rule above skips what cannot be shown; there is no second fallback.
+- **Demo package fails:** the error shows in the page's error banner and in the step 3 bubble;
+  pressing **Create and send for review** again is the retry, and Skip walkthrough stays available.
+  The route is idempotent, so a retry never makes a second package.
+- **Skipping step 7 with Share open:** the provider closes the Share window first, so its scrim
+  cannot cover the Home button at step 8.
 - **API save fails** mid-walkthrough: the step still advances on screen and the save is retried once
   on the next step. A 409 from a stale tab adopts the server's state.
 - **Window below 1024 px:** the dim, bubble and bar hide; they return when it is wide again.
