@@ -1,0 +1,424 @@
+'use client';
+
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { useAuthSession } from '@/lib/authClient';
+import { captureClient } from '@/lib/analytics/client';
+import {
+  COUNTED_STEPS, LAST_SAVED_STEP, MIN_WIDTH_PX, isOnStepPage, pathForStep, showsOffRouteBar,
+  stepCompletedProperties, type WalkthroughPayload,
+} from '@/lib/walkthrough/rules';
+import {
+  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, type Effect, type Progress,
+} from '@/lib/walkthrough/machine';
+import { hintFor, type Hint } from '@/lib/walkthrough/steps';
+import { SIGNAL_EVENT, walkthroughCommand, type WalkthroughSignal } from '@/lib/walkthrough/signals';
+import WalkthroughLayer from './WalkthroughLayer';
+
+export interface WalkthroughApi {
+  /** The first GET has answered (or there is no session). */
+  ready: boolean;
+  enabled: boolean;
+  videoUrl: string | null;
+  /** At least 1024 px wide. Narrower, the walkthrough waits. */
+  wide: boolean;
+  /** 1–8 from the account, 9 while the Help pointer shows; null when nothing runs. */
+  step: number | null;
+  hint: Hint | null;
+  /** A step is showing on this page: dim, ring, bubble and bar. */
+  onScreen: boolean;
+  /** Running, but this is not the step's page: only the bar (or, on the dashboard, a prompt). */
+  offRoute: boolean;
+  /** The empty dashboard may glow New project: no walkthrough is on screen or about to be. */
+  glowAllowed: boolean;
+  projectId: string | null;
+  portalId: string | null;
+  busy: boolean;
+  error: string | null;
+  demoCount: number;
+  createProject: (skipped: boolean) => Promise<boolean>;
+  createDemoPackage: (name: string) => Promise<boolean>;
+  skipStep: () => void;
+  autoSkip: () => void;
+  skipWalkthrough: () => void;
+  finish: (skipped: boolean) => void;
+  acknowledgeHelp: () => void;
+  replayWalkthrough: () => Promise<void>;
+  continueWalkthrough: () => void;
+}
+
+const IDLE: WalkthroughApi = {
+  ready: false, enabled: false, videoUrl: null, wide: false, step: null, hint: null, onScreen: false,
+  offRoute: false, glowAllowed: false, projectId: null, portalId: null, busy: false, error: null, demoCount: 0,
+  createProject: async () => false,
+  createDemoPackage: async () => false,
+  skipStep: () => {},
+  autoSkip: () => {},
+  skipWalkthrough: () => {},
+  finish: () => {},
+  acknowledgeHelp: () => {},
+  replayWalkthrough: async () => {},
+  continueWalkthrough: () => {},
+};
+
+const WalkthroughContext = createContext<WalkthroughApi>(IDLE);
+
+export function useWalkthrough(): WalkthroughApi {
+  return useContext(WalkthroughContext);
+}
+
+interface PostResult {
+  status: number;
+  data: unknown;
+}
+
+async function post(path: string, body: unknown): Promise<PostResult | null> {
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  } catch {
+    return null;
+  }
+}
+
+function isPayload(v: unknown): v is WalkthroughPayload {
+  return typeof v === 'object' && v !== null && 'enabled' in v && 'status' in v && 'step' in v;
+}
+
+function field(r: PostResult | null, key: string): unknown {
+  return r && typeof r.data === 'object' && r.data !== null ? (r.data as Record<string, unknown>)[key] : undefined;
+}
+
+function useWide(): boolean {
+  const [wide, setWide] = useState(false);
+  useEffect(() => {
+    const mq = window.matchMedia(`(min-width: ${MIN_WIDTH_PX}px)`);
+    const update = () => setWide(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+  return wide;
+}
+
+/** Sends the screens every command among `effects` (the PDF fallback when a step is entered). */
+function dispatchCommands(effects: Effect[]): void {
+  for (const effect of effects) if (effect.type === 'command') walkthroughCommand(effect.command);
+}
+
+/** How long the off-route bar is held back while a walkthrough-driven navigation lands. */
+const ARRIVAL_GRACE_MS = 4000;
+
+/**
+ * The onboarding walkthrough's state (spec §3). Mounted once in app/providers.tsx. It loads the
+ * account's walkthrough, listens for signals from the screens, saves progress, and draws
+ * WalkthroughLayer. Screens read it through useWalkthrough().
+ */
+export default function WalkthroughProvider({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
+  const pathname = usePathname() ?? '/';
+  const { status: authStatus } = useAuthSession();
+  const wide = useWide();
+
+  const [payload, setPayload] = useState<WalkthroughPayload | null>(null);
+  const [ready, setReady] = useState(false);
+  const [progress, setProgress] = useState<Progress>(initialProgress);
+  const progressRef = useRef(progress);
+  const [helpEpilogue, setHelpEpilogue] = useState(false);
+  const [hasProjects, setHasProjects] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const busyRef = useRef(false);
+  const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState('');
+  const [arriving, setArriving] = useState(false);
+
+  const adopt = useCallback((data: unknown) => {
+    if (isPayload(data)) setPayload(data);
+  }, []);
+  const setProgressNow = useCallback((p: Progress) => {
+    progressRef.current = p;
+    setProgress(p);
+  }, []);
+  const begin = () => {
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+  };
+  const done = () => {
+    busyRef.current = false;
+    setBusy(false);
+  };
+
+  // The query is only needed for /new?project=. useSearchParams here would need a Suspense
+  // boundary around the whole app, so it is read after each navigation instead.
+  useEffect(() => {
+    setSearch(window.location.search);
+    setArriving(false);
+  }, [pathname]);
+  useEffect(() => {
+    if (!arriving) return;
+    const t = setTimeout(() => setArriving(false), ARRIVAL_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [arriving]);
+
+  useEffect(() => {
+    if (authStatus === 'loading') return;
+    if (authStatus !== 'authenticated') {
+      setReady(true);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/walkthrough')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (!cancelled) adopt(data);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (!cancelled) setReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus, adopt]);
+
+  const projectId = payload?.projectId ?? null;
+  const portalId = payload?.portalId ?? null;
+  const ids = useMemo(() => ({ projectId, portalId }), [projectId, portalId]);
+  const running = Boolean(payload?.enabled && payload.status === 'active' && payload.started && payload.step !== null);
+  const savedStep = running ? (payload?.step ?? null) : null;
+  const step = helpEpilogue ? COUNTED_STEPS : savedStep;
+  const onPage = helpEpilogue
+    ? pathname === '/'
+    : savedStep !== null && isOnStepPage(savedStep, pathname, search, ids);
+  const onScreen = wide && step !== null && onPage;
+  const offRoute = wide && running && !onPage && !arriving && showsOffRouteBar(pathname);
+  const glowAllowed = ready && !helpEpilogue && !(wide && payload?.enabled === true && payload.status === 'active');
+
+  // First automatic display, on the dashboard only. The server starts it, or retires an account
+  // that already owns a project.
+  const startAsked = useRef(false);
+  useEffect(() => {
+    if (!payload?.enabled || payload.status !== 'active' || payload.started) return;
+    if (!wide || pathname !== '/' || startAsked.current) return;
+    startAsked.current = true;
+    void post('/api/walkthrough/start', { replay: false }).then((r) => adopt(r?.data));
+  }, [payload, wide, pathname, adopt]);
+
+  // A step that arrives from the server (load, 409, replay) starts with fresh sub-hints. Entering
+  // step 4 or 5 after the model already failed (a reload into the viewer) switches to the PDF.
+  const lastStep = useRef<number | null>(null);
+  useEffect(() => {
+    if (step === lastStep.current) return;
+    lastStep.current = step;
+    if (step !== null) {
+      const entered = enterStep(progressRef.current, step);
+      setProgressNow(entered.progress);
+      dispatchCommands(entered.effects);
+    }
+    setError(null);
+  }, [step, setProgressNow]);
+
+  // Plain steps (2, 4–7) advance on screen at once and are saved in order. A save that fails is
+  // kept and retried when the next step completes; a 409 means another tab moved on: adopt it.
+  const queue = useRef<{ step: number; skipped: boolean; auto: boolean }[]>([]);
+  const flushing = useRef(false);
+  const flush = useCallback(async () => {
+    if (flushing.current) return;
+    flushing.current = true;
+    try {
+      while (queue.current.length > 0) {
+        const r = await post('/api/walkthrough/step', queue.current[0]);
+        if (!r || r.status >= 500) return;
+        queue.current.shift();
+        if (r.status === 409) {
+          queue.current = [];
+          adopt(r.data);
+          return;
+        }
+        if (queue.current.length === 0) adopt(r.data);
+      }
+    } finally {
+      flushing.current = false;
+    }
+  }, [adopt]);
+
+  const completeStep = useCallback((completed: number, opts: { skipped: boolean; auto: boolean }) => {
+    const next = completed + 1;
+    lastStep.current = next;
+    const entered = enterStep(progressRef.current, next);
+    setProgressNow(entered.progress);
+    dispatchCommands(entered.effects);
+    setPayload((p) => (p && p.step === completed ? { ...p, step: next } : p));
+    queue.current.push({ step: completed, ...opts });
+    void flush();
+  }, [flush, setProgressNow]);
+
+  const endRun = useCallback(async (outcome: 'finished' | 'skipped', extra: Record<string, unknown> = {}) => {
+    if (busyRef.current) return;
+    begin();
+    const r = await post('/api/walkthrough/end', { outcome, ...extra });
+    done();
+    if (r?.status === 409) {
+      adopt(r.data);
+      return;
+    }
+    queue.current = [];
+    setHasProjects(field(r, 'hasProjects') === true);
+    // It ends on screen even when the call failed (spec: Failure handling).
+    if (r && isPayload(r.data)) adopt(r.data);
+    else setPayload((p) => (p ? { ...p, status: outcome, step: null, projectId: null, portalId: null } : p));
+    setHelpEpilogue(true);
+    if (pathname !== '/') router.push('/');
+  }, [adopt, pathname, router]);
+
+  const finish = useCallback((skipped: boolean, auto = false) => {
+    void endRun('finished', { skippedStep: skipped, auto });
+  }, [endRun]);
+  const skipWalkthrough = useCallback(() => {
+    void endRun('skipped');
+  }, [endRun]);
+
+  const createProject = useCallback(async (skipped: boolean): Promise<boolean> => {
+    if (busyRef.current) return false;
+    begin();
+    const r = await post('/api/walkthrough/project', { skipped });
+    done();
+    if (r && isPayload(r.data)) adopt(r.data);
+    if (r?.status === 200) return true;
+    if (r?.status !== 409) {
+      const message = field(r, 'error');
+      setError(typeof message === 'string' ? message : 'Couldn’t create the practice project. Try again.');
+    }
+    return false;
+  }, [adopt]);
+
+  const createDemoPackage = useCallback(async (name: string): Promise<boolean> => {
+    if (busyRef.current) return false;
+    begin();
+    const r = await post('/api/walkthrough/package', { name });
+    done();
+    const link = field(r, 'link');
+    if (r?.status === 200 && typeof link === 'string') {
+      setArriving(true);
+      router.push(link);
+      adopt(r.data);
+      return true;
+    }
+    if (r && isPayload(r.data)) adopt(r.data);
+    const message = field(r, 'error');
+    setError(typeof message === 'string' ? message : 'Couldn’t set up the demo files. Try again.');
+    return false;
+  }, [adopt, router]);
+
+  const skip = useCallback((auto: boolean) => {
+    const s = savedStep;
+    if (s === null || (auto && !canAutoSkip(s))) return;
+    if (s === 1) {
+      void createProject(true);
+      return;
+    }
+    if (s === 3) return; // the one step that cannot be skipped
+    if (s === LAST_SAVED_STEP) {
+      finish(true, auto);
+      return;
+    }
+    commandsOnSkip(s).forEach(walkthroughCommand);
+    if (s === 2) {
+      setArriving(true);
+      router.push(pathForStep(3, ids));
+    }
+    completeStep(s, { skipped: true, auto });
+  }, [savedStep, createProject, finish, completeStep, router, ids]);
+
+  // Signals: page facts are always recorded; only a step on screen can complete.
+  const live = useRef({ step: savedStep, onScreen, completeStep });
+  live.current = { step: savedStep, onScreen, completeStep };
+  useEffect(() => {
+    const onSignal = (e: Event) => {
+      const signal = (e as CustomEvent<WalkthroughSignal>).detail;
+      const { step: current, onScreen: shown } = live.current;
+      const out = applySignal(progressRef.current, shown ? current : null, signal);
+      setProgressNow(out.progress);
+      for (const effect of out.effects) {
+        if (effect.type === 'command') {
+          walkthroughCommand(effect.command);
+        } else if (current !== null) {
+          // Step 2's own button is already navigating to /new: hold the off-route bar until it lands.
+          if (current === 2) setArriving(true);
+          live.current.completeStep(current, { skipped: false, auto: false });
+        }
+      }
+    };
+    window.addEventListener(SIGNAL_EVENT, onSignal);
+    return () => window.removeEventListener(SIGNAL_EVENT, onSignal);
+  }, [setProgressNow]);
+
+  const acknowledgeHelp = useCallback(() => {
+    captureClient('walkthrough_step_completed', stepCompletedProperties(COUNTED_STEPS, false, false));
+    setHelpEpilogue(false);
+  }, []);
+
+  const replayWalkthrough = useCallback(async () => {
+    if (busyRef.current) return;
+    begin();
+    const r = await post('/api/walkthrough/start', { replay: true });
+    done();
+    queue.current = [];
+    setHelpEpilogue(false);
+    lastStep.current = null;
+    setProgressNow(initialProgress());
+    if (r && isPayload(r.data)) adopt(r.data);
+    if (pathname !== '/') router.push('/');
+  }, [adopt, pathname, router, setProgressNow]);
+
+  const continueWalkthrough = useCallback(() => {
+    if (savedStep !== null) router.push(pathForStep(savedStep, ids));
+  }, [savedStep, ids, router]);
+
+  const hint = useMemo<Hint | null>(
+    () => (step === null ? null : hintFor(step, progress.sub, { fallbackPdf: progress.fallbackPdf, hasProjects })),
+    [step, progress.sub, progress.fallbackPdf, hasProjects],
+  );
+
+  const api = useMemo<WalkthroughApi>(() => ({
+    ready,
+    enabled: payload?.enabled === true,
+    videoUrl: payload?.videoUrl ?? null,
+    wide,
+    step,
+    hint,
+    onScreen,
+    offRoute,
+    glowAllowed,
+    projectId,
+    portalId,
+    busy,
+    error,
+    demoCount: progress.demoCount,
+    createProject,
+    createDemoPackage,
+    skipStep: () => skip(false),
+    autoSkip: () => skip(true),
+    skipWalkthrough,
+    finish: (skipped: boolean) => finish(skipped),
+    acknowledgeHelp,
+    replayWalkthrough,
+    continueWalkthrough,
+  }), [
+    ready, payload, wide, step, hint, onScreen, offRoute, glowAllowed, projectId, portalId, busy, error,
+    progress.demoCount, createProject, createDemoPackage, skip, skipWalkthrough, finish, acknowledgeHelp,
+    replayWalkthrough, continueWalkthrough,
+  ]);
+
+  return (
+    <WalkthroughContext.Provider value={api}>
+      {children}
+      <WalkthroughLayer tour={api} />
+    </WalkthroughContext.Provider>
+  );
+}
