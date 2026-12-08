@@ -5,6 +5,8 @@ import { deleteObjects } from '@/lib/s3';
 import { TRASH_RETENTION_DAYS } from '@/lib/trash';
 import { flushOutbox, pruneOutbox } from '@/lib/analytics/outbox';
 import { pruneClientReports } from '@/lib/clientReportStore';
+import { abandonedWalkthroughProjectIds, purgeProjects } from '@/lib/purge';
+import { ABANDONED_AFTER_DAYS } from '@/lib/walkthrough/rules';
 
 // The default Vercel maxDuration is not enough headroom for a batch of
 // PURGE_BATCH_SIZE ids plus their cascades plus a chunked deleteObjects walk.
@@ -189,9 +191,21 @@ export async function GET(request: NextRequest) {
     await deleteObjects(keyBatch);
   }
 
+  // Walkthrough projects past their week (onboarding walkthrough spec §6). A finished or skipped
+  // run purges its own; this catches abandoned runs and any purge that failed. It has its own
+  // try/catch and runs after everything above, so it can never stop the trash purge.
+  let walkthroughPurged: number | string;
+  try {
+    const ids = await abandonedWalkthroughProjectIds(ABANDONED_AFTER_DAYS, PURGE_BATCH_SIZE);
+    walkthroughPurged = (await purgeProjects(ids)).projects;
+  } catch (err) {
+    walkthroughPurged = err instanceof Error ? err.message : String(err);
+  }
+
   const summary = {
     analytics,
     clientReportsPruned,
+    walkthroughPurged,
     purgedProjects: projects.length,
     purgedPackages: packages.length,
     // Keys ATTEMPTED, not confirmed deleted. deleteObjects swallows every
