@@ -56,31 +56,33 @@ export async function ensureDemoPackage(userId: string, projectId: string, name:
 
   const portalId = uuidv4();
   const versionId = uuidv4();
-  await sql`
-    INSERT INTO portals (id, project_id, name, last_version_number)
-    VALUES (${portalId}, ${projectId}, ${name}, 1)
-  `;
-  await sql`
-    INSERT INTO versions (id, portal_id, version_number, created_by)
-    VALUES (${versionId}, ${portalId}, 1, ${userId})
-  `;
-
   // Keys from the same helper real uploads use, so purge and access treat these like any file.
   const planned = DEMO_FILES.map((demo) => {
     const fileId = uuidv4();
     return { demo, fileId, key: uploadStorageKey({ projectId, portalId, versionId, fileId, filename: demo.name }) };
   });
-  const copied: string[] = [];
   try {
-    const sizes = await Promise.all(
+    await sql`
+      INSERT INTO portals (id, project_id, name, last_version_number)
+      VALUES (${portalId}, ${projectId}, ${name}, 1)
+    `;
+    await sql`
+      INSERT INTO versions (id, portal_id, version_number, created_by)
+      VALUES (${versionId}, ${portalId}, 1, ${userId})
+    `;
+    // Every copy settles before any is judged. With Promise.all, a copy still in flight when its
+    // neighbour failed would land after the cleanup below, under a key nothing would ever name.
+    const copies = await Promise.allSettled(
       planned.map(async ({ demo, key }) => {
         await copyObject(demo.sourceKey, key);
-        copied.push(key);
         const size = await headObjectSize(key);
         if (size === null) throw new Error(`demo copy is missing after CopyObject: ${demo.sourceKey}`);
         return size;
       }),
     );
+    const failed = copies.find((c): c is PromiseRejectedResult => c.status === 'rejected');
+    if (failed) throw failed.reason;
+    const sizes = copies.map((c) => (c as PromiseFulfilledResult<number>).value);
     // One at a time, model first: the viewer lists files by created_at and opens the first.
     for (let i = 0; i < planned.length; i++) {
       const { demo, fileId, key } = planned[i];
@@ -96,7 +98,8 @@ export async function ensureDemoPackage(userId: string, projectId: string, name:
     } catch (cleanupErr) {
       console.error('[walkthrough] could not remove a failed demo package', cleanupErr);
     }
-    await deleteObjects(copied);
+    // Every planned key, not only those known to have landed: deleting a missing key is harmless.
+    await deleteObjects(planned.map((p) => p.key));
     throw err;
   }
   return { portalId, versionId, modelFileId: planned[0].fileId };

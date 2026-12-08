@@ -7,6 +7,13 @@ import {
 } from '@/lib/walkthrough/rules';
 
 /**
+ * A package created this recently is still being set up (the demo copy takes seconds; the route's
+ * maxDuration is 30 s). Healing leaves its step alone, or a second request could re-claim step 3
+ * and tear down the first request's package mid-copy.
+ */
+const PACKAGE_SETUP_WINDOW = '2 minutes';
+
+/**
  * The account's walkthrough. A saved step whose project or package has gone (trashed, or purged by
  * the nightly job) is healed back to the step that recreates it, and saved that way.
  * `portalId` is the walkthrough project's package once its submission is published.
@@ -23,7 +30,10 @@ export async function readWalkthrough(userId: string): Promise<WalkthroughRow | 
               JOIN versions v ON v.portal_id = po.id AND v.published_at IS NOT NULL
              WHERE po.project_id = p.id AND po.deleted_at IS NULL
              ORDER BY po.created_at ASC
-             LIMIT 1) AS "portalId"
+             LIMIT 1) AS "portalId",
+           EXISTS (SELECT 1 FROM portals pp
+                    WHERE pp.project_id = p.id AND pp.deleted_at IS NULL
+                      AND pp.created_at > now() - ${PACKAGE_SETUP_WINDOW}::interval) AS "packagePending"
     FROM users u
     LEFT JOIN projects p ON p.id = u.walkthrough_project_id
     WHERE u.id = ${userId}
@@ -33,7 +43,7 @@ export async function readWalkthrough(userId: string): Promise<WalkthroughRow | 
   const projectLive = Boolean(r.projectLive);
   const step = r.step === null ? null : Number(r.step);
   const healed = r.status === 'active'
-    ? healedStep(step, { projectLive, packageLive: r.portalId !== null })
+    ? healedStep(step, { projectLive, packageLive: r.portalId !== null || Boolean(r.packagePending) })
     : step;
   if (healed !== step) {
     await sql`
@@ -97,7 +107,11 @@ async function walkthroughProjectIds(userId: string): Promise<string[]> {
 
 /** Help → Replay: clears any earlier practice project, then starts again at step 1. */
 export async function restartWalkthrough(userId: string): Promise<void> {
-  await purgeProjects(await walkthroughProjectIds(userId));
+  try {
+    await purgeProjects(await walkthroughProjectIds(userId));
+  } catch (err) {
+    console.error('[walkthrough] purge before replay failed; the nightly job will retry', err);
+  }
   await sql`
     UPDATE users
     SET walkthrough_status = 'active', walkthrough_step = 1, walkthrough_project_id = NULL,
