@@ -72,8 +72,9 @@ empty dashboard.
 
 Sub-hints (steps 3, 4, 5, 7) follow real state, not a script: if pin mode is switched off mid-step 4,
 the hint goes back to "Click the pin"; if a markup session is discarded mid-step 5, it goes back to
-"Mark it up". Step 5's first sub-hint accepts freehand, line, rectangle, ellipse or cloud. Step 4 and
-5 hint copy says "the model" on a 3D file and "the drawing" on a PDF (see Failure handling).
+"Mark it up". Step 5's first sub-hint accepts freehand, line, rectangle, ellipse, cloud or
+highlighter. Step 4 and 5 hint copy says "the model" on a 3D file and "the drawing" on a PDF (see
+Failure handling).
 
 ## Rules
 
@@ -229,10 +230,10 @@ running, nothing listens. Each call site is one line.
 | `file-switched` | portal page, selected file changes |
 | `share-opened`, `share-closed`, `share-understood` | `components/portal/PortalTopBar.tsx`, `ShareModal.tsx` |
 | (a direct call, not a signal) | the Home button calls `finish()` at step 8, because it must also stop its own navigation |
-| `viewer-load-failed` `{fileId}` | the 3D viewer's existing error path |
+| `viewer-load-failed` `{model}` | the viewers' existing error paths; `model` is true for the 3D viewer. Only `model: true` falls back to the drawing. A drawing that fails too sets `drawingFailed`, and steps 4 and 5 are then each skipped after 8 s |
 
 `project-created` and `package-created` come from the provider itself, since it makes those calls.
-Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop" | "create-package" |
+Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop" | "package-name" | "create-package" |
 "comment-pin" | "viewport" | "composer" | "draw-tools" | "shapes-menu" | "arrow-tool" | "text-tool" | "markup-apply" |
 "file-list" | "share" | "share-modal" | "home" | "help"`.
 
@@ -379,6 +380,22 @@ There is no staging environment, so it ships dark.
 5. **Rollback:** unset `WALKTHROUGH` and redeploy; the walkthrough disappears and leftover projects
    are removed by the cron within 7 days. A full code rollback is `git revert -m 1 <merge>`; the
    migration only adds nullable columns and a defaulted flag, so it can stay.
+
+## Decided during the build
+
+- **Comment attachments** in the practice project skip the storage limit, but are capped at 50 MiB
+  per practice project.
+- **Sharing and invites** are off for the practice package at every step of an active run. The
+  server refuses them (409 `walkthrough_project`); the Share window only explains why.
+- **`/new`** shows the demo screen for the practice project at any step of an active run.
+- **The bar** stays at the bottom, and moves to the top only while it would cover a lit control, or
+  the markup banner's tick on another package.
+- **A viewer that can't load** is skipped: the model falls back to the drawing, and if that fails
+  too, steps 4 and 5 are each skipped after 8 seconds.
+- **The walkthrough waits** while the cookie notice is unanswered, and while the tracking script's
+  geo lookup is pending, for at most 2.5 s.
+- **The drawing toolbar** wraps onto a second row in a narrow viewer, for every user, but only when
+  a button would otherwise be cut off. The colour swatches stay together.
 
 ## Open items
 

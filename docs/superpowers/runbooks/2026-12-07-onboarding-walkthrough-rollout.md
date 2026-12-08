@@ -157,14 +157,17 @@ On a laptop-sized window (at least 1024 pixels wide):
 3. Go through all nine steps.
 4. At the end, check that the practice project is gone from the dashboard and that Help is pointed out.
 
+If step 3 of the walkthrough says it couldn't set up the demo files, turn the walkthrough off (Rollback, first bullet) and tell Claude.
+
 The test account stays as a real user. Delete it in WorkOS later if you like.
 
 ## Rollback
 
 - **Turn the walkthrough off (quick, no code):** in Vercel, set `WALKTHROUGH` to `off`, or delete it, and redeploy without the build cache as in step 7.
-  - People in the middle of it just see their dashboard as normal.
+  - They stop seeing the walkthrough. A project called Walkthrough project may stay on their dashboard until the nightly job removes it, within 7 days.
   - Leftover practice projects are removed by the nightly job within 7 days.
 - **Remove the whole feature:** paste the block below.
+  - Turn the walkthrough off first (the bullet above). Any practice projects still left when you revert become ordinary projects that nothing removes, so tell Claude and it will clear them.
   - Migration 023 can stay. Its columns are unused without the code, and harmless.
 
 ```bash
