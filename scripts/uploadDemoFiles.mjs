@@ -54,15 +54,25 @@ const s3 = new S3Client({
   credentials: { accessKeyId: env.R2_ACCESS_KEY_ID, secretAccessKey: env.R2_SECRET_ACCESS_KEY },
 });
 
+// Each file is copied for every new owner (lib/walkthrough/demoFiles.ts): keep them small.
+const LARGE_BYTES = 3 * 1024 * 1024;
 for (const { demo, local, size } of files) {
-  await s3.send(
-    new PutObjectCommand({
-      Bucket: env.R2_BUCKET_NAME,
-      Key: demo.sourceKey,
-      Body: readFileSync(local),
-      ContentType: demo.contentType,
-    }),
-  );
-  console.log(`✓ ${demo.sourceKey}  (${(size / 1024 / 1024).toFixed(1)} MB, ${demo.contentType})`);
+  try {
+    await s3.send(
+      new PutObjectCommand({
+        Bucket: env.R2_BUCKET_NAME,
+        Key: demo.sourceKey,
+        Body: readFileSync(local),
+        ContentType: demo.contentType,
+      }),
+    );
+  } catch (err) {
+    // The raw error can carry the endpoint (the account id) and request details: name and status only.
+    const status = err?.$metadata?.httpStatusCode ?? 'no status';
+    console.error(`✗ ${demo.sourceKey}: upload failed (${err?.name ?? 'Error'}, ${status}). Nothing after it was uploaded.`);
+    process.exit(1);
+  }
+  const note = size > LARGE_BYTES ? '  ← over 3 MB; smaller is better, it is copied for every new owner' : '';
+  console.log(`✓ ${demo.sourceKey}  (${(size / 1024 / 1024).toFixed(1)} MB, ${demo.contentType})${note}`);
 }
 console.log(`\nAll ${files.length} demo files are in R2.`);
