@@ -4,6 +4,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { SectionLabel } from '@/components/ui/Primitives';
 import type { PackageCard } from '@/lib/queries';
+import { useWalkthrough } from '@/components/walkthrough/WalkthroughProvider';
 
 /**
  * ⌘K command palette (3h). Groups results by kind, highlights the matched
@@ -36,9 +37,14 @@ export default function CommandPalette({
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
+  // The walkthrough owns the screen while a step shows (walkthrough spec, "While it runs").
+  const tour = useWalkthrough();
+  const suppressed = useRef(false);
+  suppressed.current = tour.onScreen;
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (suppressed.current) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setOpen((v) => !v);
