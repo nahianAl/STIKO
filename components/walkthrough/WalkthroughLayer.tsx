@@ -111,6 +111,42 @@ function useTargets(hint: Hint | null, barRef: RefObject<HTMLElement>): Layout {
 }
 
 /**
+ * Whether the off-route bar has to leave the bottom. A run stays active until it is skipped or
+ * finished, so someone who leaves mid-walkthrough and later opens a real package sees the bar over
+ * that package's markup banner, which is a lit control as far as the bar is concerned: the green
+ * tick sits bottom-centre too and the bar (z-72) would cover it.
+ *
+ * A second small loop rather than a part of useTargets: that one is driven by a hint's ring, and
+ * off route there is no hint. It runs only while the off-route bar shows on a page other than the
+ * dashboard (which has the pick-up prompt instead), and it sets state only when the answer changes.
+ * Only the banner's Apply chip carries a data-walkthrough tag; Discard sits right beside it.
+ */
+function useOffRouteBarRises(active: boolean, barRef: RefObject<HTMLElement>): boolean {
+  const [rises, setRises] = useState(false);
+  useEffect(() => {
+    setRises(false);
+    if (!active) return;
+    let frame = 0;
+    let last = false;
+    const tick = () => {
+      const next = barRises(
+        find(['markup-apply']).map((f) => f.rect),
+        { width: window.innerWidth, height: window.innerHeight },
+        barRef.current?.offsetWidth || BAR_WIDTH_GUESS,
+      );
+      if (next !== last) {
+        last = next;
+        setRises(next);
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+    return () => cancelAnimationFrame(frame);
+  }, [active, barRef]);
+  return rises;
+}
+
+/**
  * The walkthrough's visible part (spec §3). Rendered into document.body so its z-index competes
  * with the Modal's. Four dim panels leave a real hole: clicks in it reach the button, the Konva
  * stage or the WebGL canvas underneath.
@@ -123,6 +159,8 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
   const hint = tour.onScreen ? tour.hint : null;
   const barRef = useRef<HTMLDivElement>(null);
   const { ring, hole, barTop } = useTargets(hint, barRef);
+  const offRouteBar = mounted && tour.step !== null && tour.offRoute && pathname !== '/';
+  const offRouteTop = useOffRouteBarRises(offRouteBar, barRef);
 
   // Missing target: skip the step after a wait. Steps that cannot be skipped (1, 3, 9) simply show
   // no dim, so the bar and Skip walkthrough stay reachable. Fired from the timer, not from state,
@@ -142,7 +180,7 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
   if (!mounted || tour.step === null) return null;
   if (tour.offRoute) {
     return createPortal(
-      pathname === '/' ? <ResumePrompt tour={tour} /> : <Bar tour={tour} resume atTop={false} barRef={barRef} />,
+      pathname === '/' ? <ResumePrompt tour={tour} /> : <Bar tour={tour} resume atTop={offRouteTop} barRef={barRef} />,
       document.body,
     );
   }
