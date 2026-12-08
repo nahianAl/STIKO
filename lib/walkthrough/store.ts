@@ -8,8 +8,10 @@ import {
 
 /**
  * A package created this recently is still being set up (the demo copy takes seconds; the route's
- * maxDuration is 30 s). Healing leaves its step alone, or a second request could re-claim step 3
- * and tear down the first request's package mid-copy.
+ * maxDuration is 30 s). `ensureDemoPackage` writes the package row before it claims step 4, so a
+ * read never sees step 4 without a package that is published or still being set up. The window
+ * covers the setup itself, not the claim: healing leaves step 4 alone while the copy runs, or a
+ * second request could re-claim step 3 and tear down the first request's package mid-copy.
  */
 const PACKAGE_SETUP_WINDOW = '2 minutes';
 
@@ -131,22 +133,51 @@ export async function advanceStep(userId: string, from: number, to: number): Pro
 }
 
 /**
- * The account's live walkthrough project, created if it has none. No plan check and no company
- * gate: the project is exempt from every limit because nothing but the demo can go into it.
+ * Moves step 1 to step 2 with a live walkthrough project behind it, creating the project if the
+ * account has none. True only if this call won the step. No plan check and no company gate: the
+ * project is exempt from every limit because nothing but the demo can go into it.
+ *
+ * The step and the project id land in one UPDATE. `readWalkthrough` heals an active step 2 with no
+ * live project back to 1, so a step claimed before the project is linked can be undone by a read in
+ * the gap (a double click, a second tab), and the second request would then make a second project.
+ * A call that loses the step removes the project it just made.
  */
-export async function ensureWalkthroughProject(userId: string): Promise<string> {
+export async function claimWalkthroughProject(userId: string): Promise<boolean> {
   const existing = await sql`
     SELECT p.id FROM users u JOIN projects p ON p.id = u.walkthrough_project_id
     WHERE u.id = ${userId} AND p.deleted_at IS NULL
   `;
-  if (existing[0]) return existing[0].id as string;
+  // That project already is the proof that the work began.
+  if (existing[0]) return advanceStep(userId, 1, 2);
+
   const id = uuidv4();
   await sql`
     INSERT INTO projects (id, owner_id, name, is_walkthrough)
     VALUES (${id}, ${userId}, ${WALKTHROUGH_PROJECT_NAME}, TRUE)
   `;
-  await sql`UPDATE users SET walkthrough_project_id = ${id} WHERE id = ${userId}`;
-  return id;
+  // The project is empty and nothing references it, so a plain delete removes it. If the delete
+  // fails the project keeps `is_walkthrough` and the nightly job removes it.
+  const removeUnused = async () => {
+    try {
+      await sql`DELETE FROM projects WHERE id = ${id}`;
+    } catch (cleanupErr) {
+      console.error('[walkthrough] could not remove an unused practice project; the nightly job will', cleanupErr);
+    }
+  };
+  let won: boolean;
+  try {
+    const rows = await sql`
+      UPDATE users SET walkthrough_step = 2, walkthrough_project_id = ${id}
+      WHERE id = ${userId} AND walkthrough_status = 'active' AND walkthrough_step = 1
+      RETURNING id
+    `;
+    won = rows.length > 0;
+  } catch (err) {
+    await removeUnused();
+    throw err;
+  }
+  if (!won) await removeUnused();
+  return won;
 }
 
 /**

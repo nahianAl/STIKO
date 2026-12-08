@@ -33,16 +33,20 @@ export async function POST(request: NextRequest) {
     const done = await findDemoPackage(row.projectId);
     return done ? respondWith(userId, 200, { link: linkTo(done) }) : respondWith(userId, 409);
   }
-  if (row.step !== 3 || !(await advanceStep(userId, 3, 4))) return respondWith(userId, 409);
+  if (row.step !== 3) return respondWith(userId, 409);
 
-  let pkg: DemoPackage;
+  // ensureDemoPackage claims step 4 once the package's row exists, and releases it if it fails.
+  let pkg: DemoPackage | null;
   try {
-    pkg = await ensureDemoPackage(userId, row.projectId, name);
+    pkg = await ensureDemoPackage(userId, row.projectId, name, {
+      claim: () => advanceStep(userId, 3, 4),
+      release: () => advanceStep(userId, 4, 3),
+    });
   } catch (err) {
     console.error('[walkthrough] could not set up the demo package', err);
-    await advanceStep(userId, 4, 3);
     return NextResponse.json({ error: 'Couldn’t set up the demo files. Try again.' }, { status: 502 });
   }
+  if (!pkg) return respondWith(userId, 409);
   await track('walkthrough_step_completed', { userId, properties: stepCompletedProperties(3, false, false) });
   return respondWith(userId, 200, { link: linkTo(pkg) });
 }
