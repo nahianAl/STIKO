@@ -201,7 +201,7 @@ export default function FileTreeSidebar({
   // Collapsed state: narrow strip with toggle + version count
   if (collapsed) {
     return (
-      <div className="flex flex-col items-center h-full bg-white rounded-panel shadow-stiko-panel py-3 px-1">
+      <div data-walkthrough="file-list" className="flex flex-col items-center h-full bg-white rounded-panel shadow-stiko-panel py-3 px-1">
         <button
           onClick={onToggleCollapse}
           className="p-1.5 rounded-lg hover:bg-stiko-subtle transition-colors text-stiko-muted"
@@ -224,7 +224,7 @@ export default function FileTreeSidebar({
   }
 
   return (
-    <div className="flex flex-col h-full bg-white rounded-panel shadow-stiko-panel p-[18px_14px] gap-5 overflow-hidden">
+    <div data-walkthrough="file-list" className="flex flex-col h-full bg-white rounded-panel shadow-stiko-panel p-[18px_14px] gap-5 overflow-hidden">
       <div className="flex items-center justify-between">
         <span className="text-[11px] font-bold tracking-[0.1em] uppercase text-stiko-faint">Submissions</span>
         {onToggleCollapse && (

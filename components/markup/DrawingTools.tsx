@@ -216,7 +216,7 @@ const STROKE_PRESETS = [
  * tooltip land on it.
  */
 function ToolButton({
-  label, active, onClick, hideLabel, expanded, disabled, children,
+  label, active, onClick, hideLabel, expanded, disabled, tourId, children,
 }: {
   label: string;
   active: boolean;
@@ -224,10 +224,12 @@ function ToolButton({
   hideLabel?: boolean;
   expanded?: boolean;
   disabled?: boolean;
+  /** data-walkthrough target (lib/walkthrough/steps.ts). */
+  tourId?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="group relative flex">
+    <div className="group relative flex" data-walkthrough={tourId}>
       <button
         aria-label={label}
         aria-pressed={expanded === undefined ? active : undefined}
@@ -294,10 +296,11 @@ export default function DrawingTools({
 
   // Picking a top-level tool dismisses whatever sub-bar was open; picking a shape leaves the
   // shapes sub-bar up so the neighbouring shapes stay one click away.
-  const pickTool = (id: ToolType, label: string, icon: React.ReactNode) => (
+  const pickTool = (id: ToolType, label: string, icon: React.ReactNode, tourId?: string) => (
     <ToolButton
       key={id}
       label={label}
+      tourId={tourId}
       active={activeTool === id}
       hideLabel={menu !== null}
       onClick={() => {
@@ -328,6 +331,7 @@ export default function DrawingTools({
         {/* Comment pin — a mode of its own, not one of the drawing tools */}
         <ToolButton
           label="Comment pin"
+          tourId="comment-pin"
           active={tagging}
           hideLabel={menu !== null}
           onClick={() => { onToggleTagging(); setMenu(null); }}
@@ -336,14 +340,15 @@ export default function DrawingTools({
         </ToolButton>
 
         {pickTool('pointer', 'Pointer', PointerIcon)}
-        {pickTool('freehand', 'Freehand', FreehandIcon)}
+        {pickTool('freehand', 'Freehand', FreehandIcon, 'draw-tools')}
         {highlightAvailable && pickTool('highlight', 'Highlighter', HighlighterIcon)}
-        {pickTool('arrow', 'Arrow', ArrowIcon)}
+        {pickTool('arrow', 'Arrow', ArrowIcon, 'arrow-tool')}
 
         {/* Shapes — folds line/rect/ellipse/cloud into one slot */}
         <div className="relative flex">
           <ToolButton
             label="Shapes"
+            tourId="draw-tools"
             active={shapeActive || menu === 'shapes'}
             expanded={menu === 'shapes'}
             hideLabel={menu !== null}
@@ -352,7 +357,7 @@ export default function DrawingTools({
             {ShapesIcon}
           </ToolButton>
           {menu === 'shapes' && (
-            <div className={SUB_BAR}>
+            <div className={SUB_BAR} data-walkthrough="shapes-menu">
               <div className={BAR}>
                 {SHAPE_TOOLS.map((s) => (
                   <ToolButton
@@ -483,7 +488,7 @@ export default function DrawingTools({
           </div>
         )}
 
-        {pickTool('text', 'Text', TextIcon)}
+        {pickTool('text', 'Text', TextIcon, 'text-tool')}
 
         {/* Insert image (an action, not a mode) */}
         <ToolButton
