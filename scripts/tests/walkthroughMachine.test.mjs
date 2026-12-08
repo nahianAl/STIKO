@@ -72,6 +72,20 @@ test('step 5: mark, arrow, text, tick, send', () => {
   assert.deepEqual(out.effects, [{ type: 'complete' }]);
 });
 
+test('step 5: a second press of the tick leaves the step on Send, and the comment still completes it', () => {
+  const r = run(5, [
+    { name: 'markup-object-added', type: 'freehand' },
+    { name: 'markup-object-added', type: 'arrow' },
+    { name: 'markup-object-added', type: 'text' },
+    { name: 'markup-applied' },
+    { name: 'markup-applied' }, // a double-click on the tick while the snapshot is still being made
+  ]);
+  assert.equal(r.progress.sub, 4);
+  assert.deepEqual(r.progress.marks, { draw: true, arrow: true, text: true });
+  const out = applySignal(r.progress, 5, { name: 'comment-sent', pinned: false, hasAttachment: true });
+  assert.deepEqual(out.effects, [{ type: 'complete' }]);
+});
+
 test('step 5: the marks can come in any order, and every shape counts as the drawing', () => {
   for (const shape of ['line', 'rect', 'ellipse', 'cloud', 'highlight']) {
     const r = run(5, [

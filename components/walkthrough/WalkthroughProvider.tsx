@@ -356,6 +356,10 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
         setError('Couldn’t save your progress. Check your connection and try again.');
         return;
       }
+    } else if (flushing.current) {
+      // A step save already in flight has to land before the run ends. Answering after /end, it
+      // would adopt an active run again, and the dashboard would offer to pick up a purged package.
+      await flushing.current;
     }
     const r = await post('/api/walkthrough/end', { outcome, ...extra });
     done();
@@ -413,7 +417,14 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
       return true;
     }
     if (r && isPayload(r.data)) adopt(r.data);
-    if (r?.status !== 409) {
+    if (r?.status === 409) {
+      // The server is on an earlier step (the demo screen was opened by a direct URL, or after
+      // Back), so the button would otherwise do nothing and say nothing. Any other 409 means the
+      // server has moved on, and the adopted step shows it.
+      if (isPayload(r.data) && r.data.step !== null && r.data.step < 3) {
+        setError('Finish the earlier walkthrough steps first.');
+      }
+    } else {
       const message = field(r, 'error');
       setError(typeof message === 'string' ? message : 'Couldn’t set up the demo files. Try again.');
     }

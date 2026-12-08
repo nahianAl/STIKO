@@ -11,9 +11,10 @@ import DemoUpload from './DemoUpload';
 import { useWalkthrough } from './WalkthroughProvider';
 
 /**
- * /new during walkthrough step 3 (spec §5): the real New package layout, with the demo tray in
- * place of the file picker. The package name can be changed (it is a default, never a rule).
- * Invites are off: nobody gets an email about a package that is about to be deleted.
+ * /new for the practice project, at any step of an active run (spec §5; the run is normally on
+ * step 3 here, but Back from the viewer lands here too): the real New package layout, with the
+ * demo tray in place of the file picker. The package name can be changed (it is a default, never
+ * a rule). Invites are off: nobody gets an email about a package that is about to be deleted.
  */
 export default function WalkthroughUpload() {
   const tour = useWalkthrough();
@@ -56,7 +57,7 @@ export default function WalkthroughUpload() {
               </div>
             </div>
 
-            <Field label="Invite reviewers" hint="(after the walkthrough)">
+            <Field label="Invite reviewers" hint="(not in the walkthrough)">
               <Input disabled placeholder="Invites are off for the practice package" />
             </Field>
           </div>

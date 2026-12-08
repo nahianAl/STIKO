@@ -147,6 +147,9 @@ function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
       return stay({ ...p, marks, sub: markupSub(marks) });
     }
     case 'markup-applied':
+      // A second press of the tick (a double-click while the snapshot is still being made) must not
+      // undo the first one.
+      if (p.sub >= SEND) return stay(p);
       return stay(p.sub === 3 ? { ...p, sub: SEND } : restart);
     case 'markup-session':
       // Closed without the tick (Discard, or a reset): start the step again. The app sends

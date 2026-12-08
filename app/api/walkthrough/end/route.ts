@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
+import { visiblePackageIds } from '@/lib/access';
 import { track } from '@/lib/analytics/server';
 import { LAST_SAVED_STEP, stepCompletedProperties, type WalkthroughOutcome } from '@/lib/walkthrough/rules';
 import { endWalkthrough, ownedProjectCount, readWalkthrough } from '@/lib/walkthrough/store';
@@ -8,7 +9,7 @@ import { respondWith, unauthorized, walkthroughOff, walkthroughOn } from '@/lib/
 /**
  * POST { outcome, skippedStep?, auto? }: finished (step 8's Home click) or skipped (Skip
  * walkthrough). Purges the practice project. Idempotent. `hasProjects` tells step 9 whether the
- * dashboard it returns to is empty.
+ * dashboard it returns to is not empty: the account owns a project, or a package is shared with it.
  */
 export async function POST(request: NextRequest) {
   const session = await auth();
@@ -37,6 +38,10 @@ export async function POST(request: NextRequest) {
   if (ended && outcome === 'skipped') {
     await track('walkthrough_skipped', { userId, properties: { at_step: row?.step ?? null } });
   }
-  const hasProjects = (await ownedProjectCount(userId, { includeTrashed: false })) > 0;
+  // After the purge above, so the practice package cannot count. A package shared with this
+  // account (an invited reviewer replaying the walkthrough) fills the dashboard too.
+  const hasProjects =
+    (await ownedProjectCount(userId, { includeTrashed: false })) > 0 ||
+    (await visiblePackageIds(userId)).length > 0;
   return respondWith(userId, 200, { hasProjects });
 }
