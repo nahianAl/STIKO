@@ -14,6 +14,12 @@ export function safeVideoUrl(raw: string | undefined): string | null {
 const ID = /^[A-Za-z0-9_-]+$/;
 const idOf = (s: string | null | undefined) => (s && ID.test(s) ? s : null);
 
+/** Vimeo's player. `hash` is an unlisted video's private key (the h parameter), kept when valid. */
+function vimeoEmbed(id: string, hash: string | null | undefined): string {
+  const h = idOf(hash);
+  return `https://player.vimeo.com/video/${id}${h ? `?h=${h}` : ''}`;
+}
+
 /** A player URL for YouTube, Loom and Vimeo links; null means open the link in a new tab. */
 export function embedUrlFor(link: string): string | null {
   let url: URL;
@@ -41,11 +47,11 @@ export function embedUrlFor(link: string): string | null {
   if (host === 'vimeo.com') {
     const m = url.pathname.match(/^\/(\d+)(?:\/([A-Za-z0-9]+))?\/?$/);
     if (!m) return null;
-    return `https://player.vimeo.com/video/${m[1]}${m[2] ? `?h=${m[2]}` : ''}`;
+    return vimeoEmbed(m[1], m[2] ?? url.searchParams.get('h'));
   }
   if (host === 'player.vimeo.com') {
     const id = url.pathname.match(/^\/video\/(\d+)/)?.[1];
-    return id ? `https://player.vimeo.com/video/${id}` : null;
+    return id ? vimeoEmbed(id, url.searchParams.get('h')) : null;
   }
   return null;
 }

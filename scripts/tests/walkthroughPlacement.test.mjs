@@ -66,3 +66,26 @@ test('sameRect ignores sub-pixel jitter', () => {
   assert.equal(sameRect(null, null), true);
   assert.equal(sameRect(null, { left: 0, top: 0, width: 1, height: 1 }), false);
 });
+
+test('a target scrolled out of view keeps the bubble on screen, without an arrow', () => {
+  const view = { width: 1280, height: 800 };
+  const bubble = { width: 320, height: 150 };
+  for (const target of [
+    { left: 400, top: 900, width: 100, height: 40 },
+    { left: 400, top: -200, width: 100, height: 100 },
+    { left: -300, top: 300, width: 100, height: 40 },
+    { left: 1400, top: 300, width: 100, height: 40 },
+  ]) {
+    const p = placeBubble(target, bubble, view);
+    assert.equal(p.side, 'inside', JSON.stringify(target));
+    assert.equal(p.arrow, null);
+    assert.ok(p.top >= MARGIN && p.top + bubble.height <= view.height - BAR_CLEARANCE, JSON.stringify(p));
+    assert.ok(p.left >= MARGIN && p.left + bubble.width <= view.width - MARGIN, JSON.stringify(p));
+  }
+});
+
+test('a target partly off the top still gets its bubble below it', () => {
+  const p = placeBubble({ left: 400, top: -50, width: 100, height: 100 }, { width: 320, height: 150 }, { width: 1280, height: 800 });
+  assert.equal(p.side, 'below');
+  assert.equal(p.top, 50 + GAP);
+});

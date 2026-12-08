@@ -34,3 +34,17 @@ test('anything else opens in a new tab instead', () => {
   assert.equal(embedUrlFor('https://www.youtube.com/watch?v=%3Cscript%3E'), null);
   assert.equal(embedUrlFor('nonsense'), null);
 });
+
+test('Vimeo keeps an unlisted video\'s private key in every link form', () => {
+  const want = 'https://player.vimeo.com/video/76979871?h=8272103f6e';
+  assert.equal(embedUrlFor('https://vimeo.com/76979871/8272103f6e'), want);
+  assert.equal(embedUrlFor('https://vimeo.com/76979871?h=8272103f6e'), want);
+  assert.equal(embedUrlFor('https://player.vimeo.com/video/76979871?h=8272103f6e'), want);
+  assert.equal(embedUrlFor('https://player.vimeo.com/video/76979871?h=bad"key'), 'https://player.vimeo.com/video/76979871');
+});
+
+test('look-alike hosts never reach the player', () => {
+  for (const link of ['https://youtube.com.evil.com/watch?v=abc', 'https://youtube.com@evil.com/watch?v=abc', 'https://evil.com/youtu.be/abc', 'javascript:alert(1)']) {
+    assert.equal(embedUrlFor(link), null, link);
+  }
+});
