@@ -553,15 +553,19 @@ function NewPackage() {
 }
 
 /**
- * Walkthrough step 3 swaps in the demo upload, for the practice project only. It waits for the
- * walkthrough state first, so the normal form never flashes before the swap.
+ * The practice project only ever gets the demo upload (walkthrough step 3). The normal form is no
+ * use there: the server refuses every other package in it. Not keyed on step 3, so the normal form
+ * does not flash in while the viewer loads after Create (the step is 4 by then), and Back from
+ * the viewer lands here again, where Create returns the same package. tour.projectId is the
+ * practice project only while a run is active. It waits for the walkthrough state first, so the
+ * normal form never flashes before the swap.
  */
 function NewPackageRoute() {
   const searchParams = useSearchParams();
   const project = searchParams.get('project');
   const tour = useWalkthrough();
   if (project && !tour.ready) return null;
-  if (project && tour.step === 3 && tour.projectId === project) return <WalkthroughUpload />;
+  if (project && tour.projectId === project) return <WalkthroughUpload />;
   return <NewPackage />;
 }
 

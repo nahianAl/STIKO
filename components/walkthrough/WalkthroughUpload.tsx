@@ -45,7 +45,7 @@ export default function WalkthroughUpload() {
 
             <div data-walkthrough="package-name">
               <Field label="Package name">
-                <Input value={name} maxLength={PACKAGE_NAME_MAX} onChange={(e) => setName(e.target.value)} />
+                <Input value={name} maxLength={PACKAGE_NAME_MAX} placeholder={WALKTHROUGH_PACKAGE_NAME} onChange={(e) => setName(e.target.value)} />
               </Field>
             </div>
 
@@ -57,13 +57,13 @@ export default function WalkthroughUpload() {
             </div>
 
             <Field label="Invite reviewers" hint="(after the walkthrough)">
-              <Input disabled placeholder="You can invite people once the walkthrough ends" />
+              <Input disabled placeholder="Invites are off for the practice package" />
             </Field>
           </div>
         </div>
 
         <div className="mt-4 flex items-center justify-between">
-          <span className="text-[12.5px] text-stiko-faint">You can add files and people at any time.</span>
+          <span className="text-[12.5px] text-stiko-faint">The practice package is removed when the walkthrough ends.</span>
           <span data-walkthrough="create-package" className="flex">
             <Button disabled={!ready || tour.busy} onClick={() => void tour.createDemoPackage(name)}>
               {tour.busy ? 'Setting up…' : 'Create & send for review'}
