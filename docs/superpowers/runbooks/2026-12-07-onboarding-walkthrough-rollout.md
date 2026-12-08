@@ -165,8 +165,8 @@ The test account stays as a real user. Delete it in WorkOS later if you like.
 
 - **Turn the walkthrough off (quick, no code):** in Vercel, set `WALKTHROUGH` to `off`, or delete it, and redeploy without the build cache as in step 7.
   - People in the middle of it stop seeing the walkthrough. A project called Walkthrough project may stay on their dashboard until the nightly job removes it, within 7 days.
-- **Remove the whole feature:** paste the block below.
-  - Turn the walkthrough off first (the bullet above). Any practice projects still left when you revert become ordinary projects that nothing removes, so tell Claude and it will clear them.
+- **Remove the whole feature:** first turn the walkthrough off (the bullet above), then paste the block below.
+  - Any practice projects still left when you revert become ordinary projects that nothing removes, so tell Claude and it will clear them.
   - Migration 023 can stay. Its columns are unused without the code, and harmless.
 
 ```bash
