@@ -26,6 +26,8 @@ export interface Progress {
   fallbackPdf: boolean;
   /** The 3D viewer failed on this page. A page fact: steps 4 and 5 act on it when they start. */
   modelFailed: boolean;
+  /** Another file (the PDF the model fell back to, in practice) failed to load. Cleared when a file is opened. */
+  drawingFailed: boolean;
   /** Demo files in the drop box at step 3. */
   demoCount: number;
 }
@@ -49,7 +51,7 @@ const fallBackToPdf = (p: Progress): Outcome =>
   p.fallbackPdf ? stay(p) : { progress: { ...p, fallbackPdf: true }, effects: [{ type: 'command', command: 'select-pdf' }] };
 
 export function initialProgress(): Progress {
-  return { sub: 0, marks: NO_MARKS, stepStartFileId: null, currentFileId: null, fallbackPdf: false, modelFailed: false, demoCount: 0 };
+  return { sub: 0, marks: NO_MARKS, stepStartFileId: null, currentFileId: null, fallbackPdf: false, modelFailed: false, drawingFailed: false, demoCount: 0 };
 }
 
 /** A new step begins: its sub-hints reset, while what is true of the page carries over. */
@@ -68,9 +70,9 @@ export function startStep(p: Progress, step: number): Progress {
  */
 export function applySignal(p: Progress, step: number | null, s: WalkthroughSignal): Outcome {
   let next = p;
-  if (s.name === 'file-switched') next = { ...next, currentFileId: s.fileId };
+  if (s.name === 'file-switched') next = { ...next, currentFileId: s.fileId, drawingFailed: false };
   if (s.name === 'demo-files-changed') next = { ...next, demoCount: s.count };
-  if (s.name === 'viewer-load-failed') next = { ...next, modelFailed: true };
+  if (s.name === 'viewer-load-failed') next = s.model ? { ...next, modelFailed: true } : { ...next, drawingFailed: true };
 
   switch (step) {
     case 2:
@@ -79,7 +81,9 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
       return s.name === 'demo-files-changed' ? stay({ ...next, sub: s.count >= DEMO_COUNT ? 1 : 0 }) : stay(next);
     case 4:
     case 5:
-      if (s.name === 'viewer-load-failed') return fallBackToPdf(next);
+      // Only the 3D model falls back, and only once: a PDF that fails too is skipped by the timer
+      // (viewerBroken), with no second fallback.
+      if (s.name === 'viewer-load-failed') return s.model ? fallBackToPdf(next) : stay(next);
       return step === 4 ? pinStep(next, s) : markupStep(next, s);
     case 6:
       if (s.name !== 'file-switched') return stay(next);
@@ -155,6 +159,11 @@ function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
     default:
       return stay(p);
   }
+}
+
+/** Steps 4 and 5 ran out of viewers: the model failed, the PDF it fell back to failed too. */
+export function isViewerBroken(p: Progress, step: number | null): boolean {
+  return (step === 4 || step === 5) && p.fallbackPdf && p.drawingFailed;
 }
 
 /** Steps a missing target may skip on its own. Never 1 or 3 (later steps depend on them), never 9. */

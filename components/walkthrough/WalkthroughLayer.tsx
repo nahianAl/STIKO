@@ -133,16 +133,18 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
 
   // Missing target: skip the step after a wait. Steps that cannot be skipped (1, 3, 9) simply show
   // no dim, so the bar and Skip walkthrough stay reachable. Fired from the timer, not from state,
-  // so one missing target can never skip two steps.
+  // so one missing target can never skip two steps. A viewer that cannot show anything (the model
+  // failed and so did the PDF) is the same case: the toolbar's pin is still there, but there is
+  // nothing to click it on.
   const autoSkipRef = useRef(tour.autoSkip);
   autoSkipRef.current = tour.autoSkip;
-  const hasRing = ring !== null;
+  const nothingToShow = ring === null || tour.viewerBroken;
   const { step } = tour;
   useEffect(() => {
-    if (!hint || hasRing || step === null || !canAutoSkip(step)) return;
+    if (!hint || !nothingToShow || step === null || !canAutoSkip(step)) return;
     const t = setTimeout(() => autoSkipRef.current(), MISSING_AFTER_MS);
     return () => clearTimeout(t);
-  }, [hint, hasRing, step]);
+  }, [hint, nothingToShow, step]);
 
   if (!mounted || tour.step === null) return null;
   if (tour.offRoute) {

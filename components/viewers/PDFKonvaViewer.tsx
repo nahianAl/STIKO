@@ -22,6 +22,7 @@ import { useMarkupText } from '@/components/markup/useMarkupText';
 import { useNodesScreenRect } from '@/components/markup/useNodesScreenRect';
 import { paletteForComment } from '@/lib/commentColors';
 import { ERASER_CURSOR } from '@/lib/cursors';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import { matteRectForStage, PDF_MATTE } from '@/lib/markup/matte';
 import { sweepPoints } from '@/lib/markup/eraseSweep';
 import PageArrows from './pdf/PageArrows';
@@ -386,6 +387,8 @@ function PDFKonvaViewer(
           if (!cancelled) {
             setLoading(false);
             announceReady();
+            // The walkthrough skips a step that has nothing to show on (a PDF is its last resort).
+            walkthroughSignal({ name: 'viewer-load-failed', model: false });
           }
         }
       };

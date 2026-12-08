@@ -39,7 +39,7 @@ export default class ModelErrorBoundary extends Component<Props, State> {
   componentDidCatch(error: unknown) {
     console.warn('3D model could not be displayed.', error);
     // Walkthrough steps 4 and 5 move to the PDF instead of teaching on a broken model.
-    walkthroughSignal({ name: 'viewer-load-failed' });
+    walkthroughSignal({ name: 'viewer-load-failed', model: true });
     this.props.onReady?.();
   }
 

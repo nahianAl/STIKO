@@ -1,8 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, startStep,
+  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, startStep,
 } from '../../lib/walkthrough/machine.ts';
+
+const modelFailed = { name: 'viewer-load-failed', model: true };
+const drawingFailed = { name: 'viewer-load-failed', model: false };
 
 /** Runs signals through one step, collecting every effect. */
 function run(step, signals, from = startStep(initialProgress(), step)) {
@@ -133,13 +136,67 @@ test('step 7: open, close, open, understand', () => {
 
 test('the 3D model failing at step 4 or 5 switches to the PDF once', () => {
   for (const step of [4, 5]) {
-    const first = run(step, [{ name: 'viewer-load-failed' }]);
+    const first = run(step, [modelFailed]);
     assert.equal(first.progress.fallbackPdf, true);
     assert.deepEqual(first.effects, [{ type: 'command', command: 'select-pdf' }]);
-    const again = run(step, [{ name: 'viewer-load-failed' }], first.progress);
+    const again = run(step, [modelFailed], first.progress);
     assert.deepEqual(again.effects, [], 'no second fallback');
   }
-  assert.deepEqual(run(6, [{ name: 'viewer-load-failed' }]).effects, []);
+  assert.deepEqual(run(6, [modelFailed]).effects, []);
+});
+
+test('a model failure, then a drawing failure, sets both facts and falls back only once', () => {
+  for (const step of [4, 5]) {
+    const r = run(step, [modelFailed, drawingFailed]);
+    assert.equal(r.progress.modelFailed, true);
+    assert.equal(r.progress.drawingFailed, true);
+    assert.equal(r.progress.fallbackPdf, true);
+    assert.deepEqual(r.effects, [{ type: 'command', command: 'select-pdf' }], 'the drawing failing is no second fallback');
+    assert.equal(isViewerBroken(r.progress, step), true);
+  }
+});
+
+test('a drawing failure alone does not fall back and does not mark the model as failed', () => {
+  for (const step of [4, 5]) {
+    const r = run(step, [drawingFailed]);
+    assert.equal(r.progress.drawingFailed, true);
+    assert.equal(r.progress.modelFailed, false);
+    assert.equal(r.progress.fallbackPdf, false);
+    assert.deepEqual(r.effects, []);
+    assert.equal(isViewerBroken(r.progress, step), false, 'the model was never replaced, so nothing ran out');
+  }
+});
+
+test('a drawing failure is recorded as a page fact when no step is on screen', () => {
+  const p = applySignal(initialProgress(), null, drawingFailed);
+  assert.equal(p.progress.drawingFailed, true);
+  assert.deepEqual(p.effects, []);
+  assert.equal(p.progress.modelFailed, false);
+});
+
+test('opening another file clears a drawing failure, so a stale one cannot skip steps 4 and 5', () => {
+  const failed = run(4, [modelFailed, drawingFailed]).progress;
+  assert.equal(isViewerBroken(failed, 4), true);
+  const opened = applySignal(failed, 4, { name: 'file-switched', fileId: 'other' }).progress;
+  assert.equal(opened.drawingFailed, false);
+  assert.equal(isViewerBroken(opened, 4), false);
+  assert.equal(opened.modelFailed, true, 'the model still failed');
+  assert.equal(opened.fallbackPdf, true);
+});
+
+test('the viewer counts as broken only at steps 4 and 5, once the PDF fallback has also failed', () => {
+  const both = { ...initialProgress(), fallbackPdf: true, drawingFailed: true };
+  for (const step of [4, 5]) assert.equal(isViewerBroken(both, step), true, String(step));
+  for (const step of [null, 1, 2, 3, 6, 7, 8, 9]) assert.equal(isViewerBroken(both, step), false, String(step));
+  assert.equal(isViewerBroken({ ...both, fallbackPdf: false }, 4), false);
+  assert.equal(isViewerBroken({ ...both, drawingFailed: false }, 4), false);
+});
+
+test('the facts survive skipping step 4, so step 5 starts out broken too', () => {
+  const broken = run(4, [modelFailed, drawingFailed]).progress;
+  const atFive = enterStep(broken, 5);
+  assert.equal(isViewerBroken(atFive.progress, 5), true);
+  assert.deepEqual(atFive.effects, [], 'no second fallback');
 });
 
 test('page facts are tracked even when no step is on screen', () => {
@@ -170,7 +227,7 @@ test('steps 1, 3 and 9 are never auto-skipped; skips put tools down and close Sh
 });
 
 test('a model failure before step 4 is on screen still switches to the PDF when it starts', () => {
-  const failed = applySignal(initialProgress(), null, { name: 'viewer-load-failed' });
+  const failed = applySignal(initialProgress(), null, modelFailed);
   assert.deepEqual(failed.effects, [], 'nothing on screen yet');
   assert.equal(failed.progress.modelFailed, true);
   const entered = enterStep(failed.progress, 4);
@@ -181,8 +238,20 @@ test('a model failure before step 4 is on screen still switches to the PDF when 
 
 test('entering a step without a model failure has no effects', () => {
   for (const step of [1, 2, 3, 4, 5, 6, 7, 8]) assert.deepEqual(enterStep(initialProgress(), step).effects, [], String(step));
-  const failed = applySignal(initialProgress(), null, { name: 'viewer-load-failed' }).progress;
+  const failed = applySignal(initialProgress(), null, modelFailed).progress;
   assert.deepEqual(enterStep(failed, 6).effects, [], 'only steps 4 and 5 fall back');
+});
+
+test('enterStep falls back only for a model failure, never for a drawing failure', () => {
+  const drawing = applySignal(initialProgress(), null, drawingFailed).progress;
+  for (const step of [4, 5]) {
+    assert.deepEqual(enterStep(drawing, step).effects, [], String(step));
+    assert.equal(enterStep(drawing, step).progress.fallbackPdf, false);
+  }
+  const model = applySignal(initialProgress(), null, modelFailed).progress;
+  for (const step of [4, 5]) {
+    assert.deepEqual(enterStep(model, step).effects, [{ type: 'command', command: 'select-pdf' }], String(step));
+  }
 });
 
 test('enterStep resets sub-hints exactly as startStep does', () => {

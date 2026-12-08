@@ -21,7 +21,8 @@ export type WalkthroughSignal =
   | { name: 'share-opened' }
   | { name: 'share-closed' }
   | { name: 'share-understood' }
-  | { name: 'viewer-load-failed' };
+  /** A file could not be shown. `model` is true when the 3D viewer failed, false for any other file. */
+  | { name: 'viewer-load-failed'; model: boolean };
 
 /** reset-tools: end a markup session and pin mode. select-pdf: open the package's PDF. close-share. */
 export type WalkthroughCommand = 'reset-tools' | 'select-pdf' | 'close-share';

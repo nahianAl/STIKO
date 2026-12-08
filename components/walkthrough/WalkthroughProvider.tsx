@@ -9,7 +9,7 @@ import {
   stepCompletedProperties, type WalkthroughPayload,
 } from '@/lib/walkthrough/rules';
 import {
-  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, type Effect, type Progress,
+  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, type Effect, type Progress,
 } from '@/lib/walkthrough/machine';
 import { hintFor, type Hint } from '@/lib/walkthrough/steps';
 import { SIGNAL_EVENT, walkthroughCommand, type WalkthroughSignal } from '@/lib/walkthrough/signals';
@@ -36,6 +36,8 @@ export interface WalkthroughApi {
   busy: boolean;
   error: string | null;
   demoCount: number;
+  /** Steps 4 and 5 have nothing to teach on: the model failed and the PDF it fell back to failed too. */
+  viewerBroken: boolean;
   createProject: (skipped: boolean) => Promise<boolean>;
   createDemoPackage: (name: string) => Promise<boolean>;
   skipStep: () => void;
@@ -50,6 +52,7 @@ export interface WalkthroughApi {
 const IDLE: WalkthroughApi = {
   ready: false, enabled: false, videoUrl: null, wide: false, step: null, hint: null, onScreen: false,
   offRoute: false, glowAllowed: false, projectId: null, portalId: null, busy: false, error: null, demoCount: 0,
+  viewerBroken: false,
   createProject: async () => false,
   createDemoPackage: async () => false,
   skipStep: () => {},
@@ -438,6 +441,8 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     [step, progress.sub, progress.fallbackPdf, hasProjects],
   );
 
+  const viewerBroken = isViewerBroken(progress, step);
+
   const api = useMemo<WalkthroughApi>(() => ({
     ready,
     enabled: payload?.enabled === true,
@@ -453,6 +458,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     busy,
     error,
     demoCount: progress.demoCount,
+    viewerBroken,
     createProject,
     createDemoPackage,
     skipStep: () => skip(false),
@@ -464,7 +470,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     continueWalkthrough,
   }), [
     ready, payload, wide, step, hint, onScreen, offRoute, glowAllowed, projectId, portalId, busy, error,
-    progress.demoCount, createProject, createDemoPackage, skip, skipWalkthrough, finish, acknowledgeHelp,
+    progress.demoCount, viewerBroken, createProject, createDemoPackage, skip, skipWalkthrough, finish, acknowledgeHelp,
     replayWalkthrough, continueWalkthrough,
   ]);
 
