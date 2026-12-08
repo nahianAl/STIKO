@@ -1100,6 +1100,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
+**Review follow-up (applied after Task 2 was built).** `Progress` also has `modelFailed: boolean`, a page fact that `viewer-load-failed` sets whatever the step. `Outcome` is exported. A new `enterStep(progress, step): Outcome` wraps `startStep` and returns the `select-pdf` command when step 4 or 5 starts after the model already failed. This covers a reload into the viewer, where the failure can land before the account's step has loaded. Task 8's provider calls `enterStep`, not `startStep`.
+
+---
+
 ### Task 3: Bubble placement, video links and the demo file list (pure)
 
 **Files:**
@@ -2518,7 +2522,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 - Consumes:
   - the HTTP contract from Task 6;
   - from Task 1: `COUNTED_STEPS`, `LAST_SAVED_STEP`, `MIN_WIDTH_PX`, `isOnStepPage`, `pathForStep`, `showsOffRouteBar`, `stepCompletedProperties`, `WalkthroughPayload`;
-  - from Task 2: `applySignal`, `canAutoSkip`, `commandsOnSkip`, `initialProgress`, `startStep`, `Progress`, `hintFor`, `Hint`, `TargetId`, `SIGNAL_EVENT`, `walkthroughCommand`, `WalkthroughSignal`;
+  - from Task 2: `applySignal`, `canAutoSkip`, `commandsOnSkip`, `enterStep`, `initialProgress`, `Effect`, `Progress`, `hintFor`, `Hint`, `TargetId`, `SIGNAL_EVENT`, `walkthroughCommand`, `WalkthroughSignal`;
   - from Task 3: `placeBubble`, `sameRect`, `unionRect`, `Rect`, `Placement`, `DEMO_COUNT`;
   - from the repo: `useAuthSession` (`lib/authClient.tsx`, status `'loading'|'authenticated'|'unauthenticated'`) and `captureClient` (`lib/analytics/client.ts`).
 - Produces `useWalkthrough(): WalkthroughApi`, which Tasks 9–12 use. Its fields:
@@ -2541,7 +2545,7 @@ import {
   stepCompletedProperties, type WalkthroughPayload,
 } from '@/lib/walkthrough/rules';
 import {
-  applySignal, canAutoSkip, commandsOnSkip, initialProgress, startStep, type Progress,
+  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, type Effect, type Progress,
 } from '@/lib/walkthrough/machine';
 import { hintFor, type Hint } from '@/lib/walkthrough/steps';
 import { SIGNAL_EVENT, walkthroughCommand, type WalkthroughSignal } from '@/lib/walkthrough/signals';
@@ -2635,6 +2639,11 @@ function useWide(): boolean {
     return () => mq.removeEventListener('change', update);
   }, []);
   return wide;
+}
+
+/** Sends the screens every command among `effects` (the PDF fallback when a step is entered). */
+function dispatchCommands(effects: Effect[]): void {
+  for (const effect of effects) if (effect.type === 'command') walkthroughCommand(effect.command);
 }
 
 /** How long the off-route bar is held back while a walkthrough-driven navigation lands. */
@@ -2736,12 +2745,17 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     void post('/api/walkthrough/start', { replay: false }).then((r) => adopt(r?.data));
   }, [payload, wide, pathname, adopt]);
 
-  // A step that arrives from the server (load, 409, replay) starts with fresh sub-hints.
+  // A step that arrives from the server (load, 409, replay) starts with fresh sub-hints. Entering
+  // step 4 or 5 after the model already failed (a reload into the viewer) switches to the PDF.
   const lastStep = useRef<number | null>(null);
   useEffect(() => {
     if (step === lastStep.current) return;
     lastStep.current = step;
-    if (step !== null) setProgressNow(startStep(progressRef.current, step));
+    if (step !== null) {
+      const entered = enterStep(progressRef.current, step);
+      setProgressNow(entered.progress);
+      dispatchCommands(entered.effects);
+    }
     setError(null);
   }, [step, setProgressNow]);
 
@@ -2772,7 +2786,9 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const completeStep = useCallback((completed: number, opts: { skipped: boolean; auto: boolean }) => {
     const next = completed + 1;
     lastStep.current = next;
-    setProgressNow(startStep(progressRef.current, next));
+    const entered = enterStep(progressRef.current, next);
+    setProgressNow(entered.progress);
+    dispatchCommands(entered.effects);
     setPayload((p) => (p && p.step === completed ? { ...p, step: next } : p));
     queue.current.push({ step: completed, ...opts });
     void flush();
