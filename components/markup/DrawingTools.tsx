@@ -203,6 +203,18 @@ const CUSTOM_CHIP_GRADIENT = 'linear-gradient(135deg, #E4E8FD 0%, #FFDCE8 100%)'
 /** PALETTE's purple `dark`. Ringing the chip in it is what stops it reading as a 7th preset. */
 const CUSTOM_CHIP_BORDER = '#6B4FC4';
 
+/**
+ * The main bar's own recipe (BAR's look, but free to wrap). Where the pane is narrower than the
+ * bar, the row breaks onto a second line instead of running out of the pane under its neighbours.
+ * One line it is exactly BAR: 34 px slots + 2 × 5 px padding + 2 × 1 px border = 46 px. BAR itself
+ * stays as it is: the sub-bars share it.
+ */
+const MAIN_BAR =
+  'flex flex-wrap items-center justify-center gap-[4px] min-h-[46px] px-[6px] py-[5px] rounded-sheet bg-white border border-stiko-border shadow-stiko-panel';
+
+/** A sub-bar opens over the second line when the main bar has wrapped, so it must sit above it. */
+const SUB_BAR_OVER = `${SUB_BAR} z-40`;
+
 const STROKE_PRESETS = [
   { value: 2, label: 'Thin' },
   { value: 4, label: 'Medium' },
@@ -322,12 +334,12 @@ export default function DrawingTools({
   }, [strokeHidden, menu]);
 
   return (
-    <div
-      ref={rootRef}
-      className="absolute left-1/2 -translate-x-1/2 z-30 select-none"
-      style={{ top: offsetTop }}
-    >
-      <div className={BAR}>
+    // A full-width, click-through strip with the bar centred in it. `left-1/2` would cap the bar's
+    // shrink-to-fit width at half the pane and push its leading buttons out past the pane's left
+    // edge; here it can be as wide as the pane (less 8 px a side) and wraps beyond that. Only the
+    // bar takes the pointer, so the strip never blocks the viewer around it.
+    <div className="pointer-events-none absolute inset-x-2 z-30 flex select-none justify-center" style={{ top: offsetTop }}>
+      <div ref={rootRef} className={`${MAIN_BAR} pointer-events-auto max-w-full`}>
         {/* Comment pin — a mode of its own, not one of the drawing tools */}
         <ToolButton
           label="Comment pin"
@@ -357,7 +369,7 @@ export default function DrawingTools({
             {ShapesIcon}
           </ToolButton>
           {menu === 'shapes' && (
-            <div className={SUB_BAR} data-walkthrough="shapes-menu">
+            <div className={SUB_BAR_OVER} data-walkthrough="shapes-menu">
               <div className={BAR}>
                 {SHAPE_TOOLS.map((s) => (
                   <ToolButton
@@ -391,7 +403,7 @@ export default function DrawingTools({
               'measure' alone would unmount this whole block — chip and popover included —
               the instant it's clicked, since `menu` can only ever hold one value. */}
           {(measureOpen || unitsOpen) && (
-            <div className={SUB_BAR}>
+            <div className={SUB_BAR_OVER}>
               <div className={BAR}>
                 {MEASURE_SUB_TOOLS.map((t) => {
                   // Linear needs a scale; without one a "length" is a pixel count. Angular never
@@ -468,7 +480,7 @@ export default function DrawingTools({
               {StrokeWidthIcon}
             </ToolButton>
             {menu === 'stroke' && (
-              <div className={SUB_BAR}>
+              <div className={SUB_BAR_OVER}>
                 <div className={BAR}>
                   {STROKE_PRESETS.map((s) => (
                     <ToolButton
