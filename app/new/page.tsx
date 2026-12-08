@@ -21,6 +21,8 @@ import { openUpgradeDialog, readPlanLimit } from '@/lib/planLimitClient';
 import { derivePackageName } from '@/lib/design';
 import { companyProfilePath, isCompanyProfileRequired } from '@/lib/kyc/companyGateClient';
 import { useResetOnPageShow } from '@/components/billing/checkout';
+import WalkthroughUpload from '@/components/walkthrough/WalkthroughUpload';
+import { useWalkthrough } from '@/components/walkthrough/WalkthroughProvider';
 
 type Role = 'viewer' | 'commenter' | 'uploader';
 
@@ -550,10 +552,23 @@ function NewPackage() {
   );
 }
 
+/**
+ * Walkthrough step 3 swaps in the demo upload, for the practice project only. It waits for the
+ * walkthrough state first, so the normal form never flashes before the swap.
+ */
+function NewPackageRoute() {
+  const searchParams = useSearchParams();
+  const project = searchParams.get('project');
+  const tour = useWalkthrough();
+  if (project && !tour.ready) return null;
+  if (project && tour.step === 3 && tour.projectId === project) return <WalkthroughUpload />;
+  return <NewPackage />;
+}
+
 export default function NewPackagePage() {
   return (
     <Suspense>
-      <NewPackage />
+      <NewPackageRoute />
     </Suspense>
   );
 }
