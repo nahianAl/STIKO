@@ -43,13 +43,12 @@ export type BarSide = 'bottom' | 'top';
 
 /**
  * Whether the bar leaves the bottom for the top. It does when its bottom-position rectangle (centred,
- * `BAR_INSET` above the window's bottom edge, `barWidth` wide) would cover a lit control, or when
- * the analytics consent banner is up (it owns the bottom centre). A target at least half the window
- * tall is a region, not a control (the 3D viewport, the file list), and the bar may overlap it.
- * Always asks about the bottom position, whichever one the bar is in now, so it cannot flip-flop.
+ * `BAR_INSET` above the window's bottom edge, `barWidth` wide) would cover a lit control. A target
+ * at least half the window tall is a region, not a control (the 3D viewport, the file list), and
+ * the bar may overlap it. Always asks about the bottom position, whichever one the bar is in now,
+ * so it cannot flip-flop.
  */
-export function barRises(targets: Rect[], view: Size, barWidth: number, consentBanner: boolean): boolean {
-  if (consentBanner) return true;
+export function barRises(targets: Rect[], view: Size, barWidth: number): boolean {
   const left = (view.width - barWidth) / 2;
   const right = left + barWidth;
   const bottom = view.height - BAR_INSET;

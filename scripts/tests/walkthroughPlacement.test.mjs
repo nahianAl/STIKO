@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  BAR_CLEARANCE, BAR_HEIGHT, BAR_INSET, GAP, MARGIN, barRises, placeBubble, sameRect, unionRect,
+  BAR_CLEARANCE, GAP, MARGIN, barRises, placeBubble, sameRect, unionRect,
 } from '../../lib/walkthrough/placement.ts';
 
 const view = { width: 1280, height: 800 };
@@ -99,11 +99,18 @@ test('with the bar at the top, the bubble keeps clear of it and may use the bott
   const below = placeBubble(low, bubble, view, 'top');
   assert.equal(below.side, 'below');
   assert.ok(below.top + bubble.height <= view.height - MARGIN);
-  // Above would have run up under the bar.
-  const high = placeBubble({ left: 500, top: 90, width: 200, height: 40 }, bubble, view, 'top');
-  assert.equal(high.side, 'below');
-  const tall = placeBubble({ left: 500, top: 100, width: 200, height: 690 }, bubble, view, 'top');
-  assert.ok(tall.top >= BAR_CLEARANCE, JSON.stringify(tall));
+});
+
+test('with the bar at the top, the bubble does not go above a target that leaves no room under the bar', () => {
+  // No room below (the target ends at 640). Above, the bubble would start at 200 - 16 - 150 = 34:
+  // clear of the window edge (12) but up under the bar at the top (which ends at 64, clearance 76).
+  const target = { left: 500, top: 200, width: 200, height: 440 };
+  const top = placeBubble(target, bubble, view, 'top');
+  assert.equal(top.side, 'right');
+  assert.ok(top.top >= BAR_CLEARANCE && top.top + bubble.height <= view.height - MARGIN, JSON.stringify(top));
+  const bottom = placeBubble(target, bubble, view, 'bottom');
+  assert.equal(bottom.side, 'above');
+  assert.equal(bottom.top, 200 - GAP - 150);
 });
 
 test('the bar side defaults to the bottom', () => {
@@ -128,50 +135,44 @@ const barWidth = 478;
 test('the bar rises when its bottom position would cover a lit control', () => {
   // Apply and Discard on the markup banner, bottom centre.
   const apply = { left: 720, top: 736, width: 34, height: 34 };
-  assert.equal(barRises([apply], view, barWidth, false), true);
-  assert.equal(BAR_HEIGHT + BAR_INSET, 64);
+  assert.equal(barRises([apply], view, barWidth), true);
 });
 
 test('the bar stays at the bottom for a control it does not touch', () => {
   const newProject = { left: 1100, top: 80, width: 120, height: 34 };
-  assert.equal(barRises([newProject], view, barWidth, false), false);
+  assert.equal(barRises([newProject], view, barWidth), false);
   // Beside the bar, same height.
   const beside = { left: 1000, top: 740, width: 120, height: 34 };
-  assert.equal(barRises([beside], view, barWidth, false), false);
+  assert.equal(barRises([beside], view, barWidth), false);
   // Just above it, well clear of the ring's glow.
   const above = { left: 600, top: 600, width: 100, height: 34 };
-  assert.equal(barRises([above], view, barWidth, false), false);
-  assert.equal(barRises([], view, barWidth, false), false);
+  assert.equal(barRises([above], view, barWidth), false);
+  assert.equal(barRises([], view, barWidth), false);
 });
 
 test('the ring around a control just above the bar counts as covered', () => {
   const touching = { left: 600, top: 700, width: 100, height: 32 }; // bottom 732, the ring reaches 740
-  assert.equal(barRises([touching], view, barWidth, false), true);
+  assert.equal(barRises([touching], view, barWidth), true);
 });
 
 test('a target half the window tall or more is a region and the bar may overlap it', () => {
   const viewport = { left: 290, top: 76, width: 700, height: 680 };
-  assert.equal(barRises([viewport], view, barWidth, false), false);
+  assert.equal(barRises([viewport], view, barWidth), false);
   const justUnder = { left: 500, top: 400, width: 200, height: 399 };
-  assert.equal(barRises([justUnder], view, barWidth, false), true);
+  assert.equal(barRises([justUnder], view, barWidth), true);
   const half = { left: 500, top: 400, width: 200, height: 400 };
-  assert.equal(barRises([half], view, barWidth, false), false);
+  assert.equal(barRises([half], view, barWidth), false);
 });
 
 test('one covered control among several is enough, and empty rects are ignored', () => {
   const far = { left: 20, top: 90, width: 100, height: 30 };
   const covered = { left: 700, top: 740, width: 40, height: 30 };
-  assert.equal(barRises([far, covered], view, barWidth, false), true);
-  assert.equal(barRises([{ left: 700, top: 740, width: 0, height: 0 }], view, barWidth, false), false);
-});
-
-test('the cookie consent banner always lifts the bar, with or without targets', () => {
-  assert.equal(barRises([], view, barWidth, true), true);
-  assert.equal(barRises([{ left: 1100, top: 80, width: 120, height: 34 }], view, barWidth, true), true);
+  assert.equal(barRises([far, covered], view, barWidth), true);
+  assert.equal(barRises([{ left: 700, top: 740, width: 0, height: 0 }], view, barWidth), false);
 });
 
 test('the bar question uses the window it is asked about', () => {
   const apply = { left: 720, top: 736, width: 34, height: 34 };
-  assert.equal(barRises([apply], { width: 1280, height: 1000 }, barWidth, false), false, 'the bar would sit 200 px lower');
-  assert.equal(barRises([apply], { width: 2400, height: 800 }, barWidth, false), false, 'the bar would be centred further right');
+  assert.equal(barRises([apply], { width: 1280, height: 1000 }, barWidth), false, 'the bar would sit 200 px lower');
+  assert.equal(barRises([apply], { width: 2400, height: 800 }, barWidth), false, 'the bar would be centred further right');
 });

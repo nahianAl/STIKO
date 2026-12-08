@@ -19,8 +19,6 @@ const GRADIENT = 'linear-gradient(135deg, #8094F5, #5B60FF)';
 const BUBBLE_WIDTH = 320;
 /** Around something as big as the 3D viewport, the pulse would sweep across the whole screen. */
 const PULSE_MAX_SIDE = 400;
-/** The analytics consent banner that public/stiko-tracking.js puts at the bottom centre. */
-const CONSENT_BANNER = '[role="dialog"][aria-label="Cookie consent"]';
 /** The bar's width before it has been measured. */
 const BAR_WIDTH_GUESS = 480;
 /** A target that has not moved for this many frames has finished sliding in. */
@@ -55,29 +53,26 @@ function partlyOutside(r: Rect, view: { width: number; height: number }): boolea
 interface Layout {
   ring: Rect | null;
   hole: Rect | null;
-  /** The bar sits at the top: its bottom position would cover a lit control, or the consent banner is up. */
+  /** The bar sits at the top: its bottom position would cover a lit control. */
   barTop: boolean;
-  /** The consent banner is in the document. */
-  banner: boolean;
 }
 
-const NO_LAYOUT: Layout = { ring: null, hole: null, barTop: false, banner: false };
+const NO_LAYOUT: Layout = { ring: null, hole: null, barTop: false };
 
 /**
  * Tracks the lit target, the clickable hole and where the bar belongs, every frame. Cheap (a few
  * getBoundingClientRect calls), and it follows panels that slide in, toolbars that mount late and
- * layout shifts, with no observers to wire up. `watching` keeps it running with no hint (the
- * off-route bar and prompt still need to know about the consent banner).
+ * layout shifts, with no observers to wire up.
  *
  * Each ring target that is partly outside the window is scrolled into view once per hint, after it
  * has stopped moving, so a panel still sliding in is never scrolled and the user's own scrolling
  * is never fought.
  */
-function useTargets(hint: Hint | null, watching: boolean, barRef: RefObject<HTMLElement>): Layout {
+function useTargets(hint: Hint | null, barRef: RefObject<HTMLElement>): Layout {
   const [layout, setLayout] = useState<Layout>(NO_LAYOUT);
   useEffect(() => {
     setLayout(NO_LAYOUT);
-    if (!watching) return;
+    if (!hint) return;
     let frame = 0;
     let last = NO_LAYOUT;
     let before: Rect | null = null;
@@ -85,19 +80,17 @@ function useTargets(hint: Hint | null, watching: boolean, barRef: RefObject<HTML
     const scrolled = new WeakSet<Element>();
     const tick = () => {
       const view = { width: window.innerWidth, height: window.innerHeight };
-      const found = hint ? find(hint.ring) : [];
+      const found = find(hint.ring);
       const ring = unionRect(found.map((f) => f.rect));
-      const extra = ring && hint?.hole ? measure(hint.hole) : null;
+      const extra = ring && hint.hole ? measure(hint.hole) : null;
       const hole = ring && extra ? unionRect([ring, extra]) : ring;
-      const banner = document.querySelector(CONSENT_BANNER) !== null;
       const barTop = barRises(
         found.map((f) => f.rect),
         view,
         barRef.current?.offsetWidth || BAR_WIDTH_GUESS,
-        banner,
       );
-      if (!sameRect(ring, last.ring) || !sameRect(hole, last.hole) || barTop !== last.barTop || banner !== last.banner) {
-        last = { ring, hole, barTop, banner };
+      if (!sameRect(ring, last.ring) || !sameRect(hole, last.hole) || barTop !== last.barTop) {
+        last = { ring, hole, barTop };
         setLayout(last);
       }
       still = sameRect(ring, before) ? still + 1 : 0;
@@ -113,7 +106,7 @@ function useTargets(hint: Hint | null, watching: boolean, barRef: RefObject<HTML
     };
     tick();
     return () => cancelAnimationFrame(frame);
-  }, [hint, watching, barRef]);
+  }, [hint, barRef]);
   return layout;
 }
 
@@ -129,7 +122,7 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
 
   const hint = tour.onScreen ? tour.hint : null;
   const barRef = useRef<HTMLDivElement>(null);
-  const { ring, hole, barTop, banner } = useTargets(hint, hint !== null || tour.offRoute, barRef);
+  const { ring, hole, barTop } = useTargets(hint, barRef);
 
   // Missing target: skip the step after a wait. Steps that cannot be skipped (1, 3, 9) simply show
   // no dim, so the bar and Skip walkthrough stay reachable. Fired from the timer, not from state,
@@ -149,7 +142,7 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
   if (!mounted || tour.step === null) return null;
   if (tour.offRoute) {
     return createPortal(
-      pathname === '/' ? <ResumePrompt tour={tour} atTop={banner} /> : <Bar tour={tour} resume atTop={barTop} barRef={barRef} />,
+      pathname === '/' ? <ResumePrompt tour={tour} /> : <Bar tour={tour} resume atTop={false} barRef={barRef} />,
       document.body,
     );
   }
@@ -323,8 +316,8 @@ function Segments({ step }: { step: number }) {
 
 /**
  * At the bottom by default; at the top while it would cover a lit control (the markup banner's
- * green tick sits bottom-centre too) or the consent banner. w-max: a fixed element at left-1/2
- * would otherwise shrink to half the window and wrap its labels.
+ * green tick sits bottom-centre too). w-max: a fixed element at left-1/2 would otherwise shrink to
+ * half the window and wrap its labels.
  */
 function Bar({
   tour, atTop, barRef, resume = false,
@@ -371,10 +364,9 @@ function Bar({
   );
 }
 
-/** Centred; at the top while the consent banner is up, so the two never share the bottom of the screen. */
-function ResumePrompt({ tour, atTop }: { tour: WalkthroughApi; atTop: boolean }) {
+function ResumePrompt({ tour }: { tour: WalkthroughApi }) {
   return (
-    <div className={`pointer-events-none fixed inset-0 z-[72] flex justify-center ${atTop ? 'items-start pt-5' : 'items-center'}`}>
+    <div className="pointer-events-none fixed inset-0 z-[72] flex items-center justify-center">
       <div
         role="dialog"
         aria-label="Pick up where you left off?"

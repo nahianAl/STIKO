@@ -108,6 +108,32 @@ function useWide(): boolean {
   return wide;
 }
 
+/** The cookie notice that public/stiko-tracking.js puts at the bottom centre until it is answered. */
+const CONSENT_NOTICE = '[role="dialog"][aria-label="Cookie consent"]';
+
+/**
+ * True while the cookie notice is in the document. It covers lit controls and hint bubbles, so the
+ * walkthrough waits for the visitor to answer it. The notice can be added after load (the script
+ * waits for a geo lookup) and is removed on Accept or Decline, hence the observer.
+ */
+function useConsentPending(): boolean {
+  const [pending, setPending] = useState(false);
+  useEffect(() => {
+    let current = false;
+    const check = () => {
+      const next = document.querySelector(CONSENT_NOTICE) !== null;
+      if (next === current) return;
+      current = next;
+      setPending(next);
+    };
+    check();
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, { childList: true });
+    return () => observer.disconnect();
+  }, []);
+  return pending;
+}
+
 /** Sends the screens every command among `effects` (the PDF fallback when a step is entered). */
 function dispatchCommands(effects: Effect[]): void {
   for (const effect of effects) if (effect.type === 'command') walkthroughCommand(effect.command);
@@ -129,6 +155,9 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const pathname = usePathname() ?? '/';
   const { status: authStatus } = useAuthSession();
   const wide = useWide();
+  const consentPending = useConsentPending();
+  // Narrower than MIN_WIDTH_PX, or with the cookie notice up, the walkthrough shows nothing.
+  const shown = wide && !consentPending;
 
   const [payload, setPayload] = useState<WalkthroughPayload | null>(null);
   const [ready, setReady] = useState(false);
@@ -201,8 +230,8 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const onPage = helpEpilogue
     ? pathname === '/'
     : savedStep !== null && isOnStepPage(savedStep, pathname, search, ids);
-  const onScreen = wide && step !== null && onPage;
-  const offRoute = wide && running && !onPage && !arriving && showsOffRouteBar(pathname);
+  const onScreen = shown && step !== null && onPage;
+  const offRoute = shown && running && !onPage && !arriving && showsOffRouteBar(pathname);
   const glowAllowed = ready && !helpEpilogue && !(wide && payload?.enabled === true && payload.status === 'active');
 
   // Step 4 with no package yet: another tab (or a request whose answer was lost) is still copying
@@ -225,10 +254,10 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
   const startAsked = useRef(false);
   useEffect(() => {
     if (!payload?.enabled || payload.status !== 'active' || payload.started) return;
-    if (!wide || pathname !== '/' || startAsked.current) return;
+    if (!shown || pathname !== '/' || startAsked.current) return;
     startAsked.current = true;
     void post('/api/walkthrough/start', { replay: false }).then((r) => adopt(r?.data));
-  }, [payload, wide, pathname, adopt]);
+  }, [payload, shown, pathname, adopt]);
 
   // A step that arrives from the server (load, 409, replay) starts with fresh sub-hints. Entering
   // step 4 or 5 after the model already failed (a reload into the viewer) switches to the PDF.
