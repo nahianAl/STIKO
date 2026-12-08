@@ -112,24 +112,51 @@ function useWide(): boolean {
 const CONSENT_NOTICE = '[role="dialog"][aria-label="Cookie consent"]';
 
 /**
- * True while the cookie notice is in the document. It covers lit controls and hint bubbles, so the
- * walkthrough waits for the visitor to answer it. The notice can be added after load (the script
- * waits for a geo lookup) and is removed on Accept or Decline, hence the observer.
+ * How long the walkthrough waits, from the page loading, for public/stiko-tracking.js to say whether
+ * it will ask for consent. A blocked script (an ad blocker) or a hung geo lookup then holds the
+ * walkthrough back by at most this long, once per page load.
+ */
+const CONSENT_WAIT_MS = 2500;
+
+/**
+ * True while the walkthrough should hold back for the cookie notice. That is while:
+ * - the notice is in the document (it covers lit controls and hint bubbles, so the visitor answers
+ *   it first); it is removed on Accept or Decline, hence the observer; or
+ * - the tracking script has not answered yet. It is loaded after hydration and settles to
+ *   'granted', 'denied' or 'not_required', or to 'pending' (and only then adds the notice), after a
+ *   cookie read or a geo lookup, so until `window.stikoTracking.state` is something other than
+ *   'loading' the notice may still be on its way. That unknown wait ends after CONSENT_WAIT_MS;
+ *   from then on only a notice in the document counts, and it still wins whenever it is there.
+ * `window.stikoTracking` is read on mount and again on every 'stiko:tracking' event, as
+ * AnalyticsProvider does.
  */
 function useConsentPending(): boolean {
   const [pending, setPending] = useState(false);
   useEffect(() => {
+    let waitOver = false;
     let current = false;
-    const check = () => {
-      const next = document.querySelector(CONSENT_NOTICE) !== null;
+    const refresh = () => {
+      const noticeUp = document.querySelector(CONSENT_NOTICE) !== null;
+      const w = window as unknown as { stikoTracking?: { state: string } };
+      const trackingKnown = w.stikoTracking !== undefined && w.stikoTracking.state !== 'loading';
+      const next = noticeUp || (!trackingKnown && !waitOver);
       if (next === current) return;
       current = next;
       setPending(next);
     };
-    check();
-    const observer = new MutationObserver(check);
+    refresh();
+    const observer = new MutationObserver(refresh);
     observer.observe(document.body, { childList: true });
-    return () => observer.disconnect();
+    window.addEventListener('stiko:tracking', refresh);
+    const timer = window.setTimeout(() => {
+      waitOver = true;
+      refresh();
+    }, CONSENT_WAIT_MS);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('stiko:tracking', refresh);
+      window.clearTimeout(timer);
+    };
   }, []);
   return pending;
 }
