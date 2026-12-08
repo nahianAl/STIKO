@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { usePathname } from 'next/navigation';
-import { placeBubble, sameRect, unionRect, type Placement, type Rect } from '@/lib/walkthrough/placement';
+import { barRises, placeBubble, sameRect, unionRect, type BarSide, type Placement, type Rect } from '@/lib/walkthrough/placement';
 import { COUNTED_STEPS } from '@/lib/walkthrough/rules';
 import { DEMO_COUNT } from '@/lib/walkthrough/demoFiles';
 import { canAutoSkip } from '@/lib/walkthrough/machine';
@@ -19,45 +19,102 @@ const GRADIENT = 'linear-gradient(135deg, #8094F5, #5B60FF)';
 const BUBBLE_WIDTH = 320;
 /** Around something as big as the 3D viewport, the pulse would sweep across the whole screen. */
 const PULSE_MAX_SIDE = 400;
+/** The analytics consent banner that public/stiko-tracking.js puts at the bottom centre. */
+const CONSENT_BANNER = '[role="dialog"][aria-label="Cookie consent"]';
+/** The bar's width before it has been measured. */
+const BAR_WIDTH_GUESS = 480;
+/** A target that has not moved for this many frames has finished sliding in. */
+const SETTLED_FRAMES = 3;
 
-/** Union of every element tagged with one of `ids`; null while none is on screen. */
-function measure(ids: TargetId[]): Rect | null {
-  const rects: Rect[] = [];
+interface Found {
+  el: HTMLElement;
+  rect: Rect;
+}
+
+/** Every element tagged with one of `ids`, with where it is now. */
+function find(ids: TargetId[]): Found[] {
+  const found: Found[] = [];
   for (const id of ids) {
     document.querySelectorAll<HTMLElement>(`[data-walkthrough="${id}"]`).forEach((el) => {
       const r = el.getBoundingClientRect();
-      rects.push({ left: r.left, top: r.top, width: r.width, height: r.height });
+      found.push({ el, rect: { left: r.left, top: r.top, width: r.width, height: r.height } });
     });
   }
-  return unionRect(rects);
+  return found;
 }
 
+/** Union of every element tagged with one of `ids`; null while none is on screen. */
+function measure(ids: TargetId[]): Rect | null {
+  return unionRect(find(ids).map((f) => f.rect));
+}
+
+function partlyOutside(r: Rect, view: { width: number; height: number }): boolean {
+  return r.left < 0 || r.top < 0 || r.left + r.width > view.width || r.top + r.height > view.height;
+}
+
+interface Layout {
+  ring: Rect | null;
+  hole: Rect | null;
+  /** The bar sits at the top: its bottom position would cover a lit control, or the consent banner is up. */
+  barTop: boolean;
+  /** The consent banner is in the document. */
+  banner: boolean;
+}
+
+const NO_LAYOUT: Layout = { ring: null, hole: null, barTop: false, banner: false };
+
 /**
- * Tracks the lit target and the clickable hole every frame. Cheap (a few getBoundingClientRect
- * calls), and it follows panels that slide in, toolbars that mount late and layout shifts, with no
- * observers to wire up.
+ * Tracks the lit target, the clickable hole and where the bar belongs, every frame. Cheap (a few
+ * getBoundingClientRect calls), and it follows panels that slide in, toolbars that mount late and
+ * layout shifts, with no observers to wire up. `watching` keeps it running with no hint (the
+ * off-route bar and prompt still need to know about the consent banner).
+ *
+ * Each ring target that is partly outside the window is scrolled into view once per hint, after it
+ * has stopped moving, so a panel still sliding in is never scrolled and the user's own scrolling
+ * is never fought.
  */
-function useTargets(hint: Hint | null): { ring: Rect | null; hole: Rect | null } {
-  const [rects, setRects] = useState<{ ring: Rect | null; hole: Rect | null }>({ ring: null, hole: null });
+function useTargets(hint: Hint | null, watching: boolean, barRef: RefObject<HTMLElement>): Layout {
+  const [layout, setLayout] = useState<Layout>(NO_LAYOUT);
   useEffect(() => {
-    setRects({ ring: null, hole: null });
-    if (!hint) return;
+    setLayout(NO_LAYOUT);
+    if (!watching) return;
     let frame = 0;
-    let last: { ring: Rect | null; hole: Rect | null } = { ring: null, hole: null };
+    let last = NO_LAYOUT;
+    let before: Rect | null = null;
+    let still = 0;
+    const scrolled = new WeakSet<Element>();
     const tick = () => {
-      const ring = measure(hint.ring);
-      const extra = ring && hint.hole ? measure(hint.hole) : null;
+      const view = { width: window.innerWidth, height: window.innerHeight };
+      const found = hint ? find(hint.ring) : [];
+      const ring = unionRect(found.map((f) => f.rect));
+      const extra = ring && hint?.hole ? measure(hint.hole) : null;
       const hole = ring && extra ? unionRect([ring, extra]) : ring;
-      if (!sameRect(ring, last.ring) || !sameRect(hole, last.hole)) {
-        last = { ring, hole };
-        setRects(last);
+      const banner = document.querySelector(CONSENT_BANNER) !== null;
+      const barTop = barRises(
+        found.map((f) => f.rect),
+        view,
+        barRef.current?.offsetWidth || BAR_WIDTH_GUESS,
+        banner,
+      );
+      if (!sameRect(ring, last.ring) || !sameRect(hole, last.hole) || barTop !== last.barTop || banner !== last.banner) {
+        last = { ring, hole, barTop, banner };
+        setLayout(last);
+      }
+      still = sameRect(ring, before) ? still + 1 : 0;
+      before = ring;
+      if (still >= SETTLED_FRAMES) {
+        for (const f of found) {
+          if (scrolled.has(f.el) || f.rect.width === 0 || f.rect.height === 0) continue;
+          scrolled.add(f.el);
+          if (partlyOutside(f.rect, view)) f.el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+        }
       }
       frame = requestAnimationFrame(tick);
     };
     tick();
     return () => cancelAnimationFrame(frame);
-  }, [hint]);
-  return rects;
+  }, [hint, watching, barRef]);
+  return layout;
 }
 
 /**
@@ -71,7 +128,8 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
   useEffect(() => setMounted(true), []);
 
   const hint = tour.onScreen ? tour.hint : null;
-  const { ring, hole } = useTargets(hint);
+  const barRef = useRef<HTMLDivElement>(null);
+  const { ring, hole, barTop, banner } = useTargets(hint, hint !== null || tour.offRoute, barRef);
 
   // Missing target: skip the step after a wait. Steps that cannot be skipped (1, 3, 9) simply show
   // no dim, so the bar and Skip walkthrough stay reachable. Fired from the timer, not from state,
@@ -88,7 +146,10 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
 
   if (!mounted || tour.step === null) return null;
   if (tour.offRoute) {
-    return createPortal(pathname === '/' ? <ResumePrompt tour={tour} /> : <Bar tour={tour} resume />, document.body);
+    return createPortal(
+      pathname === '/' ? <ResumePrompt tour={tour} atTop={banner} /> : <Bar tour={tour} resume atTop={barTop} barRef={barRef} />,
+      document.body,
+    );
   }
   if (!tour.onScreen) return null;
   return createPortal(
@@ -97,10 +158,10 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
         <>
           <Dim hole={hole} />
           <Ring rect={ring} />
-          <Coachmark hint={hint} target={ring} tour={tour} />
+          <Coachmark hint={hint} target={ring} tour={tour} bar={barTop ? 'top' : 'bottom'} />
         </>
       )}
-      <Bar tour={tour} />
+      <Bar tour={tour} atTop={barTop} barRef={barRef} />
     </>,
     document.body,
   );
@@ -149,7 +210,7 @@ function arrowStyle(p: Placement): React.CSSProperties {
   }
 }
 
-function Coachmark({ hint, target, tour }: { hint: Hint; target: Rect; tour: WalkthroughApi }) {
+function Coachmark({ hint, target, tour, bar }: { hint: Hint; target: Rect; tour: WalkthroughApi; bar: BarSide }) {
   const ref = useRef<HTMLDivElement>(null);
   const [height, setHeight] = useState(150);
   useLayoutEffect(() => {
@@ -165,6 +226,7 @@ function Coachmark({ hint, target, tour }: { hint: Hint; target: Rect; tour: Wal
     target,
     { width: BUBBLE_WIDTH, height },
     { width: window.innerWidth, height: window.innerHeight },
+    bar,
   );
   const helpItems = hint.extra === 'help-items';
   return (
@@ -257,19 +319,27 @@ function Segments({ step }: { step: number }) {
   );
 }
 
-function Bar({ tour, resume = false }: { tour: WalkthroughApi; resume?: boolean }) {
+/**
+ * At the bottom by default; at the top while it would cover a lit control (the markup banner's
+ * green tick sits bottom-centre too) or the consent banner. w-max: a fixed element at left-1/2
+ * would otherwise shrink to half the window and wrap its labels.
+ */
+function Bar({
+  tour, atTop, barRef, resume = false,
+}: { tour: WalkthroughApi; atTop: boolean; barRef: RefObject<HTMLDivElement>; resume?: boolean }) {
   const step = tour.step ?? 1;
   const last = step >= COUNTED_STEPS;
   return (
     <div
+      ref={barRef}
       role="region"
       aria-label="Walkthrough"
-      className="fixed bottom-5 left-1/2 z-[72] flex h-11 -translate-x-1/2 items-center gap-[14px] rounded-[22px] bg-white pl-4"
+      className={`fixed ${atTop ? 'top-5' : 'bottom-5'} left-1/2 z-[72] flex h-11 w-max -translate-x-1/2 items-center gap-[14px] whitespace-nowrap rounded-[22px] bg-white pl-4`}
       style={{ boxShadow: FLOAT_SHADOW, paddingRight: last ? 18 : 7 }}
     >
-      <span className="text-[12px] font-extrabold text-stiko-ink">Walkthrough</span>
+      <span className="whitespace-nowrap text-[12px] font-extrabold text-stiko-ink">Walkthrough</span>
       <Segments step={step} />
-      <span className="text-[12px] font-bold text-stiko-secondary">
+      <span className="whitespace-nowrap text-[12px] font-bold text-stiko-secondary">
         {step} of {COUNTED_STEPS}
       </span>
       {!last && (
@@ -279,7 +349,7 @@ function Bar({ tour, resume = false }: { tour: WalkthroughApi; resume?: boolean 
             <button
               type="button"
               onClick={tour.continueWalkthrough}
-              className="h-[30px] rounded-[15px] px-3 text-[12px] font-bold text-white"
+              className="h-[30px] whitespace-nowrap rounded-[15px] px-3 text-[12px] font-bold text-white"
               style={{ background: GRADIENT }}
             >
               Continue walkthrough
@@ -289,7 +359,7 @@ function Bar({ tour, resume = false }: { tour: WalkthroughApi; resume?: boolean 
             type="button"
             disabled={tour.busy}
             onClick={tour.skipWalkthrough}
-            className="h-[30px] rounded-[15px] bg-stiko-tint px-3 text-[12px] font-bold text-stiko-primary-hover transition hover:brightness-95 disabled:opacity-50"
+            className="h-[30px] whitespace-nowrap rounded-[15px] bg-stiko-tint px-3 text-[12px] font-bold text-stiko-primary-hover transition hover:brightness-95 disabled:opacity-50"
           >
             Skip walkthrough
           </button>
@@ -299,13 +369,14 @@ function Bar({ tour, resume = false }: { tour: WalkthroughApi; resume?: boolean 
   );
 }
 
-function ResumePrompt({ tour }: { tour: WalkthroughApi }) {
+/** Centred; at the top while the consent banner is up, so the two never share the bottom of the screen. */
+function ResumePrompt({ tour, atTop }: { tour: WalkthroughApi; atTop: boolean }) {
   return (
-    <div className="pointer-events-none fixed inset-0 z-[72] flex items-center justify-center">
+    <div className={`pointer-events-none fixed inset-0 z-[72] flex justify-center ${atTop ? 'items-start pt-5' : 'items-center'}`}>
       <div
         role="dialog"
         aria-label="Pick up where you left off?"
-        className="pointer-events-auto w-[340px] rounded-panel bg-white p-5"
+        className="pointer-events-auto w-[380px] rounded-panel bg-white p-5"
         style={{ boxShadow: FLOAT_SHADOW }}
       >
         <h2 className="text-[16px] font-extrabold tracking-heading text-stiko-ink">Pick up where you left off?</h2>
@@ -317,14 +388,14 @@ function ResumePrompt({ tour }: { tour: WalkthroughApi }) {
             type="button"
             disabled={tour.busy}
             onClick={tour.skipWalkthrough}
-            className="h-[34px] rounded-[10px] bg-stiko-tint px-3 text-[12.5px] font-bold text-stiko-primary-hover disabled:opacity-50"
+            className="h-[34px] whitespace-nowrap rounded-[10px] bg-stiko-tint px-3 text-[12.5px] font-bold text-stiko-primary-hover disabled:opacity-50"
           >
             Skip walkthrough
           </button>
           <button
             type="button"
             onClick={tour.continueWalkthrough}
-            className="h-[34px] rounded-[10px] px-4 text-[12.5px] font-bold text-white shadow-stiko-primary"
+            className="h-[34px] whitespace-nowrap rounded-[10px] px-4 text-[12.5px] font-bold text-white shadow-stiko-primary"
             style={{ background: GRADIENT }}
           >
             Continue walkthrough
