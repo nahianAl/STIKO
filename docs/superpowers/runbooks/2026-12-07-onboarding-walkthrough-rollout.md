@@ -29,7 +29,7 @@ There is no staging site. **Production is the only environment.**
 | 1 | See which migrations are applied (before) | VS Code terminal |
 | 2 | Apply migration 023 | VS Code terminal |
 | 3 | Confirm it is applied | VS Code terminal |
-| 4 | Upload the four demo files | VS Code terminal |
+| 4 | Upload the demo files | VS Code terminal |
 | 5 | Merge and push (this deploys, walkthrough still off) | VS Code terminal |
 | 6 | Check the deploy | Browser |
 | 7 | Switch it on | Vercel (browser) |
@@ -37,7 +37,7 @@ There is no staging site. **Production is the only environment.**
 
 **Why the migration comes first.** The new code reads the new columns on the dashboard and in several routes. If the code goes live before the migration, those pages fail. This has happened before in this project. The migration only adds columns, so it is safe to apply while the old code is still live.
 
-**No demo files yet?** Steps 1–3, 5 and 6 work without them. Do step 4 and then steps 7–8 when the files arrive. **Never do step 7 before step 4**, or step 3 of the walkthrough fails for every new user.
+**Never do step 7 before step 4**, or step 3 of the walkthrough fails for every new user.
 
 **Time:** about 20 minutes.
 
@@ -94,22 +94,16 @@ DATABASE_URL="$(grep -m1 '^DATABASE_URL=' .env.local | cut -d= -f2- | sed -e 's/
 
 **You should see:** `023-walkthrough.sql` on the first line. If it isn't there, **do not merge**. Tell Claude.
 
-## Step 4. Upload the four demo files
+## Step 4. Upload the demo files
 
-Put the four files in a folder on your Desktop called `stiko-demo-files`. They must have exactly these names:
-- `desk-lamp.glb` (the 3D model)
-- `floor-plan.pdf`
-- `living-room.png`
-- `site-walk.mp4` (a short video)
-
-Each file is copied into every new user's practice package, so keep each one under about 3 MB. Then paste:
+The files are already in the folder `stiko-demo-files` on your Desktop. Claude put them there on 2026-12-08: nine demo files, plus `die-cast-enclosure.sldprt.glb`, the SolidWorks part's ready-made 3D copy, and the drive's licence. Don't rename anything. Paste:
 
 ```bash
 cd ~/Desktop/STIKO-main && git checkout feature/onboarding-walkthrough
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/uploadDemoFiles.mjs ~/Desktop/stiko-demo-files
 ```
 
-**You should see:** four lines starting with `✓`, one per file, and then `All 4 demo files are in R2.`
+**You should see:** ten lines starting with `✓`, one per file, and then `All 10 demo objects are in R2.`
 - A line ending in `← over 3 MB` is only advice: the upload still worked.
 - If you see `Missing:` followed by a file path, that file is not in the folder or its name is different. Fix it and paste again.
 - If you see a `✗` line, stop and copy it to Claude.

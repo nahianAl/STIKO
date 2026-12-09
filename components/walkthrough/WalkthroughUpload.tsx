@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Button from '@/components/ui/Button';
 import { Column, Shell, TopBar } from '@/components/ui/Shell';
 import { ErrorBanner, Field, Input } from '@/components/ui/Primitives';
-import { DEMO_COUNT, type DemoKind } from '@/lib/walkthrough/demoFiles';
+import { DEMO_COUNT } from '@/lib/walkthrough/demoFiles';
 import { PACKAGE_NAME_MAX, WALKTHROUGH_PACKAGE_NAME, WALKTHROUGH_PROJECT_NAME } from '@/lib/walkthrough/rules';
 import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import DemoUpload from './DemoUpload';
@@ -18,7 +18,7 @@ import { useWalkthrough } from './WalkthroughProvider';
  */
 export default function WalkthroughUpload() {
   const tour = useWalkthrough();
-  const [added, setAdded] = useState<DemoKind[]>([]);
+  const [added, setAdded] = useState<string[]>([]);
   const [name, setName] = useState(WALKTHROUGH_PACKAGE_NAME);
   const ready = added.length === DEMO_COUNT;
 
@@ -32,7 +32,7 @@ export default function WalkthroughUpload() {
       <Column width={740}>
         <h1 className="text-[28px] font-extrabold tracking-title text-stiko-ink">New package</h1>
         <p className="mt-1 text-[13px] text-stiko-muted">
-          Add the four demo files. They’re removed when the walkthrough ends.
+          Add the demo files. They’re removed when the walkthrough ends.
         </p>
 
         <div className="mt-5 rounded-sheet bg-white p-[22px] shadow-stiko-panel">

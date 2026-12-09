@@ -7,7 +7,7 @@ import { advanceStep, readWalkthrough } from '@/lib/walkthrough/store';
 import { ensureDemoPackage, findDemoPackage, type DemoPackage } from '@/lib/walkthrough/demoPackage';
 import { respondWith, unauthorized, walkthroughOff, walkthroughOn } from '@/lib/walkthrough/respond';
 
-// Four server-side copies of files under ~3 MB each; well inside this.
+// Ten server-side copies inside R2 (nine demo files and one ready-made GLB), each under 2.5 MB; well inside this.
 export const maxDuration = 30;
 
 const linkTo = (pkg: DemoPackage) =>

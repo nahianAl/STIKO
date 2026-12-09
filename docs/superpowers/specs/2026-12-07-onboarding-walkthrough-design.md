@@ -17,7 +17,7 @@ product once, with no friction, and then be left on an empty dashboard to start 
 **This release:**
 
 - A nine-step interactive walkthrough on real data, for new self-signup owners.
-- A demo-files tray on the upload screen, and a server-side "demo package" that copies four fixed
+- A demo library on the upload screen, and a server-side "demo package" that copies the fixed
   demo files instead of uploading.
 - A **Help** button on the dashboard top bar (how-to video, replay the walkthrough).
 - A **← Home** button beside the logo on every signed-in page except the dashboard.
@@ -37,14 +37,15 @@ product once, with no friction, and then be left on an empty dashboard to start 
 
 - The walkthrough project is **deleted outright** when the walkthrough is finished or skipped.
   Nothing goes to the Trash, and the dashboard is empty afterwards.
-- The nine-step sequence below, including **← Home** as step 8 and **all four** demo files being
-  required at step 3.
+- The nine-step sequence below, including **← Home** as step 8 and **every** demo file being
+  required at step 3 (four then; nine since 2026-12-08, with **Add all** one click away).
 - The look in the mockup: a dark dim with one lit target, one hint bubble per step, progress and
   **Skip walkthrough** in a floating bar at the bottom, the demo tray inside the upload card beside
   the drop box.
 - Build approach: our own walkthrough layer on real data. Not a tour library, not a simulated
   sandbox.
-- The user will supply the four demo files and the how-to video link later. Build with stand-ins.
+- The user will supply the how-to video link later. The demo files were chosen by the user on
+  2026-12-08 from files Claude collected (see §5).
 
 ## The sequence
 
@@ -181,7 +182,7 @@ All routes require a session and act on the session user only.
   automatic display calls it with `replay: false` (stamps `started_at`, fires `walkthrough_started`).
 - `POST /api/walkthrough/project`: creates the walkthrough project, or returns the existing one
   (idempotent). No plan check, no company-profile 409. Advances to step 2.
-- `POST /api/walkthrough/package`: requires step 3 and the walkthrough project. Copies the four demo
+- `POST /api/walkthrough/package`: requires step 3 and the walkthrough project. Copies the demo
   files server-side, creates the package, submission and file rows, publishes, and returns
   `{ portalId }`. Advances to step 4. Idempotent: a retry after success returns the same package.
 - `POST /api/walkthrough/step` `{ step, skipped, auto }`: records step `step` as done and advances to
@@ -239,17 +240,35 @@ Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop"
 
 ### 5. The demo package
 
-- **Files:** `lib/walkthrough/demoFiles.ts` lists the four: id, display name, content type, and the
-  storage key under the fixed prefix `demo/walkthrough/`, model first. No optimised GLB variant is
+- **Files:** `lib/walkthrough/demoFiles.ts` lists them: id, display name, label, content type, and the
+  storage key under the fixed prefix `demo/walkthrough/`, the GLB model first. No optimised GLB variant is
   stored: the demo GLB is prepared light, and the viewer loads the original (amended while planning).
-  Sizes are read from R2 after the copy, not configured. Swapping a file means replacing the object
-  and updating its entry. Stand-ins until the user sends the real files; each real file should be
-  under about 3 MB.
+  Sizes are read from R2 after the copy, not configured. Swapping a file means replacing the object,
+  its entry and its thumbnail. Each file should be under about 3 MB.
+- **The set (chosen by the user 2026-12-08, replacing the four stand-ins):** nine files, mostly 3D, in
+  seven formats: Microscope.glb, Lounge chair.glb, Cycloidal drive.stp (56-part assembly), Machined
+  housing.stp, Die-cast enclosure.sldprt, Webb telescope.stl, Castle door.obj, Bevel gear.3dm and
+  Housing drawing.pdf (the machined housing's drawing), about 13 MB in all. The image and the video
+  were dropped: no step needs them. The PDF stays for the model fallback.
+- **A native CAD part** (`convertedSourceKey`) ships with a ready-made GLB, made once from the part's
+  STEP export with `lib/model/stepToGlb.ts` (the viewer's own STEP converter). The package copies it
+  to `cadGlbKey(key)` and writes the row as the CAD worker leaves a converted part
+  (`converted_storage_key`, `conversion_status = 'completed'`), so the part opens at once and is never
+  sent to the worker.
+- **Thumbnails:** each id has a 240 x 180 JPEG in `components/walkthrough/demo-thumbs/` (a crop of
+  the file in Stiko's viewer), imported by `components/walkthrough/demoThumbs.ts` so it is served
+  from `/_next/static`.
+- **Credits:** `DEMO_CREDITS`, under a **Credits** disclosure at the foot of the library. The drive's
+  MIT licence asks for its copyright notice; the rest are courtesy lines (Poly Haven CC0, NIST public
+  domain, NASA with "Not endorsed by NASA", openNURBS sample). The bevel gear's licence for the data
+  file is unclear; the user chose to keep it.
 - **Upload screen (`app/new/page.tsx`) in walkthrough mode** (active, step 3, `project` is the
   walkthrough project):
-  - `components/walkthrough/DemoUpload.tsx` replaces `FileDropzone` in this mode: a drop box on the
-    left and the demo tray on the right, labelled "Demo files: practice files for the walkthrough". Cards can be dragged onto the drop box or clicked; **Add all** adds
-    the rest. Added cards dim and read "Added".
+  - `components/walkthrough/DemoUpload.tsx` replaces `FileDropzone` in this mode: a drop box on
+    top and the demo library below it, labelled "Demo library: practice files for the walkthrough",
+    a three-column grid of cards with a thumbnail, a title and a format chip. Added files show in the
+    drop box as small rows with their thumbnails. Cards can be dragged onto the drop box or clicked;
+    **Add all** adds the rest. Added cards dim and read "Added".
   - Files dropped from the computer are refused with an inline note: *In the walkthrough, use the
     demo files.*
   - The package name is pre-filled "Walkthrough demo" and editable. The project row shows

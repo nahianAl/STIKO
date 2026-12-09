@@ -1,30 +1,66 @@
 /**
- * The walkthrough's four demo files, in R2 under demo/walkthrough/ (spec §5). The model is first,
- * which makes it the first file of the package and the one the viewer opens.
+ * The walkthrough's demo files, in R2 under demo/walkthrough/ (spec §5), in the order the package
+ * lists them. The first is the model the viewer opens on, so it is a GLB: it opens at once, with no
+ * conversion. The PDF is the fallback when a 3D model fails (machine.ts, select-pdf).
  *
- * Swapping a file means uploading the new object (scripts/uploadDemoFiles.mjs) and updating its
- * entry here. Keep each file under about 3 MB: it is copied for every new owner.
+ * Every file is copied for each new owner, so they stay small: about 13 MB for all nine.
+ * scripts/uploadDemoFiles.mjs puts them; each id has a thumbnail in components/walkthrough/demo-thumbs/.
  */
-
-export type DemoKind = 'model' | 'pdf' | 'image' | 'video';
-
 export interface DemoFile {
-  id: DemoKind;
-  /** The file name the package shows. */
+  /** Stable: the tray tracks added files by it, and the thumbnail file is named after it. */
+  id: string;
+  /** The filename the package shows. */
   name: string;
-  /** What the tray calls it. */
+  /** The tray card's title. */
   label: string;
   contentType: string;
   sourceKey: string;
+  /**
+   * A native CAD part's ready-made GLB, copied to cadGlbKey(the file's own key) so the part opens
+   * at once. Without it the viewer would send the part to the CAD worker for every new owner.
+   */
+  convertedSourceKey?: string;
 }
 
 export const DEMO_PREFIX = 'demo/walkthrough/';
 
+const key = (file: string) => `${DEMO_PREFIX}${file}`;
+
 export const DEMO_FILES: readonly DemoFile[] = [
-  { id: 'model', name: 'Desk lamp.glb', label: '3D model', contentType: 'model/gltf-binary', sourceKey: `${DEMO_PREFIX}desk-lamp.glb` },
-  { id: 'pdf', name: 'Floor plan.pdf', label: 'PDF drawing', contentType: 'application/pdf', sourceKey: `${DEMO_PREFIX}floor-plan.pdf` },
-  { id: 'image', name: 'Living room.png', label: 'Image', contentType: 'image/png', sourceKey: `${DEMO_PREFIX}living-room.png` },
-  { id: 'video', name: 'Site walk.mp4', label: 'Video', contentType: 'video/mp4', sourceKey: `${DEMO_PREFIX}site-walk.mp4` },
+  { id: 'microscope', name: 'Microscope.glb', label: 'Microscope', contentType: 'model/gltf-binary', sourceKey: key('microscope.glb') },
+  { id: 'lounge-chair', name: 'Lounge chair.glb', label: 'Lounge chair', contentType: 'model/gltf-binary', sourceKey: key('lounge-chair.glb') },
+  { id: 'cycloidal-drive', name: 'Cycloidal drive.stp', label: 'Cycloidal drive', contentType: 'model/step', sourceKey: key('cycloidal-drive.stp') },
+  { id: 'machined-housing', name: 'Machined housing.stp', label: 'Machined housing', contentType: 'model/step', sourceKey: key('machined-housing.stp') },
+  {
+    id: 'die-cast-enclosure',
+    name: 'Die-cast enclosure.sldprt',
+    label: 'Die-cast enclosure',
+    contentType: 'application/octet-stream',
+    sourceKey: key('die-cast-enclosure.sldprt'),
+    convertedSourceKey: key('die-cast-enclosure.sldprt.glb'),
+  },
+  { id: 'webb-telescope', name: 'Webb telescope.stl', label: 'Webb telescope', contentType: 'model/stl', sourceKey: key('webb-telescope.stl') },
+  { id: 'castle-door', name: 'Castle door.obj', label: 'Castle door', contentType: 'model/obj', sourceKey: key('castle-door.obj') },
+  { id: 'bevel-gear', name: 'Bevel gear.3dm', label: 'Bevel gear', contentType: 'application/octet-stream', sourceKey: key('bevel-gear.3dm') },
+  { id: 'housing-drawing', name: 'Housing drawing.pdf', label: 'Housing drawing', contentType: 'application/pdf', sourceKey: key('housing-drawing.pdf') },
 ];
 
 export const DEMO_COUNT = DEMO_FILES.length;
+
+/**
+ * Who made the demo files, shown under the tray. The cycloidal drive's MIT licence asks for its
+ * copyright notice to go with every copy; the others are public domain or CC0, credited as a courtesy.
+ */
+export const DEMO_CREDITS: readonly { text: string; href: string }[] = [
+  { text: 'Microscope, Lounge chair and Castle door: Poly Haven, CC0.', href: 'https://polyhaven.com/license' },
+  {
+    text: 'Cycloidal drive: Copyright (c) 2021 James Bruton (XRobots), MIT License.',
+    href: 'https://github.com/XRobots/CycloidalDrive',
+  },
+  {
+    text: 'Machined housing, Housing drawing and Die-cast enclosure: courtesy of NIST, U.S. Government work, public domain.',
+    href: 'https://www.nist.gov/ctl/smart-connected-systems-division/smart-connected-manufacturing-systems-group/mbe-pmi-0',
+  },
+  { text: 'Webb telescope: courtesy of NASA. Not endorsed by NASA.', href: 'https://science.nasa.gov/3d-resources/' },
+  { text: 'Bevel gear: openNURBS sample file, Robert McNeel & Associates.', href: 'https://github.com/mcneel/opennurbs' },
+];

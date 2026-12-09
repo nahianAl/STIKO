@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, startStep,
 } from '../../lib/walkthrough/machine.ts';
+import { DEMO_COUNT } from '../../lib/walkthrough/demoFiles.ts';
 
 const modelFailed = { name: 'viewer-load-failed', model: true };
 const drawingFailed = { name: 'viewer-load-failed', model: false };
@@ -24,10 +25,10 @@ test('step 2 completes on Add a package', () => {
   assert.equal(run(2, [{ name: 'share-opened' }]).completed, false);
 });
 
-test('step 3 moves to Send once all four demo files are in, and back if one is removed', () => {
-  assert.equal(run(3, [{ name: 'demo-files-changed', count: 3 }]).progress.sub, 0);
-  assert.equal(run(3, [{ name: 'demo-files-changed', count: 4 }]).progress.sub, 1);
-  const back = run(3, [{ name: 'demo-files-changed', count: 4 }, { name: 'demo-files-changed', count: 3 }]);
+test('step 3 moves to Send once every demo file is in, and back if one is removed', () => {
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT - 1 }]).progress.sub, 0);
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT }]).progress.sub, 1);
+  const back = run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT }, { name: 'demo-files-changed', count: DEMO_COUNT - 1 }]);
   assert.equal(back.progress.sub, 0);
   assert.equal(back.completed, false, 'step 3 completes on the server, never here');
 });
@@ -228,8 +229,8 @@ test('a new step clears sub-hints and marks but keeps what is true of the page',
   assert.deepEqual(next.marks, { draw: false, arrow: false, text: false });
   assert.equal(next.currentFileId, 'f9');
   assert.equal(next.stepStartFileId, 'f9');
-  const withFiles = { ...initialProgress(), demoCount: 4 };
-  assert.equal(startStep(withFiles, 3).sub, 1, 'step 3 resumed with all four already in');
+  const withFiles = { ...initialProgress(), demoCount: DEMO_COUNT };
+  assert.equal(startStep(withFiles, 3).sub, 1, 'step 3 resumed with every demo file already in');
 });
 
 test('steps 1, 3 and 9 are never auto-skipped; skips put tools down and close Share', () => {
@@ -269,6 +270,6 @@ test('enterStep falls back only for a model failure, never for a drawing failure
 });
 
 test('enterStep resets sub-hints exactly as startStep does', () => {
-  const p = { ...initialProgress(), sub: 2, demoCount: 4, currentFileId: 'f1' };
+  const p = { ...initialProgress(), sub: 2, demoCount: DEMO_COUNT, currentFileId: 'f1' };
   for (const step of [3, 5, 6]) assert.deepEqual(enterStep(p, step).progress, startStep(p, step));
 });

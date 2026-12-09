@@ -3,7 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { sql } from '@/lib/db';
 import { storageKeysForFiles } from '@/lib/access';
 import { copyObject, deleteObjects, headObjectSize } from '@/lib/s3';
-import { uploadStorageKey } from '@/lib/storageKeys';
+import { cadGlbKey, uploadStorageKey } from '@/lib/storageKeys';
 import { DEMO_FILES } from '@/lib/walkthrough/demoFiles';
 import { DEMO_CHANGELOG } from '@/lib/walkthrough/rules';
 
@@ -38,8 +38,9 @@ export interface StepClaim {
 }
 
 /**
- * The walkthrough project's one package: the four demo files copied inside R2, rows written,
- * submission published (spec §5). Idempotent: a published package is returned as it is.
+ * The walkthrough project's one package: the demo files copied inside R2, rows written,
+ * submission published (spec §5). A native CAD part also gets its ready-made GLB, copied to the
+ * key the CAD worker would have written, so it opens at once and is never sent to the worker. Idempotent: a published package is returned as it is.
  *
  * It claims the step through `step`, and only after the package's row exists. `readWalkthrough`
  * heals step 4 back to 3 when no package is published or being set up, so a step claimed first
@@ -60,8 +61,10 @@ export async function ensureDemoPackage(
   // Keys from the same helper real uploads use, so purge and access treat these like any file.
   const planned = DEMO_FILES.map((demo) => {
     const fileId = uuidv4();
-    return { demo, fileId, key: uploadStorageKey({ projectId, portalId, versionId, fileId, filename: demo.name }) };
+    const key = uploadStorageKey({ projectId, portalId, versionId, fileId, filename: demo.name });
+    return { demo, fileId, key, convertedKey: demo.convertedSourceKey ? cadGlbKey(key) : null };
   });
+  const plannedKeys = planned.flatMap((p) => (p.convertedKey ? [p.key, p.convertedKey] : [p.key]));
   const removeOwnPortal = async () => {
     try {
       await sql`DELETE FROM portals WHERE id = ${portalId}`;
@@ -115,8 +118,9 @@ export async function ensureDemoPackage(
     // Every copy settles before any is judged. With Promise.all, a copy still in flight when its
     // neighbour failed would land after the cleanup below, under a key nothing would ever name.
     const copies = await Promise.allSettled(
-      planned.map(async ({ demo, key }) => {
+      planned.map(async ({ demo, key, convertedKey }) => {
         await copyObject(demo.sourceKey, key);
+        if (demo.convertedSourceKey && convertedKey) await copyObject(demo.convertedSourceKey, convertedKey);
         const size = await headObjectSize(key);
         if (size === null) throw new Error(`demo copy is missing after CopyObject: ${demo.sourceKey}`);
         return size;
@@ -127,10 +131,12 @@ export async function ensureDemoPackage(
     const sizes = copies.map((c) => (c as PromiseFulfilledResult<number>).value);
     // One at a time, model first: the viewer lists files by created_at and opens the first.
     for (let i = 0; i < planned.length; i++) {
-      const { demo, fileId, key } = planned[i];
+      const { demo, fileId, key, convertedKey } = planned[i];
+      // A CAD part is stored as the worker leaves one it has converted: status completed, GLB beside it.
       await sql`
-        INSERT INTO files (id, version_id, filename, storage_key, file_size, file_type, uploaded_by)
-        VALUES (${fileId}, ${versionId}, ${demo.name}, ${key}, ${sizes[i]}, ${demo.contentType}, ${userId})
+        INSERT INTO files (id, version_id, filename, storage_key, file_size, file_type, converted_storage_key, conversion_status, uploaded_by)
+        VALUES (${fileId}, ${versionId}, ${demo.name}, ${key}, ${sizes[i]}, ${demo.contentType}, ${convertedKey},
+                ${convertedKey ? 'completed' : null}, ${userId})
       `;
     }
     await sql`UPDATE versions SET published_at = NOW(), changelog = ${DEMO_CHANGELOG} WHERE id = ${versionId}`;
@@ -144,7 +150,7 @@ export async function ensureDemoPackage(
     }
     await removeOwnPortal();
     // Every planned key, not only those known to have landed: deleting a missing key is harmless.
-    await deleteObjects(planned.map((p) => p.key));
+    await deleteObjects(plannedKeys);
     throw err;
   }
   return { portalId, versionId, modelFileId: planned[0].fileId };
