@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, startStep,
 } from '../../lib/walkthrough/machine.ts';
-import { DEMO_COUNT } from '../../lib/walkthrough/demoFiles.ts';
+import { DEMO_COUNT, DEMO_MIN } from '../../lib/walkthrough/demoFiles.ts';
 
 const modelFailed = { name: 'viewer-load-failed', model: true };
 const drawingFailed = { name: 'viewer-load-failed', model: false };
@@ -25,10 +25,12 @@ test('step 2 completes on Add a package', () => {
   assert.equal(run(2, [{ name: 'share-opened' }]).completed, false);
 });
 
-test('step 3 moves to Send once every demo file is in, and back if one is removed', () => {
-  assert.equal(run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT - 1 }]).progress.sub, 0);
-  assert.equal(run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT }]).progress.sub, 1);
-  const back = run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT }, { name: 'demo-files-changed', count: DEMO_COUNT - 1 }]);
+test('step 3 moves to Send once two demo files are in, and back if one is removed', () => {
+  assert.equal(DEMO_MIN, 2);
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: 1 }]).progress.sub, 0);
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: 2 }]).progress.sub, 1);
+  assert.equal(run(3, [{ name: 'demo-files-changed', count: DEMO_COUNT }]).progress.sub, 1, 'more than two is fine');
+  const back = run(3, [{ name: 'demo-files-changed', count: 2 }, { name: 'demo-files-changed', count: 1 }]);
   assert.equal(back.progress.sub, 0);
   assert.equal(back.completed, false, 'step 3 completes on the server, never here');
 });
@@ -229,8 +231,9 @@ test('a new step clears sub-hints and marks but keeps what is true of the page',
   assert.deepEqual(next.marks, { draw: false, arrow: false, text: false });
   assert.equal(next.currentFileId, 'f9');
   assert.equal(next.stepStartFileId, 'f9');
-  const withFiles = { ...initialProgress(), demoCount: DEMO_COUNT };
-  assert.equal(startStep(withFiles, 3).sub, 1, 'step 3 resumed with every demo file already in');
+  const withFiles = { ...initialProgress(), demoCount: DEMO_MIN };
+  assert.equal(startStep(withFiles, 3).sub, 1, 'step 3 resumed with enough demo files already in');
+  assert.equal(startStep({ ...initialProgress(), demoCount: 1 }, 3).sub, 0);
 });
 
 test('steps 1, 3 and 9 are never auto-skipped; skips put tools down and close Share', () => {

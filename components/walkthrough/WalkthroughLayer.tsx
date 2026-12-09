@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom';
 import { usePathname } from 'next/navigation';
 import { barRises, placeBubble, sameRect, unionRect, type BarSide, type Placement, type Rect } from '@/lib/walkthrough/placement';
 import { COUNTED_STEPS } from '@/lib/walkthrough/rules';
-import { DEMO_COUNT } from '@/lib/walkthrough/demoFiles';
+import { DEMO_COUNT, DEMO_MIN } from '@/lib/walkthrough/demoFiles';
 import { canAutoSkip } from '@/lib/walkthrough/machine';
 import type { Hint, TargetId } from '@/lib/walkthrough/steps';
 import type { WalkthroughApi } from './WalkthroughProvider';
@@ -315,7 +315,7 @@ function DemoCounter({ count }: { count: number }) {
         ))}
       </span>
       <span className="text-[12px] font-bold text-stiko-secondary">
-        {count} of {DEMO_COUNT} added
+        {count} of {DEMO_COUNT} added{count < DEMO_MIN && ` · add at least ${DEMO_MIN}`}
       </span>
     </div>
   );

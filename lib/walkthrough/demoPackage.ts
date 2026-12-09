@@ -4,13 +4,13 @@ import { sql } from '@/lib/db';
 import { storageKeysForFiles } from '@/lib/access';
 import { copyObject, deleteObjects, headObjectSize } from '@/lib/s3';
 import { cadGlbKey, uploadStorageKey } from '@/lib/storageKeys';
-import { DEMO_FILES } from '@/lib/walkthrough/demoFiles';
+import type { DemoFile } from '@/lib/walkthrough/demoFiles';
 import { DEMO_CHANGELOG } from '@/lib/walkthrough/rules';
 
 export interface DemoPackage {
   portalId: string;
   versionId: string;
-  /** The first file, the model: the viewer opens on it. */
+  /** The first file, always a 3D model: the viewer opens on it. */
   modelFileId: string;
 }
 
@@ -38,8 +38,8 @@ export interface StepClaim {
 }
 
 /**
- * The walkthrough project's one package: the demo files copied inside R2, rows written,
- * submission published (spec §5). A native CAD part also gets its ready-made GLB, copied to the
+ * The walkthrough project's one package: the demo files the user added (`files`, in library order,
+ * from pickDemoFiles) copied inside R2, rows written, submission published (spec §5). A native CAD part also gets its ready-made GLB, copied to the
  * key the CAD worker would have written, so it opens at once and is never sent to the worker. Idempotent: a published package is returned as it is.
  *
  * It claims the step through `step`, and only after the package's row exists. `readWalkthrough`
@@ -51,7 +51,7 @@ export interface StepClaim {
  * activation numbers, and a practice package is not activation.
  */
 export async function ensureDemoPackage(
-  userId: string, projectId: string, name: string, step: StepClaim,
+  userId: string, projectId: string, name: string, files: readonly DemoFile[], step: StepClaim,
 ): Promise<DemoPackage | null> {
   const existing = await findDemoPackage(projectId);
   if (existing) return (await step.claim()) ? existing : null;
@@ -59,7 +59,7 @@ export async function ensureDemoPackage(
   const portalId = uuidv4();
   const versionId = uuidv4();
   // Keys from the same helper real uploads use, so purge and access treat these like any file.
-  const planned = DEMO_FILES.map((demo) => {
+  const planned = files.map((demo) => {
     const fileId = uuidv4();
     const key = uploadStorageKey({ projectId, portalId, versionId, fileId, filename: demo.name });
     return { demo, fileId, key, convertedKey: demo.convertedSourceKey ? cadGlbKey(key) : null };

@@ -2366,7 +2366,10 @@ export default function PortalPage() {
       setPendingTag(null);
     } else if (command === 'select-pdf') {
       const pdf = files.find((f) => /\.pdf$/i.test(f.filename));
+      // The user may not have added the drawing at step 3. With nothing to fall back to, the
+      // step is as stuck as if the drawing had failed too, so it is skipped the same way.
       if (pdf) setSelectedFileId(pdf.id);
+      else walkthroughSignal({ name: 'viewer-load-failed', model: false });
     }
   };
   useEffect(() => onWalkthroughCommand((command) => walkthroughCommandRef.current(command)), []);

@@ -1,9 +1,10 @@
 /**
  * The walkthrough's demo files, in R2 under demo/walkthrough/ (spec §5), in the order the package
- * lists them. The first is the model the viewer opens on, so it is a GLB: it opens at once, with no
- * conversion. The PDF is the fallback when a 3D model fails (machine.ts, select-pdf).
+ * lists them. The package holds the ones the user added, and the viewer opens on the first: a GLB
+ * when the microscope or the chair is in, so it opens at once, with no conversion. The PDF is last,
+ * so the viewer always opens on a 3D model, and it is the fallback when one fails (machine.ts, select-pdf).
  *
- * Every file is copied for each new owner, so they stay small: about 13 MB for all nine.
+ * The chosen files are copied for each new owner, so they stay small: about 13 MB for all nine.
  * scripts/uploadDemoFiles.mjs puts them; each id has a thumbnail in components/walkthrough/demo-thumbs/.
  */
 export interface DemoFile {
@@ -46,6 +47,20 @@ export const DEMO_FILES: readonly DemoFile[] = [
 ];
 
 export const DEMO_COUNT = DEMO_FILES.length;
+
+/** The fewest demo files step 3 accepts: step 6 switches from one file to another. */
+export const DEMO_MIN = 2;
+
+/**
+ * The demo files a step-3 request asked for, in library order, or null when it did not ask for at
+ * least DEMO_MIN of them. Ids that name no demo file, and repeats, are dropped.
+ */
+export function pickDemoFiles(ids: unknown): DemoFile[] | null {
+  if (!Array.isArray(ids)) return null;
+  const wanted = new Set(ids.filter((id): id is string => typeof id === 'string'));
+  const picked = DEMO_FILES.filter((f) => wanted.has(f.id));
+  return picked.length >= DEMO_MIN ? picked : null;
+}
 
 /**
  * Who made the demo files, shown under the tray. The cycloidal drive's MIT licence asks for its

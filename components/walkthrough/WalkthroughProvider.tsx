@@ -39,7 +39,8 @@ export interface WalkthroughApi {
   /** Steps 4 and 5 have nothing to teach on: the model failed and the PDF it fell back to failed too. */
   viewerBroken: boolean;
   createProject: (skipped: boolean) => Promise<boolean>;
-  createDemoPackage: (name: string) => Promise<boolean>;
+  /** Step 3: the package, made of the demo files added (ids, at least DEMO_MIN). */
+  createDemoPackage: (name: string, files: string[]) => Promise<boolean>;
   skipStep: () => void;
   autoSkip: () => void;
   skipWalkthrough: () => void;
@@ -397,7 +398,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     return false;
   }, [adopt]);
 
-  const createDemoPackage = useCallback(async (name: string): Promise<boolean> => {
+  const createDemoPackage = useCallback(async (name: string, files: string[]): Promise<boolean> => {
     if (busyRef.current) return false;
     begin();
     // The server must be on step 3 for this call, so an earlier save that failed has to land first.
@@ -407,7 +408,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
       setError('Couldn’t save your progress. Check your connection and try again.');
       return false;
     }
-    const r = await post('/api/walkthrough/package', { name });
+    const r = await post('/api/walkthrough/package', { name, files });
     done();
     const link = field(r, 'link');
     if (r?.status === 200 && typeof link === 'string') {

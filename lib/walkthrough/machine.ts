@@ -6,7 +6,7 @@
  * script, so switching pin mode off mid-step 4 goes back to "Click the pin" (spec: The sequence).
  */
 import type { WalkthroughCommand, WalkthroughSignal } from './signals.ts';
-import { DEMO_COUNT } from './demoFiles.ts';
+import { DEMO_MIN } from './demoFiles.ts';
 
 export interface Marks {
   draw: boolean;
@@ -58,7 +58,7 @@ export function initialProgress(): Progress {
 export function startStep(p: Progress, step: number): Progress {
   return {
     ...p,
-    sub: step === 3 && p.demoCount >= DEMO_COUNT ? 1 : 0,
+    sub: step === 3 && p.demoCount >= DEMO_MIN ? 1 : 0,
     marks: NO_MARKS,
     stepStartFileId: step === 6 ? p.currentFileId : null,
   };
@@ -78,7 +78,7 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
     case 2:
       return s.name === 'add-package-clicked' ? complete(next) : stay(next);
     case 3:
-      return s.name === 'demo-files-changed' ? stay({ ...next, sub: s.count >= DEMO_COUNT ? 1 : 0 }) : stay(next);
+      return s.name === 'demo-files-changed' ? stay({ ...next, sub: s.count >= DEMO_MIN ? 1 : 0 }) : stay(next);
     case 4:
     case 5:
       // Only the 3D model falls back, and only once: a PDF that fails too is skipped by the timer
