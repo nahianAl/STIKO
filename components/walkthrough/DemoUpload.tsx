@@ -70,8 +70,10 @@ export default function DemoUpload({
             {inBox.map((f) => (
               <li key={f.id} className="flex items-center gap-2 rounded-[10px] bg-white py-[5px] pl-[5px] pr-1 shadow-stiko-panel">
                 <Thumb id={f.id} className="h-[27px] w-9 shrink-0 rounded-[6px]" />
-                <span title={f.name} className="min-w-0 flex-1 truncate text-[12.5px] font-semibold text-stiko-ink">
-                  {f.name}
+                {/* A long name gives way in the middle, never at the extension: that is what tells the formats apart. */}
+                <span title={f.name} className="flex min-w-0 flex-1 text-[12.5px] font-semibold text-stiko-ink">
+                  <span className="truncate">{f.name.slice(0, f.name.lastIndexOf('.'))}</span>
+                  <span className="shrink-0">{f.name.slice(f.name.lastIndexOf('.'))}</span>
                 </span>
                 <button
                   type="button"
