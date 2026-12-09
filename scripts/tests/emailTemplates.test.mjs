@@ -169,6 +169,24 @@ test('a file count of zero drops the Files line instead of saying "0 files"', ()
   assert.doesNotMatch(mail.html, />Files</);
 });
 
+// Team feedback, 2026-12-09: file names are long and full of odd characters,
+// and an odd subject pushes a new user's first notification into Updates or
+// spam. The subject names the package, as the invite and submission subjects
+// do; the file name stays in the body.
+test('the mention subject names the package, not the file', () => {
+  const fileName = 'IMG_2291 (copy) FINAL__v7 [rev B].pdf';
+  const mail = mentionEmail({
+    actorName: 'Priya Nair',
+    fileName,
+    packageName: 'Level 3 fit-out',
+    projectName: 'Riverside Clinic',
+    link: 'https://app.stiko.design/p/x',
+  });
+  assert.equal(mail.subject, 'Priya Nair mentioned you in Level 3 fit-out');
+  assert.ok(mail.body.includes(`File: ${fileName}`), 'the plain text still names the file');
+  assert.ok(mail.html.includes(`>${fileName}</div>`), 'the File row still names the file');
+});
+
 test('one file is "1 file", not "1 files"', () => {
   const mail = inviteEmail({
     inviterName: 'A', packageName: 'P', projectName: 'Q', role: 'Reviewer',
