@@ -84,6 +84,16 @@ test('the /pricing nav logo loads for a signed-out visitor, exactly', () => {
   assert.equal(routeDecision('/marketing', false), 'login');
 });
 
+// A mail client fetching an email's images is never signed in. Without this
+// the logo and banner in every email were redirected to /login and broke.
+test('the two email images load signed out, exactly', () => {
+  assert.equal(routeDecision('/email/logo-mark-white.png', false), 'pass');
+  assert.equal(routeDecision('/email/banner-leaf.png', false), 'pass');
+  assert.equal(routeDecision('/email/other.png', false), 'login');
+  assert.equal(routeDecision('/email', false), 'login');
+  assert.equal(routeDecision('/email/', false), 'login');
+});
+
 test('/api/geo is public, exactly', () => {
   assert.equal(routeDecision('/api/geo', false), 'pass');
   assert.equal(routeDecision('/api/geography', false), 'login');

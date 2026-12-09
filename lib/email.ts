@@ -18,8 +18,10 @@
 export interface EmailMessage {
   to: string;
   subject: string;
-  /** Plain text. Kept text-only — a templated HTML layer is out of scope here. */
+  /** Plain text. Always sent, so a client that shows no HTML still reads it. */
   body: string;
+  /** The branded version, from lib/emailTemplates.js. Optional. */
+  html?: string;
 }
 
 export interface EmailResult {
@@ -90,6 +92,7 @@ export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
         to: [message.to],
         subject: message.subject,
         text: message.body,
+        ...(message.html ? { html: message.html } : {}),
       }),
     });
 
@@ -110,100 +113,9 @@ export async function sendEmail(message: EmailMessage): Promise<EmailResult> {
 /* Message bodies                                                             */
 /* -------------------------------------------------------------------------- */
 
-export function inviteEmail(opts: {
-  inviterName: string;
-  packageName: string;
-  projectName: string;
-  role: string;
-  link: string;
-  note?: string | null;
-}): Omit<EmailMessage, 'to'> {
-  return {
-    // "Review" is a verb. Never "a review".
-    subject: `${opts.inviterName} invited you to review ${opts.packageName}`,
-    body: [
-      `${opts.inviterName} invited you to review ${opts.packageName} (${opts.projectName}) as ${opts.role}.`,
-      opts.note ? `\n"${opts.note}"\n` : '',
-      `Open it here: ${opts.link}`,
-      ``,
-      `This invitation expires in 14 days.`,
-    ]
-      .filter(Boolean)
-      .join('\n'),
-  };
-}
-
-export function newVersionEmail(opts: {
-  publisherName: string;
-  packageName: string;
-  versionNumber: number;
-  /**
-   * Optional since 2026-08-14. When absent the whole "What changed" block is
-   * dropped — interpolating it unconditionally emailed a bare pair of quotes.
-   */
-  changelog?: string | null;
-  link: string;
-}): Omit<EmailMessage, 'to'> {
-  const note = opts.changelog?.trim();
-
-  // Built by pushing rather than filter(Boolean) like inviteEmail above: the
-  // blank separators here are meaningful, and filter(Boolean) eats them.
-  const lines = [
-    `${opts.publisherName} published submission ${opts.versionNumber} of ${opts.packageName}.`,
-  ];
-  if (note) lines.push(``, `What changed:`, `"${note}"`);
-  lines.push(``, `Review it here: ${opts.link}`);
-
-  return {
-    subject: `Submission ${opts.versionNumber} of ${opts.packageName} is ready to review`,
-    body: lines.join('\n'),
-  };
-}
-
-export function passwordResetEmail(opts: {
-  link: string;
-}): Omit<EmailMessage, 'to'> {
-  return {
-    subject: 'Reset your stiko password',
-    body: [
-      `Use this link to set a new password:`,
-      opts.link,
-      ``,
-      `It works once and expires in an hour. If you didn't ask for this, you can ignore it.`,
-    ].join('\n'),
-  };
-}
-
-export function verificationCodeEmail(opts: {
-  code: string;
-}): Omit<EmailMessage, 'to'> {
-  return {
-    subject: 'Your stiko sign-in code',
-    body: [
-      `Your code is: ${opts.code}`,
-      ``,
-      `Enter it on the stiko page that asked for it. It expires in a few minutes.`,
-      ``,
-      `If you didn't just sign up or sign in to stiko, you can ignore this email.`,
-    ].join('\n'),
-  };
-}
-
-export function mentionEmail(opts: {
-  actorName: string;
-  fileName: string;
-  packageName: string;
-  excerpt: string;
-  link: string;
-}): Omit<EmailMessage, 'to'> {
-  return {
-    subject: `${opts.actorName} mentioned you on ${opts.fileName}`,
-    body: [
-      `${opts.actorName} mentioned you on ${opts.fileName} in ${opts.packageName}:`,
-      ``,
-      `"${opts.excerpt}"`,
-      ``,
-      `Open it here: ${opts.link}`,
-    ].join('\n'),
-  };
-}
+// inviteEmail, newVersionEmail, mentionEmail, passwordResetEmail and
+// verificationCodeEmail. Each returns { subject, body, html }: spread it into
+// sendEmail and both parts go out. The file came from the email design handoff
+// as finished, client-tested HTML; change copy or layout there, deliberately,
+// and update scripts/tests/fixtures/email-preview to match.
+export * from './emailTemplates.js';

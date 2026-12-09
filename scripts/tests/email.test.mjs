@@ -1,60 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { newVersionEmail, emailFrom, verificationCodeEmail } from '../../lib/email.ts';
+import { emailFrom, sendEmail } from '../../lib/email.ts';
 
-const BASE = {
-  publisherName: 'Dana',
-  packageName: 'Level 3 Framing',
-  versionNumber: 4,
-  link: 'https://stiko.example/portal/abc',
-};
-
-test('a note is quoted under a "What changed" heading', () => {
-  const mail = newVersionEmail({ ...BASE, changelog: 'Shear tabs added at grid line 4' });
-
-  assert.match(mail.body, /\n\nWhat changed:/);
-  assert.match(mail.body, /"Shear tabs added at grid line 4"/);
-  assert.match(mail.body, /Review it here: https:\/\/stiko\.example\/portal\/abc/);
-});
-
-test('no note means no heading and no stray empty quotes', () => {
-  // The note became optional on 2026-08-14. Before that this function
-  // interpolated unconditionally, so a missing note emailed a bare "".
-  for (const changelog of [null, undefined, '', '   ']) {
-    const mail = newVersionEmail({ ...BASE, changelog });
-
-    assert.doesNotMatch(mail.body, /What changed/, `changelog=${JSON.stringify(changelog)}`);
-    assert.doesNotMatch(mail.body, /""/, `changelog=${JSON.stringify(changelog)}`);
-    assert.match(mail.body, /Dana published submission 4 of Level 3 Framing\./);
-    assert.match(mail.body, /Review it here: https:\/\/stiko\.example\/portal\/abc/);
-  }
-});
-
-test('the subject line is the same with or without a note', () => {
-  const withNote = newVersionEmail({ ...BASE, changelog: 'Anything' });
-  const without = newVersionEmail({ ...BASE, changelog: null });
-
-  assert.equal(withNote.subject, without.subject);
-  assert.equal(
-    withNote.subject,
-    'Submission 4 of Level 3 Framing is ready to review'
-  );
-});
-
-test('a note is trimmed before it is quoted', () => {
-  const mail = newVersionEmail({ ...BASE, changelog: '  Trimmed  ' });
-  assert.match(mail.body, /"Trimmed"/);
-});
-
-test('the body keeps a blank line before the review link either way', () => {
-  // Readability of the plain-text mail: without the blank line the link runs
-  // straight onto the sentence above it.
-  const withNote = newVersionEmail({ ...BASE, changelog: 'Anything' });
-  const without = newVersionEmail({ ...BASE, changelog: null });
-
-  assert.match(withNote.body, /\n\nReview it here:/);
-  assert.match(without.body, /\n\nReview it here:/);
-});
+// The message builders (invite, new submission, mention, reset, code) are
+// covered against the approved previews in emailTemplates.test.mjs. Until
+// 2026-12-08 this file pinned their old plain-text copy, including the quoted
+// "What changed" note, which the branded templates deliberately never show.
 
 // EMAIL_FROM used to default to 'Stiko <noreply@stiko.app>'. stiko.app is not a
 // domain Stiko owns and does not resolve, so that default silently broke every
@@ -109,9 +60,50 @@ test('sendEmail reports undelivered rather than throwing when the sender is miss
   }
 });
 
-test('the verification email carries the code and says what it is for', () => {
-  const mail = verificationCodeEmail({ code: '482913' });
-  assert.equal(mail.subject, 'Your stiko sign-in code');
-  assert.match(mail.body, /482913/);
-  assert.match(mail.body, /ignore/);
+/**
+ * Run sendEmail against a stubbed Resend and return the JSON it posted.
+ * @param {import('../../lib/email.ts').EmailMessage} message
+ */
+async function postedPayload(message) {
+  const saved = {
+    from: process.env.EMAIL_FROM,
+    key: process.env.RESEND_API_KEY,
+    fetch: globalThis.fetch,
+  };
+  let posted;
+  try {
+    process.env.EMAIL_FROM = 'stiko <notifications@stiko.design>';
+    process.env.RESEND_API_KEY = 'test-key-never-used';
+    globalThis.fetch = async (_url, init) => {
+      posted = JSON.parse(init.body);
+      return new Response('{"id":"x"}', { status: 200 });
+    };
+    const result = await sendEmail(message);
+    assert.equal(result.delivered, true);
+    return posted;
+  } finally {
+    for (const [k, env] of [['from', 'EMAIL_FROM'], ['key', 'RESEND_API_KEY']]) {
+      if (saved[k] === undefined) delete process.env[env];
+      else process.env[env] = saved[k];
+    }
+    globalThis.fetch = saved.fetch;
+  }
+}
+
+test('sendEmail posts the branded HTML alongside the plain text', async () => {
+  const posted = await postedPayload({
+    to: 'a@b.com',
+    subject: 's',
+    body: 'plain',
+    html: '<p>branded</p>',
+  });
+  assert.equal(posted.text, 'plain');
+  assert.equal(posted.html, '<p>branded</p>');
+  assert.deepEqual(posted.to, ['a@b.com']);
+});
+
+test('a message with no HTML is sent as plain text only', async () => {
+  const posted = await postedPayload({ to: 'a@b.com', subject: 's', body: 'plain' });
+  assert.equal(posted.text, 'plain');
+  assert.ok(!('html' in posted));
 });

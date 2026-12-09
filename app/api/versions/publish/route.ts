@@ -69,12 +69,16 @@ export async function POST(request: NextRequest) {
   `;
 
   const context = await sql`
-    SELECT po.name AS "packageName" FROM portals po WHERE po.id = ${version.portalId}
+    SELECT po.name AS "packageName", pr.name AS "projectName"
+    FROM portals po JOIN projects pr ON pr.id = po.project_id
+    WHERE po.id = ${version.portalId}
   `;
   const packageName = context[0]?.packageName ?? 'a package';
+  const projectName = (context[0]?.projectName as string | undefined) || undefined;
   // Configured host only — never the request's. A Host-derived link in an
   // outbound email is a phishing link wearing our sender.
   const link = `${appBaseUrl()}/portal/${version.portalId}`;
+  const settingsLink = `${appBaseUrl()}/settings/notifications`;
 
   if (notify) {
     // Everyone on the package except the publisher, minus anyone who muted it.
@@ -135,8 +139,11 @@ export async function POST(request: NextRequest) {
             publisherName: session.user.name ?? 'Someone',
             packageName,
             versionNumber: Number(version.versionNumber),
-            changelog: note,
+            projectName,
+            // Counted above, before publishing: the files in this submission.
+            fileCount: Number(fileCount[0].n),
             link,
+            settingsLink,
           }),
         });
       }
