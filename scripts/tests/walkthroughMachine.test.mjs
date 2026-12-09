@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, startStep,
+  PAUSE_MS, applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, pauseState, startStep,
 } from '../../lib/walkthrough/machine.ts';
 import { DEMO_COUNT, DEMO_MIN } from '../../lib/walkthrough/demoFiles.ts';
 
@@ -35,6 +35,50 @@ test('step 3 moves to Send once two demo files are in, and back if one is remove
   assert.equal(back.completed, false, 'step 3 completes on the server, never here');
 });
 
+const over = { name: 'pause-over' };
+const shown = (fileId) => ({ name: 'file-shown', fileId });
+const switched = (fileId) => ({ name: 'file-switched', fileId });
+
+test('pauses run 12 seconds', () => {
+  assert.equal(PAUSE_MS, 12_000);
+});
+
+test('step 4 opens with time to look around, before the pin', () => {
+  const p = startStep(initialProgress(), 4);
+  assert.equal(p.pause, 'explore');
+  assert.equal(p.sub, 0);
+  assert.equal(run(4, [over]).progress.pause, null, 'the clock ran out, or Next was pressed');
+  assert.equal(run(4, [over]).progress.sub, 0, 'then Pin a comment');
+  // The page reports pin mode off and no pin on load: neither ends the look-around.
+  const loaded = run(4, [{ name: 'pin-mode', on: false }, { name: 'pin-cleared' }, switched('m'), shown('m')]);
+  assert.equal(loaded.progress.pause, 'explore');
+});
+
+test('picking up the pin during the look-around ends it and moves on', () => {
+  const r = run(4, [{ name: 'pin-mode', on: true }]);
+  assert.equal(r.progress.pause, null);
+  assert.equal(r.progress.sub, 1);
+});
+
+test('the pause clock runs only while the open file is on screen', () => {
+  const at4 = startStep(initialProgress(), 4);
+  assert.deepEqual(pauseState(at4, 4), { kind: 'explore', ready: false }, 'no file yet');
+  const opened = run(4, [switched('m')], at4).progress;
+  assert.equal(pauseState(opened, 4).ready, false, 'chosen, still loading');
+  const ready = run(4, [shown('m')], opened).progress;
+  assert.equal(pauseState(ready, 4).ready, true);
+  assert.equal(pauseState(run(4, [switched('pdf')], ready).progress, 4).ready, false, 'another file is loading');
+  assert.equal(pauseState(run(4, [shown('m'), switched('m')], at4).progress, 4).ready, true, 'shown can arrive first');
+  assert.equal(pauseState(run(4, [over], ready).progress, 4), null);
+  assert.equal(pauseState(ready, 5), null, 'only steps 4 and 6 pause');
+});
+
+test('a broken viewer gets no pause, so the step can skip itself', () => {
+  const broken = run(4, [modelFailed, drawingFailed]).progress;
+  assert.equal(broken.pause, 'explore');
+  assert.equal(pauseState(broken, 4), null);
+});
+
 test('step 4: pin, place, send', () => {
   const r = run(4, [
     { name: 'pin-mode', on: true },
@@ -57,14 +101,13 @@ test('step 4: an unpinned comment does not count', () => {
   assert.equal(run(4, [{ name: 'comment-sent', pinned: false, hasAttachment: false }]).completed, false);
 });
 
-test('step 5: mark, arrow, text, tick, send', () => {
+test('step 5: mark, arrow, tick, send', () => {
   const steps = [
     [{ name: 'markup-session', open: true }, 0],
     [{ name: 'markup-object-added', type: 'freehand' }, 1],
     [{ name: 'markup-object-added', type: 'arrow' }, 2],
-    [{ name: 'markup-object-added', type: 'text' }, 3],
-    [{ name: 'markup-applied' }, 4],
-    [{ name: 'markup-session', open: false }, 4], // the session closing after the tick undoes nothing
+    [{ name: 'markup-applied' }, 3],
+    [{ name: 'markup-session', open: false }, 3], // the session closing after the tick undoes nothing
   ];
   let progress = startStep(initialProgress(), 5);
   for (const [signal, sub] of steps) {
@@ -79,12 +122,11 @@ test('step 5: a second press of the tick leaves the step on Send, and the commen
   const r = run(5, [
     { name: 'markup-object-added', type: 'freehand' },
     { name: 'markup-object-added', type: 'arrow' },
-    { name: 'markup-object-added', type: 'text' },
     { name: 'markup-applied' },
     { name: 'markup-applied' }, // a double-click on the tick while the snapshot is still being made
   ]);
-  assert.equal(r.progress.sub, 4);
-  assert.deepEqual(r.progress.marks, { draw: true, arrow: true, text: true });
+  assert.equal(r.progress.sub, 3);
+  assert.deepEqual(r.progress.marks, { draw: true, arrow: true });
   const out = applySignal(r.progress, 5, { name: 'comment-sent', pinned: false, hasAttachment: true });
   assert.deepEqual(out.effects, [{ type: 'complete' }]);
 });
@@ -92,12 +134,21 @@ test('step 5: a second press of the tick leaves the step on Send, and the commen
 test('step 5: the marks can come in any order, and every shape counts as the drawing', () => {
   for (const shape of ['line', 'rect', 'ellipse', 'cloud', 'highlight']) {
     const r = run(5, [
-      { name: 'markup-object-added', type: 'text' },
       { name: 'markup-object-added', type: 'arrow' },
       { name: 'markup-object-added', type: shape },
     ]);
-    assert.equal(r.progress.sub, 3, shape);
+    assert.equal(r.progress.sub, 2, shape);
   }
+});
+
+test('step 5: text is not asked for any more, and is no drawing or arrow either', () => {
+  assert.equal(run(5, [{ name: 'markup-object-added', type: 'text' }]).progress.sub, 0);
+  const r = run(5, [
+    { name: 'markup-object-added', type: 'freehand' },
+    { name: 'markup-object-added', type: 'text' },
+    { name: 'markup-object-added', type: 'arrow' },
+  ]);
+  assert.equal(r.progress.sub, 2, 'straight to the tick');
 });
 
 test('step 5: an arrow is not the drawing mark', () => {
@@ -111,10 +162,10 @@ test('step 5: discarding the session starts the step again', () => {
     { name: 'markup-session', open: false },
   ]);
   assert.equal(r.progress.sub, 0);
-  assert.deepEqual(r.progress.marks, { draw: false, arrow: false, text: false });
+  assert.deepEqual(r.progress.marks, { draw: false, arrow: false });
 });
 
-test('step 5: pressing the tick before all three marks starts again', () => {
+test('step 5: pressing the tick before both marks starts again', () => {
   const r = run(5, [{ name: 'markup-object-added', type: 'freehand' }, { name: 'markup-applied' }]);
   assert.equal(r.progress.sub, 0);
 });
@@ -123,7 +174,6 @@ test('step 5: a comment without the markup attached does not count, and starts a
   const r = run(5, [
     { name: 'markup-object-added', type: 'rect' },
     { name: 'markup-object-added', type: 'arrow' },
-    { name: 'markup-object-added', type: 'text' },
     { name: 'markup-applied' },
     { name: 'comment-sent', pinned: false, hasAttachment: false },
   ]);
@@ -131,18 +181,36 @@ test('step 5: a comment without the markup attached does not count, and starts a
   assert.equal(r.progress.sub, 0);
 });
 
-test('step 6: any other file completes it; the same file does not', () => {
-  const opened = applySignal(initialProgress(), null, { name: 'file-switched', fileId: 'model' }).progress;
+test('step 6: another file gives time to look at it, then completes; the same file does nothing', () => {
+  const opened = applySignal(initialProgress(), null, switched('model')).progress;
   const atSix = startStep(opened, 6);
   assert.equal(atSix.stepStartFileId, 'model');
-  assert.equal(applySignal(atSix, 6, { name: 'file-switched', fileId: 'model' }).effects.length, 0);
-  assert.deepEqual(applySignal(atSix, 6, { name: 'file-switched', fileId: 'pdf' }).effects, [{ type: 'complete' }]);
+  assert.equal(atSix.pause, null);
+  const same = applySignal(atSix, 6, switched('model'));
+  assert.equal(same.effects.length, 0);
+  assert.equal(same.progress.pause, null);
+  const other = applySignal(atSix, 6, switched('pdf'));
+  assert.deepEqual(other.effects, [], 'not yet: time to look first');
+  assert.equal(other.progress.pause, 'look');
+  assert.deepEqual(pauseState(other.progress, 6), { kind: 'look', ready: false });
+  const seen = applySignal(other.progress, 6, shown('pdf')).progress;
+  assert.equal(pauseState(seen, 6).ready, true);
+  const more = run(6, [switched('png'), switched('model')], seen);
+  assert.equal(more.completed, false, 'opening more files during the look is fine');
+  assert.equal(more.progress.pause, 'look');
+  assert.deepEqual(applySignal(seen, 6, over).effects, [{ type: 'complete' }]);
+});
+
+test('pause-over outside a pause changes nothing', () => {
+  assert.equal(run(6, [switched('model'), over]).completed, false);
+  for (const step of [5, 7]) assert.deepEqual(run(step, [over]).effects, [], String(step));
 });
 
 test('step 6 resumed before the first file is known takes the first one as its start', () => {
-  const r = run(6, [{ name: 'file-switched', fileId: 'model' }]);
-  assert.equal(r.completed, false);
-  assert.equal(run(6, [{ name: 'file-switched', fileId: 'model' }, { name: 'file-switched', fileId: 'png' }]).completed, true);
+  const r = run(6, [switched('model')]);
+  assert.equal(r.progress.pause, null);
+  assert.equal(run(6, [switched('model'), switched('png')]).progress.pause, 'look');
+  assert.equal(run(6, [switched('model'), switched('png'), over]).completed, true);
 });
 
 test('step 7: open, close, open, understand', () => {
@@ -218,6 +286,8 @@ test('the facts survive skipping step 4, so step 5 starts out broken too', () =>
 
 test('page facts are tracked even when no step is on screen', () => {
   let p = applySignal(initialProgress(), null, { name: 'file-switched', fileId: 'f1' }).progress;
+  p = applySignal(p, null, shown('f1')).progress;
+  assert.equal(p.shownFileId, 'f1');
   p = applySignal(p, null, { name: 'demo-files-changed', count: 2 }).progress;
   assert.equal(p.currentFileId, 'f1');
   assert.equal(p.demoCount, 2);
@@ -228,7 +298,7 @@ test('a new step clears sub-hints and marks but keeps what is true of the page',
   const mid = run(5, [{ name: 'markup-object-added', type: 'freehand' }, { name: 'file-switched', fileId: 'f9' }]).progress;
   const next = startStep(mid, 6);
   assert.equal(next.sub, 0);
-  assert.deepEqual(next.marks, { draw: false, arrow: false, text: false });
+  assert.deepEqual(next.marks, { draw: false, arrow: false });
   assert.equal(next.currentFileId, 'f9');
   assert.equal(next.stepStartFileId, 'f9');
   const withFiles = { ...initialProgress(), demoCount: DEMO_MIN };

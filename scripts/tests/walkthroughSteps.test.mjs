@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SUB_HINTS, TARGET_IDS, hintFor } from '../../lib/walkthrough/steps.ts';
+import { SUB_HINTS, TARGET_IDS, hintFor, pauseCopy } from '../../lib/walkthrough/steps.ts';
 
 const CONTEXTS = [
   { fallbackPdf: false, hasProjects: false },
@@ -56,4 +56,23 @@ test('copy follows the vocabulary rules', () => {
   for (const { hint } of everyHint()) {
     assert.doesNotMatch(`${hint.title} ${hint.body ?? ''}`, /portal|version|participant/i);
   }
+});
+
+test('step 5 is draw, arrow, tick, send: no text note', () => {
+  assert.equal(SUB_HINTS[5], 4);
+  const titles = [0, 1, 2, 3].map((sub) => hintFor(5, sub, CONTEXTS[0]).title);
+  assert.deepEqual(titles, ['Mark it up', 'Add an arrow', 'Press the green tick', 'Send it']);
+  assert.ok(!TARGET_IDS.includes('text-tool'));
+});
+
+test('pause copy: model or drawing to explore, then a file to look at', () => {
+  const explore = pauseCopy('explore', CONTEXTS[0]);
+  assert.match(explore.title, /look around/i);
+  assert.match(explore.body, /model/);
+  const onPdf = pauseCopy('explore', CONTEXTS[1]);
+  assert.match(onPdf.body, /drawing/);
+  assert.doesNotMatch(`${onPdf.title} ${onPdf.body}`, /the model/);
+  const look = pauseCopy('look', CONTEXTS[0]);
+  assert.ok(look.title.length > 0 && look.body.length > 0);
+  for (const c of [explore, onPdf, look]) assert.doesNotMatch(`${c.title} ${c.body}`, /portal|version|participant/i);
 });

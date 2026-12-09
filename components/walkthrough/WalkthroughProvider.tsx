@@ -9,9 +9,10 @@ import {
   stepCompletedProperties, type WalkthroughPayload,
 } from '@/lib/walkthrough/rules';
 import {
-  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, type Effect, type Progress,
+  applySignal, canAutoSkip, commandsOnSkip, enterStep, initialProgress, isViewerBroken, pauseState, type Effect, type Pause,
+  type Progress,
 } from '@/lib/walkthrough/machine';
-import { hintFor, type Hint } from '@/lib/walkthrough/steps';
+import { hintFor, pauseCopy, type Hint } from '@/lib/walkthrough/steps';
 import { SIGNAL_EVENT, walkthroughCommand, type WalkthroughSignal } from '@/lib/walkthrough/signals';
 import WalkthroughLayer from './WalkthroughLayer';
 
@@ -24,7 +25,13 @@ export interface WalkthroughApi {
   wide: boolean;
   /** 1–8 from the account, 9 while the Help pointer shows; null when nothing runs. */
   step: number | null;
+  /** Null during a pause: nothing is lit then. */
   hint: Hint | null;
+  /**
+   * A breather before step 4's pin and after step 6's switch (machine.ts, Pause). Its clock runs
+   * only while `ready`, the open file being on screen.
+   */
+  pause: { kind: Pause; ready: boolean; title: string; body: string } | null;
   /** A step is showing on this page: dim, ring, bubble and bar. */
   onScreen: boolean;
   /** Running, but this is not the step's page: only the bar (or, on the dashboard, a prompt). */
@@ -51,7 +58,7 @@ export interface WalkthroughApi {
 }
 
 const IDLE: WalkthroughApi = {
-  ready: false, enabled: false, videoUrl: null, wide: false, step: null, hint: null, onScreen: false,
+  ready: false, enabled: false, videoUrl: null, wide: false, step: null, hint: null, pause: null, onScreen: false,
   offRoute: false, glowAllowed: false, projectId: null, portalId: null, busy: false, error: null, demoCount: 0,
   viewerBroken: false,
   createProject: async () => false,
@@ -504,9 +511,16 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     router.push(target);
   }, [savedStep, ids, router]);
 
+  const paused = pauseState(progress, step);
+  const pauseKind = paused?.kind ?? null;
+  const pauseReady = paused?.ready ?? false;
+  const pause = useMemo<WalkthroughApi['pause']>(
+    () => (pauseKind ? { kind: pauseKind, ready: pauseReady, ...pauseCopy(pauseKind, { fallbackPdf: progress.fallbackPdf, hasProjects }) } : null),
+    [pauseKind, pauseReady, progress.fallbackPdf, hasProjects],
+  );
   const hint = useMemo<Hint | null>(
-    () => (step === null ? null : hintFor(step, progress.sub, { fallbackPdf: progress.fallbackPdf, hasProjects })),
-    [step, progress.sub, progress.fallbackPdf, hasProjects],
+    () => (step === null || pauseKind ? null : hintFor(step, progress.sub, { fallbackPdf: progress.fallbackPdf, hasProjects })),
+    [step, pauseKind, progress.sub, progress.fallbackPdf, hasProjects],
   );
 
   const viewerBroken = isViewerBroken(progress, step);
@@ -518,6 +532,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     wide,
     step,
     hint,
+    pause,
     onScreen,
     offRoute,
     glowAllowed,
@@ -537,7 +552,7 @@ export default function WalkthroughProvider({ children }: { children: React.Reac
     replayWalkthrough,
     continueWalkthrough,
   }), [
-    ready, payload, wide, step, hint, onScreen, offRoute, glowAllowed, projectId, portalId, busy, error,
+    ready, payload, wide, step, hint, pause, onScreen, offRoute, glowAllowed, projectId, portalId, busy, error,
     progress.demoCount, viewerBroken, createProject, createDemoPackage, skip, skipWalkthrough, finish, acknowledgeHelp,
     replayWalkthrough, continueWalkthrough,
   ]);
