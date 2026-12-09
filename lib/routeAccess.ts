@@ -77,6 +77,13 @@ export function routeDecision(pathname: string, isAuthenticated: boolean): Route
   // visitor's logo request was redirected to /login and drew a broken image.
   if (pathname === '/marketing/stiko-logo.svg') return 'pass';
 
+  // The logo and banner in every outbound email (public/email/, referenced by
+  // lib/emailTemplates.js). The mail client fetching them is never signed in.
+  // Exact matches: this is not a public folder.
+  if (pathname === '/email/logo-mark-white.png' || pathname === '/email/banner-leaf.png') {
+    return 'pass';
+  }
+
   // The consent banner asks this before anyone has an account, from both the
   // app and the Webflow marketing site. Returns one boolean. Exact match.
   if (pathname === '/api/geo') return 'pass';
