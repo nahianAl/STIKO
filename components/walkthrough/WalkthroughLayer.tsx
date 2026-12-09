@@ -6,7 +6,8 @@ import { usePathname } from 'next/navigation';
 import { barRises, placeBubble, sameRect, unionRect, type BarSide, type Placement, type Rect } from '@/lib/walkthrough/placement';
 import { COUNTED_STEPS } from '@/lib/walkthrough/rules';
 import { DEMO_COUNT, DEMO_MIN } from '@/lib/walkthrough/demoFiles';
-import { canAutoSkip } from '@/lib/walkthrough/machine';
+import { PAUSE_MS, canAutoSkip } from '@/lib/walkthrough/machine';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import type { Hint, TargetId } from '@/lib/walkthrough/steps';
 import type { WalkthroughApi } from './WalkthroughProvider';
 
@@ -187,6 +188,7 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
   if (!tour.onScreen) return null;
   return createPortal(
     <>
+      {tour.pause && <PauseCard pause={tour.pause} />}
       {hint && ring && hole && (
         <>
           <Dim hole={hole} />
@@ -197,6 +199,45 @@ export default function WalkthroughLayer({ tour }: { tour: WalkthroughApi }) {
       <Bar tour={tour} atTop={barTop} barRef={barRef} />
     </>,
     document.body,
+  );
+}
+
+/**
+ * A pause: nothing dimmed, the viewer all theirs. It moves on by itself PAUSE_MS after the file is
+ * on screen (a new file starts the clock again), or at Next. Sits above the bar, which has no lit
+ * target to avoid during a pause and so stays at the bottom.
+ */
+function PauseCard({ pause }: { pause: NonNullable<WalkthroughApi['pause']> }) {
+  useEffect(() => {
+    if (!pause.ready) return;
+    const t = setTimeout(() => walkthroughSignal({ name: 'pause-over' }), PAUSE_MS);
+    return () => clearTimeout(t);
+  }, [pause.ready, pause.kind]);
+  return (
+    <div
+      role="dialog"
+      aria-label={pause.title}
+      className="fixed bottom-[76px] left-1/2 z-[72] w-[340px] -translate-x-1/2 rounded-panel bg-white p-4"
+      style={{ boxShadow: FLOAT_SHADOW }}
+    >
+      <h2 className="text-[14px] font-extrabold tracking-heading text-stiko-ink">{pause.title}</h2>
+      <p className="mt-1 text-[12.5px] leading-[1.5] text-stiko-secondary">{pause.body}</p>
+      <div className="mt-3 flex items-center gap-3">
+        <span aria-hidden className="block h-1 flex-1 overflow-hidden rounded-full bg-stiko-divider">
+          {pause.ready && (
+            <span className="stiko-tour-fill block h-full rounded-full" style={{ background: GRADIENT, animationDuration: `${PAUSE_MS}ms` }} />
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={() => walkthroughSignal({ name: 'pause-over' })}
+          className="h-[30px] shrink-0 rounded-[10px] px-4 text-[12.5px] font-bold text-white shadow-stiko-primary"
+          style={{ background: GRADIENT }}
+        >
+          Next
+        </button>
+      </div>
+    </div>
   );
 }
 

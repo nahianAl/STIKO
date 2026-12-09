@@ -16,7 +16,6 @@ export const TARGET_IDS = [
   'draw-tools',
   'shapes-menu',
   'arrow-tool',
-  'text-tool',
   'markup-apply',
   'file-list',
   'share',
@@ -47,7 +46,15 @@ export interface HintContext {
 }
 
 /** How many sub-hints each step has. */
-export const SUB_HINTS: Readonly<Record<number, number>> = { 1: 1, 2: 1, 3: 2, 4: 3, 5: 5, 6: 1, 7: 2, 8: 1, 9: 1 };
+export const SUB_HINTS: Readonly<Record<number, number>> = { 1: 1, 2: 1, 3: 2, 4: 3, 5: 4, 6: 1, 7: 2, 8: 1, 9: 1 };
+
+/** The card a pause shows (machine.ts, Pause): nothing is lit, the viewer is all theirs. */
+export function pauseCopy(kind: 'explore' | 'look', ctx: HintContext): { title: string; body: string } {
+  if (kind === 'look') return { title: 'Have a look', body: 'Take your time with this file, or open another. Sharing comes next.' };
+  return ctx.fallbackPdf
+    ? { title: 'Take a look around', body: 'Scroll through the drawing and zoom in. Pinning a comment comes next.' }
+    : { title: 'Take a look around', body: 'Drag to turn the model and scroll to zoom. Pinning a comment comes next.' };
+}
 
 export function hintFor(step: number, sub: number, ctx: HintContext): Hint | null {
   const subject = ctx.fallbackPdf ? 'the drawing' : 'the model';
@@ -103,9 +110,6 @@ export function hintFor(step: number, sub: number, ctx: HintContext): Hint | nul
         return { title: 'Add an arrow', body: 'Point it at the part you mean.', ring: ['arrow-tool'], hole: ['viewport'], skippable: true };
       }
       if (sub === 2) {
-        return { title: 'Type a note', body: 'Pick Text, then click where the note goes.', ring: ['text-tool'], hole: ['viewport'], skippable: true };
-      }
-      if (sub === 3) {
         return { title: 'Press the green tick', body: 'It attaches your markup to a comment.', ring: ['markup-apply'], skippable: true };
       }
       return { title: 'Send it', body: null, ring: ['composer'], skippable: true };

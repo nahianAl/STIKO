@@ -18,6 +18,10 @@ export type WalkthroughSignal =
   | { name: 'markup-object-added'; type: string }
   | { name: 'markup-applied' }
   | { name: 'file-switched'; fileId: string }
+  /** The viewer finished with a file: it is on screen, or it failed to be. */
+  | { name: 'file-shown'; fileId: string }
+  /** A pause ended: its clock ran out, or Next was pressed. */
+  | { name: 'pause-over' }
   | { name: 'share-opened' }
   | { name: 'share-closed' }
   | { name: 'share-understood' }

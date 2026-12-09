@@ -148,3 +148,13 @@ a:hover {
 @media (prefers-reduced-motion: reduce) {
   .stiko-tour-pulse { animation: none; opacity: 0; }
 }
+/* A walkthrough pause's clock (components/walkthrough/WalkthroughLayer.tsx, PauseCard). Kept for
+   reduced motion: a slow fill is how the card says it moves on by itself. */
+@keyframes stiko-tour-fill {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+.stiko-tour-fill {
+  transform-origin: left;
+  animation: stiko-tour-fill linear forwards;
+}

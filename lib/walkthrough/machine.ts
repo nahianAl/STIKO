@@ -11,8 +11,17 @@ import { DEMO_MIN } from './demoFiles.ts';
 export interface Marks {
   draw: boolean;
   arrow: boolean;
-  text: boolean;
 }
+
+/**
+ * A breather with nothing lit (user, 2026-12-08: the walkthrough moved too fast). 'explore' opens
+ * step 4, before the pin; 'look' ends step 6, once another file is open. pause-over ends it: the
+ * clock (PAUSE_MS, from when the open file is on screen) or the Next button.
+ */
+export type Pause = 'explore' | 'look';
+
+/** How long a pause lasts once its file is on screen. */
+export const PAUSE_MS = 12_000;
 
 export interface Progress {
   /** Which sub-hint of the current step is showing. */
@@ -30,18 +39,22 @@ export interface Progress {
   drawingFailed: boolean;
   /** Demo files in the drop box at step 3. */
   demoCount: number;
+  pause: Pause | null;
+  /** The file the viewer last finished with (shown, or failed to show). A page fact. */
+  shownFileId: string | null;
 }
 
 export type Effect = { type: 'complete' } | { type: 'command'; command: WalkthroughCommand };
 
 export type Outcome = { progress: Progress; effects: Effect[] };
 
-/** Freehand, highlighter or any shape is the "draw" in "Mark it up". Arrow and text are their own. */
+/** Freehand, highlighter or any shape is the "draw" in "Mark it up". An arrow is its own; text counts for neither. */
 export const DRAW_TYPES: ReadonlySet<string> = new Set(['freehand', 'highlight', 'line', 'rect', 'ellipse', 'cloud']);
 
-const NO_MARKS: Marks = { draw: false, arrow: false, text: false };
-/** Step 5's last sub-hint: the markup is attached, send the comment. */
-const SEND = 4;
+const NO_MARKS: Marks = { draw: false, arrow: false };
+/** Step 5's sub-hint for the green tick, and the last one: the markup is attached, send the comment. */
+const TICK = 2;
+const SEND = 3;
 const AUTO_SKIPPABLE: ReadonlySet<number> = new Set([2, 4, 5, 6, 7, 8]);
 
 const stay = (progress: Progress): Outcome => ({ progress, effects: [] });
@@ -51,7 +64,10 @@ const fallBackToPdf = (p: Progress): Outcome =>
   p.fallbackPdf ? stay(p) : { progress: { ...p, fallbackPdf: true }, effects: [{ type: 'command', command: 'select-pdf' }] };
 
 export function initialProgress(): Progress {
-  return { sub: 0, marks: NO_MARKS, stepStartFileId: null, currentFileId: null, fallbackPdf: false, modelFailed: false, drawingFailed: false, demoCount: 0 };
+  return {
+    sub: 0, marks: NO_MARKS, stepStartFileId: null, currentFileId: null, fallbackPdf: false, modelFailed: false,
+    drawingFailed: false, demoCount: 0, pause: null, shownFileId: null,
+  };
 }
 
 /** A new step begins: its sub-hints reset, while what is true of the page carries over. */
@@ -61,6 +77,7 @@ export function startStep(p: Progress, step: number): Progress {
     sub: step === 3 && p.demoCount >= DEMO_MIN ? 1 : 0,
     marks: NO_MARKS,
     stepStartFileId: step === 6 ? p.currentFileId : null,
+    pause: step === 4 ? 'explore' : null,
   };
 }
 
@@ -72,6 +89,7 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
   let next = p;
   if (s.name === 'file-switched') next = { ...next, currentFileId: s.fileId, drawingFailed: false };
   if (s.name === 'demo-files-changed') next = { ...next, demoCount: s.count };
+  if (s.name === 'file-shown') next = { ...next, shownFileId: s.fileId };
   if (s.name === 'viewer-load-failed') next = s.model ? { ...next, modelFailed: true } : { ...next, drawingFailed: true };
 
   switch (step) {
@@ -86,9 +104,11 @@ export function applySignal(p: Progress, step: number | null, s: WalkthroughSign
       if (s.name === 'viewer-load-failed') return s.model ? fallBackToPdf(next) : stay(next);
       return step === 4 ? pinStep(next, s) : markupStep(next, s);
     case 6:
-      if (s.name !== 'file-switched') return stay(next);
+      // Another file opened: time to look at it before the step completes.
+      if (s.name === 'pause-over') return next.pause === 'look' ? complete({ ...next, pause: null }) : stay(next);
+      if (s.name !== 'file-switched' || next.pause === 'look') return stay(next);
       if (next.stepStartFileId === null) return stay({ ...next, stepStartFileId: s.fileId });
-      return s.fileId !== next.stepStartFileId ? complete(next) : stay(next);
+      return s.fileId !== next.stepStartFileId ? stay({ ...next, pause: 'look' }) : stay(next);
     case 7:
       if (s.name === 'share-opened') return stay({ ...next, sub: 1 });
       if (s.name === 'share-closed') return stay({ ...next, sub: 0 });
@@ -108,8 +128,11 @@ export function enterStep(p: Progress, step: number): Outcome {
   return (step === 4 || step === 5) && progress.modelFailed ? fallBackToPdf(progress) : stay(progress);
 }
 
-/** Step 4: arm the pin (0), place it (1), write and send (2). */
-function pinStep(p: Progress, s: WalkthroughSignal): Outcome {
+/** Step 4: look around (the pause), then arm the pin (0), place it (1), write and send (2). */
+function pinStep(from: Progress, s: WalkthroughSignal): Outcome {
+  if (s.name === 'pause-over') return stay({ ...from, pause: null });
+  // Picking up the pin ends the look-around early. The "off" the page reports on load does not.
+  const p = s.name === 'pin-mode' && s.on ? { ...from, pause: null } : from;
   switch (s.name) {
     case 'pin-mode':
       // Placing a pin switches pin mode off by itself, so "off" only rewinds before a pin is down.
@@ -126,12 +149,11 @@ function pinStep(p: Progress, s: WalkthroughSignal): Outcome {
   }
 }
 
-/** Step 5's sub-hint follows what has been drawn, in any order: drawing, arrow, text, then the tick. */
+/** Step 5's sub-hint follows what has been drawn, in any order: drawing, arrow, then the tick. */
 function markupSub(m: Marks): number {
   if (!m.draw) return 0;
   if (!m.arrow) return 1;
-  if (!m.text) return 2;
-  return 3;
+  return TICK;
 }
 
 function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
@@ -142,7 +164,6 @@ function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
       const marks: Marks = {
         draw: p.marks.draw || DRAW_TYPES.has(s.type),
         arrow: p.marks.arrow || s.type === 'arrow',
-        text: p.marks.text || s.type === 'text',
       };
       return stay({ ...p, marks, sub: markupSub(marks) });
     }
@@ -150,7 +171,7 @@ function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
       // A second press of the tick (a double-click while the snapshot is still being made) must not
       // undo the first one.
       if (p.sub >= SEND) return stay(p);
-      return stay(p.sub === 3 ? { ...p, sub: SEND } : restart);
+      return stay(p.sub === TICK ? { ...p, sub: SEND } : restart);
     case 'markup-session':
       // Closed without the tick (Discard, or a reset): start the step again. The app sends
       // markup-applied before the session closes (app/portal/[id]/page.tsx, ahead of endSession),
@@ -162,6 +183,16 @@ function markupStep(p: Progress, s: WalkthroughSignal): Outcome {
     default:
       return stay(p);
   }
+}
+
+/**
+ * The pause on screen, and whether its clock runs: only once the open file is on screen (or has
+ * failed to be), so a slow model still gets its full time. None on a broken viewer: there is
+ * nothing to look at, and step 4 must be free to skip itself.
+ */
+export function pauseState(p: Progress, step: number | null): { kind: Pause; ready: boolean } | null {
+  if (!p.pause || (step !== 4 && step !== 6) || isViewerBroken(p, step)) return null;
+  return { kind: p.pause, ready: p.currentFileId !== null && p.shownFileId === p.currentFileId };
 }
 
 /** Steps 4 and 5 ran out of viewers: the model failed, the PDF it fell back to failed too. */

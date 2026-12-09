@@ -510,7 +510,7 @@ export default function DrawingTools({
           </div>
         )}
 
-        {pickTool('text', 'Text', TextIcon, 'text-tool')}
+        {pickTool('text', 'Text', TextIcon)}
 
         {/* Insert image (an action, not a mode) */}
         <ToolButton

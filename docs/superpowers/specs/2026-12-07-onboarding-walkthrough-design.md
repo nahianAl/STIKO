@@ -59,9 +59,17 @@ Copy follows the vocabulary rules: "package", "submission", "review" only as a v
 | 1 | Dashboard | **New project** | *Start with a project* / A project holds the files you send out for review. We'll make a practice one together. It takes about two minutes. | the walkthrough project exists | yes: creates it for them |
 | 2 | Dashboard | **Add a package** in the Packages panel (opened automatically) | *Add a package* / A package is a set of files you send for review. | Add a package clicked (navigates to `/new?project=<id>`) | yes: navigates for them |
 | 3 | Upload | the drop box and demo tray together; then **Create & send for review** | *Drag the demo files in* / These are practice files, so you can try everything safely. Drag at least two onto the box, or click one to add it. **N of 9 added · add at least 2**, **Add all**. Once two are in: *Send it for review* / This creates the package and opens it. You can still add more files first. (The library stays lit, so more can go in.) | the demo package is published | **no**; only Skip walkthrough |
-| 4 | Viewer (3D model open) | **Comment pin**, then the viewport, then the comment box | *Pin a comment* / Click the pin, then click anywhere on the model. → *Click anywhere on the model* → *Write a comment and send it* | a pinned comment is sent | yes |
-| 5 | Viewer | a drawing tool (Freehand or Shapes), then **Arrow**, then **Text**, then the green tick, then **Send** | *Mark it up* / Draw on the model, freehand or with a shape. → *Add an arrow* → *Type a note* (Text tool) → *Press the green tick* / It attaches your markup to a comment. → *Send it* | a comment with the markup attached is sent | yes: discards an open markup session |
-| 6 | Viewer | the file list | *Switch files* / Every file in the package is here. Open another one. | any other file is opened | yes |
+| 4 | Viewer (3D model open) | first a **pause** (nothing lit; see "Pauses" below), then **Comment pin**, then the viewport, then the comment box | *Take a look around* / Drag to turn the model and scroll to zoom. Pinning a comment comes next. → *Pin a comment* / Click the pin, then click anywhere on the model. → *Click anywhere on the model* → *Write a comment and send it* | a pinned comment is sent | yes |
+| 5 | Viewer | a drawing tool (Freehand or Shapes), then **Arrow**, then the green tick, then **Send** (no Text since 2026-12-08, user) | *Mark it up* / Draw on the model, freehand or with a shape. → *Add an arrow* → *Press the green tick* / It attaches your markup to a comment. → *Send it* | a comment with the markup attached is sent | yes: discards an open markup session |
+| 6 | Viewer | the file list, then a **pause** | *Switch files* / Every file in the package is here. Open another one. → *Have a look* / Take your time with this file, or open another. Sharing comes next. | any other file is opened, and its pause ends | yes |
+
+**Pauses (user, 2026-12-08: "the walkthrough moves too fast").** Before step 4's pin and after step 6's
+switch, nothing is dimmed or lit: a card above the bar says what to look at, with a **Next** button
+and a bar that fills over 12 s (`PAUSE_MS`). The clock starts once the open file is on screen
+(`file-shown`, from the viewer's onReady, which also fires on a failure), and starts again when
+another file is opened. It ends at 12 s, at Next, or (step 4) when the pin is picked up. A broken
+viewer (model and PDF both failed) gets no pause, so step 4 can still skip itself. Pauses are client
+state only: the saved step is unchanged, and a reload at step 4 shows the pause again.
 | 7 | Viewer | **Share**, then the whole Share window | *Share with your team* / See how to invite people or share a link. → (in the window) You don't have to invite anyone now. | **I understand** clicked (a button the Share window shows only during the walkthrough) | yes |
 | 8 | Viewer | **‹ Home** | *Head back to your dashboard* / This button is on every page. | Home clicked: the walkthrough ends as finished and the project is purged | yes: ends and navigates for them |
 | 9 | Dashboard (empty) | **Help** | *Help is always here* / We've cleared away the practice project, so this space is all yours. Come back here whenever you want a refresher. Shows the Help menu's two items. **Got it**. | Got it | n/a |
@@ -237,7 +245,7 @@ running, nothing listens. Each call site is one line.
 
 `project-created` and `package-created` come from the provider itself, since it makes those calls.
 Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop" | "package-name" | "create-package" |
-"comment-pin" | "viewport" | "composer" | "draw-tools" | "shapes-menu" | "arrow-tool" | "text-tool" | "markup-apply" |
+"comment-pin" | "viewport" | "composer" | "draw-tools" | "shapes-menu" | "arrow-tool" | "markup-apply" |
 "file-list" | "share" | "share-modal" | "home" | "help"`.
 
 ### 5. The demo package

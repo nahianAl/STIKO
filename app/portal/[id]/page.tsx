@@ -228,7 +228,12 @@ export default function PortalPage() {
   // downloaded, parsed and measured after that, and the indicator used to stop
   // at the earlier moment, leaving the viewport visibly still working.
   const [viewerReady, setViewerReady] = useState(false);
-  const handleViewerReady = useCallback(() => setViewerReady(true), []);
+  const handleViewerReady = useCallback(() => {
+    setViewerReady(true);
+    // The walkthrough's pauses time from here: the file is on screen, or has failed to be.
+    const fileId = currentFileIdRef.current;
+    if (fileId) walkthroughSignal({ name: 'file-shown', fileId });
+  }, []);
   const [commentsCollapsed, setCommentsCollapsed] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // Opening the 3D parts panel collapses the submissions sidebar so the viewport gets the room,
