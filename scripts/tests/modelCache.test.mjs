@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import {
   registerModel,
   disposeTree,
+  isRegisteredModel,
   resetModelCacheForTests,
 } from '../../lib/model/modelCache.ts';
 
@@ -219,4 +220,24 @@ test('the model just registered is never the one evicted', () => {
     clearLoaderCache: (loader, u) => cleared.push(u),
   });
   assert.deepEqual(cleared, []);
+});
+
+test('isRegisteredModel tells a model that loaded from one that never did', () => {
+  // The viewer's failure path drops useLoader's cached REJECTION so a reopen retries, but must
+  // never clear an entry the LRU owns: that would leak its GPU memory on the next register.
+  resetModelCacheForTests();
+  assert.equal(isRegisteredModel('loaded'), false);
+  registerModel({ url: 'loaded', loader: 'L', root: {}, bytes: MB, clearLoaderCache: () => {} });
+  assert.equal(isRegisteredModel('loaded'), true);
+  assert.equal(isRegisteredModel('failed'), false);
+});
+
+test('an evicted model is no longer registered', () => {
+  resetModelCacheForTests();
+  const clear = () => {};
+  registerModel({ url: 'old', loader: 'L', root: {}, bytes: 200 * MB, clearLoaderCache: clear });
+  registerModel({ url: 'mid', loader: 'L', root: {}, bytes: 200 * MB, clearLoaderCache: clear });
+  registerModel({ url: 'new', loader: 'L', root: {}, bytes: 200 * MB, clearLoaderCache: clear });
+  assert.equal(isRegisteredModel('old'), false);
+  assert.equal(isRegisteredModel('new'), true);
 });

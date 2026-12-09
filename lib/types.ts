@@ -73,6 +73,12 @@ export interface FileRecord {
   canDelete?: boolean;
   /** Server's verdict on whether this caller may download it. Never re-derived client-side. */
   canDownload?: boolean;
+  /**
+   * Server's verdict on whether this caller's viewer should store its tessellation of this
+   * STEP / IGES / BREP file as the copy everyone opens (lib/model/viewerCopy.ts). Never re-derived
+   * client-side.
+   */
+  canSaveViewerCopy?: boolean;
   commentCount?: number;
   /** Explicit per-part colour overrides, keyed by part key. Empty for files with no overrides. */
   partColors?: Record<string, string>;

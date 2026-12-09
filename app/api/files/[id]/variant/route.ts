@@ -2,12 +2,16 @@ import { NextRequest, NextResponse } from 'next/server';
 import { auth } from '@/lib/auth';
 import { sql } from '@/lib/db';
 import { getFileAccess } from '@/lib/access';
+import { canSupplyViewerCopy } from '@/lib/capabilities';
 import { getUploadPresignedUrl, headObjectSize } from '@/lib/s3';
-import { isOptimizableFilename, optimizedVariantKey } from '@/lib/storageKeys';
+import { optimizedVariantKey, producesViewerVariant } from '@/lib/storageKeys';
 import { isAcceptableVariantSize } from '@/lib/model/variantSize';
+import { copyKeepsPartKeys } from '@/lib/model/viewerCopy';
 
 /**
- * The lighter copy of a GLB that the viewer opens instead of the original.
+ * The copy of a 3D file that the viewer opens instead of the original: a GLB's lighter copy, made
+ * by the uploader, or a STEP / IGES / BREP file's tessellation, kept by the uploader's viewer the
+ * first time it opens the file (lib/model/viewerCopy.ts) so no later open has to redo it.
  *
  * It used to be uploaded before the file was registered, so a copy that stalled kept a finished
  * upload out of its submission, and kept the submission from publishing (2026-12-01). Now the
@@ -47,10 +51,10 @@ async function load(fileId: string): Promise<{ file: Row } | { refusal: NextResp
   if (!file) return { refusal: NextResponse.json({ error: 'Not found' }, { status: 404 }) };
   // The viewer shows this copy to everyone in place of the original, so only the person whose file
   // it is may supply it.
-  if (!access.canUpload || file.uploadedBy !== session.user.id) {
+  if (!canSupplyViewerCopy({ canUpload: access.canUpload, isOwnUpload: file.uploadedBy === session.user.id })) {
     return { refusal: NextResponse.json({ error: 'Forbidden' }, { status: 403 }) };
   }
-  if (!isOptimizableFilename(file.filename)) {
+  if (!producesViewerVariant(file.filename)) {
     return { refusal: NextResponse.json({ error: 'This file has no lighter copy' }, { status: 400 }) };
   }
   return { file };
@@ -108,14 +112,25 @@ export async function PUT(_request: NextRequest, { params }: { params: { id: str
   // in lib/migrations/009-part-colors.sql). Every other place that sets converted_storage_key
   // deletes them. Here a person may already be reviewing the original, so their work wins and the
   // copy is dropped instead. One statement, so nothing can be saved between the check and the swap.
-  const rows = await sql`
-    UPDATE files f SET converted_storage_key = ${key}
-    WHERE f.id = ${params.id}
-      AND f.converted_storage_key IS NULL
-      AND NOT EXISTS (SELECT 1 FROM part_colors p WHERE p.file_id = f.id)
-      AND NOT EXISTS (SELECT 1 FROM file_calibrations c WHERE c.file_id = f.id)
-    RETURNING f.id
-  `;
+  //
+  // Except for a tessellation (copyKeepsPartKeys): that copy IS the geometry the colours were made
+  // on, so nothing is invalidated, and refusing it would leave exactly the files people are
+  // reviewing converting on every open.
+  const rows = copyKeepsPartKeys(file.filename)
+    ? await sql`
+        UPDATE files f SET converted_storage_key = ${key}
+        WHERE f.id = ${params.id}
+          AND f.converted_storage_key IS NULL
+        RETURNING f.id
+      `
+    : await sql`
+        UPDATE files f SET converted_storage_key = ${key}
+        WHERE f.id = ${params.id}
+          AND f.converted_storage_key IS NULL
+          AND NOT EXISTS (SELECT 1 FROM part_colors p WHERE p.file_id = f.id)
+          AND NOT EXISTS (SELECT 1 FROM file_calibrations c WHERE c.file_id = f.id)
+        RETURNING f.id
+      `;
   if (!rows[0]) {
     return NextResponse.json({ error: 'The original is already in use' }, { status: 409 });
   }

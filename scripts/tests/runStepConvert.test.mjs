@@ -20,7 +20,8 @@ function silentWorker(log) {
 
 test('the two timeout budgets are the ones the spec fixed', () => {
   assert.equal(STEP_CONVERT_TIMEOUT_MS, 120000);
-  assert.equal(STEP_VIEWER_TIMEOUT_MS, 60000);
+  // The viewer is the only place these files convert since 2026-09-03; see the constant.
+  assert.equal(STEP_VIEWER_TIMEOUT_MS, 120000);
 });
 
 test('a worker that never replies resolves null and is terminated', async () => {

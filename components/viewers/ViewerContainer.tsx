@@ -12,6 +12,7 @@ import type { PendingGesture } from '@/lib/measure/gesture';
 import type { LengthUnit } from '@/lib/measure/units';
 import { viewerKindFor } from '@/lib/drawingConversion';
 import { isPendingCad, opensAsModel } from '@/lib/cadConversion';
+import { saveViewerCopy, wantViewerCopy } from '@/lib/model/viewerCopy';
 import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import ImageViewer, { type ContentTransform } from './ImageViewer';
 import VideoViewer from './VideoViewer';
@@ -134,6 +135,14 @@ interface ViewerContainerProps {
 export const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp'];
 const VIDEO_EXTENSIONS = ['.mp4', '.webm', '.mov', '.avi', '.mkv'];
 
+/**
+ * Files whose converted copy this tab has already stored. The file record on the page still says
+ * it has none until the list is fetched again, so without this a second conversion of the same
+ * file (the model evicted from the cache, then reopened) would ask to store it again and be
+ * refused.
+ */
+const keptCopies = new Set<string>();
+
 function getExtension(filename: string): string {
   const idx = filename.lastIndexOf('.');
   if (idx === -1) return '';
@@ -192,6 +201,30 @@ export default function ViewerContainer({
       cancelled = true;
     };
   }, [viewerKey, kind, pendingCad, isModel]);
+
+  // A STEP / IGES / BREP file with no stored copy is tessellated in this tab. If this person is the
+  // one allowed to store it (the server's verdict), keep the first success, so no later open by
+  // anyone has to convert it again. See lib/model/viewerCopy.ts.
+  //
+  // Deliberately NO withdrawal on cleanup: useLoader keeps converting after the viewer moves on to
+  // another file, and that result is just as worth keeping. A registration is one closure, removed
+  // the moment it is used.
+  const canSaveViewerCopy = !!file.canSaveViewerCopy;
+  const copyFileId = file.id;
+  const copyFilename = file.filename;
+  useEffect(() => {
+    if (!url || !canSaveViewerCopy || keptCopies.has(copyFileId)) return;
+    wantViewerCopy(url, (glb) => {
+      void saveViewerCopy(copyFileId, glb).then((outcome) => {
+        if (outcome === 'saved') {
+          keptCopies.add(copyFileId);
+          console.info(`Kept the converted copy of ${copyFilename}; it opens without converting from now on.`);
+        } else {
+          console.warn(`Could not keep the converted copy of ${copyFilename} (${outcome}); it will convert again next time.`);
+        }
+      });
+    });
+  }, [url, canSaveViewerCopy, copyFileId, copyFilename]);
 
   // Two dead ends that no viewer will ever report on: we could not get a URL,
   // or nothing here can open this format. Both are finished states, so release
@@ -285,7 +318,18 @@ export default function ViewerContainer({
       // refactor (e.g. keeping the last frame visible while loading) could drop
       // that gate silently. It also closes the single-frame window where stale
       // fallback content could otherwise show before the url-fetch effect fires.
-      <ModelErrorBoundary key={viewerKey} onReady={onReady}>
+      <ModelErrorBoundary
+        key={viewerKey}
+        onReady={onReady}
+        // Without this a failed load stays cached under this url for the rest of the hour, and the
+        // file fails instantly on every reopen without trying. ModelViewerInner is already loaded
+        // by the time anything inside it has failed, so this import resolves from cache.
+        onFailed={() => {
+          void import('./ModelViewerInner')
+            .then((viewer) => viewer.forgetFailedModel(url))
+            .catch(() => {});
+        }}
+      >
         <ModelViewer
           url={url}
           bytes={file.fileSize}

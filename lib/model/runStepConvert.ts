@@ -29,11 +29,15 @@ export interface ConvertWorker {
 export const STEP_CONVERT_TIMEOUT_MS = 120_000;
 
 /**
- * Deliberately tighter than the upload budget. A reviewer waiting on a file needs an answer
- * sooner than an uploader does, and a file that cannot make 60s here is one that should
- * have been converted at upload.
+ * The viewer's budget, now the same as the upload's. It used to be 60s, on the reasoning that a
+ * file that could not make 60s here should have been converted at upload — but upload-time
+ * conversion was switched off on 2026-09-03, so the viewer is the ONLY place these files are
+ * converted. The time depends on what else the machine is doing: a file that converted in time
+ * once missed 60s minutes later (2026-12-09). The worker runs off the main thread, so a longer
+ * budget costs a slower answer, never a frozen tab. The first success is stored
+ * (lib/model/viewerCopy.ts), so this budget is paid once per file, not once per open.
  */
-export const STEP_VIEWER_TIMEOUT_MS = 60_000;
+export const STEP_VIEWER_TIMEOUT_MS = 120_000;
 
 function defaultWorker(): ConvertWorker {
   // new URL(..., import.meta.url) is how webpack 5 — and therefore Next 14 — discovers and

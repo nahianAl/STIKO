@@ -210,6 +210,15 @@ export function registerModel({ url, loader, root, bytes, clearLoaderCache }: Re
   }
 }
 
+/**
+ * Whether `url` loaded and is held here. A url that is NOT registered and still has a useLoader
+ * entry holds a failure (or a model that threw before its first commit), which is the only kind
+ * of entry the viewer may drop on its own — see forgetFailedModel in ModelViewerInner.
+ */
+export function isRegisteredModel(url: string): boolean {
+  return registry.has(url);
+}
+
 /** Test seam. Module state would otherwise leak between test cases. */
 export function resetModelCacheForTests(): void {
   registry.clear();

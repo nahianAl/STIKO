@@ -18,6 +18,11 @@ interface Props {
    * covering the very message explaining why there is nothing to see.
    */
   onReady?: () => void;
+  /**
+   * Called once the failure is on screen and nothing renders the model any more: the moment it is
+   * safe to drop the failed load from useLoader's cache (forgetFailedModel), so a reopen retries.
+   */
+  onFailed?: () => void;
   children: ReactNode;
 }
 
@@ -41,6 +46,7 @@ export default class ModelErrorBoundary extends Component<Props, State> {
     // Walkthrough steps 4 and 5 move to the PDF instead of teaching on a broken model.
     walkthroughSignal({ name: 'viewer-load-failed', model: true });
     this.props.onReady?.();
+    this.props.onFailed?.();
   }
 
   render() {

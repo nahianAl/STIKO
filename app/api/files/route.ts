@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { sql } from '@/lib/db';
 import { auth } from '@/lib/auth';
 import { canDeleteContent, canDownloadFile, getVersionAccess } from '@/lib/access';
+import { canSupplyViewerCopy } from '@/lib/capabilities';
+import { isTessellatableFilename } from '@/lib/storageKeys';
 
 export async function GET(request: NextRequest) {
   const session = await auth();
@@ -166,6 +168,13 @@ export async function GET(request: NextRequest) {
         isOwnUpload: file.uploadedBy === userId,
         mayDownload: access.mayDownload,
       }),
+      // Whether this viewer should keep its tessellation of a STEP / IGES / BREP file that has no
+      // stored copy yet (lib/model/viewerCopy.ts). The same predicate the variant route enforces,
+      // so the viewer only offers what the route will accept.
+      canSaveViewerCopy:
+        isTessellatableFilename(file.filename as string) &&
+        !file.convertedStorageKey &&
+        canSupplyViewerCopy({ canUpload: access.canUpload, isOwnUpload: file.uploadedBy === userId }),
       commentCount: countsById.get(file.id as string)?.commentCount ?? 0,
       // Computed server-side from the same table the PATCH route writes, never re-derived in
       // the client: what renders and what persists must not be able to disagree.
