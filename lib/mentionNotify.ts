@@ -38,14 +38,16 @@ export async function notifyMentions(opts: {
     if (!location) return;
 
     const context = await sql`
-      SELECT f.filename AS "fileName", po.name AS "packageName"
+      SELECT f.filename AS "fileName", po.name AS "packageName", pr.name AS "projectName"
       FROM files f
       JOIN versions v ON v.id = f.version_id
       JOIN portals po ON po.id = v.portal_id
+      JOIN projects pr ON pr.id = po.project_id
       WHERE f.id = ${opts.fileId}
     `;
     const fileName = (context[0]?.fileName as string | undefined) ?? 'a file';
     const packageName = (context[0]?.packageName as string | undefined) ?? 'a package';
+    const projectName = (context[0]?.projectName as string | undefined) || undefined;
 
     const path = portalDeepLinkPath(location.portalId, {
       versionId: location.versionId,
@@ -123,8 +125,9 @@ export async function notifyMentions(opts: {
               actorName: opts.actorName,
               fileName,
               packageName,
-              excerpt,
+              projectName,
               link: `${base}${path}`,
+              settingsLink: `${base}/settings/notifications`,
             }),
           });
         } catch (err) {

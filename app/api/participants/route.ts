@@ -5,6 +5,7 @@ import { auth } from '@/lib/auth';
 import { getPackageAccess } from '@/lib/access';
 import { sendEmail, inviteEmail } from '@/lib/email';
 import { appBaseUrl } from '@/lib/appUrl';
+import { roleLabel } from '@/lib/roles';
 import { track } from '@/lib/analytics/server';
 import { isWalkthroughPackage, walkthroughProjectResponse } from '@/lib/walkthrough/guard';
 
@@ -192,6 +193,30 @@ export async function POST(request: NextRequest) {
     WHERE po.id = ${portalId}
   `;
 
+  // "Files: 12 files" in the invitation. A package holds several submissions,
+  // so count what the reviewer lands on: the newest published submission this
+  // invite opens — any, or only the scoped ones, which were written just above.
+  // Nothing published yet counts 0, and the email leaves the line out.
+  const files = recipient
+    ? await sql`
+        SELECT COUNT(*) AS n FROM files f
+        WHERE f.version_id = (
+          SELECT v.id FROM versions v
+          WHERE v.portal_id = ${portalId}
+            AND v.published_at IS NOT NULL
+            AND (
+              ${scopeAll}::boolean
+              OR EXISTS (
+                SELECT 1 FROM invite_token_versions itv
+                WHERE itv.token_id = ${rows[0].id} AND itv.version_id = v.id
+              )
+            )
+          ORDER BY v.version_number DESC
+          LIMIT 1
+        )
+      `
+    : [];
+
   // Configured host only — see lib/appUrl.ts.
   const link = `${appBaseUrl()}/invite/${rows[0].token}`;
 
@@ -206,9 +231,10 @@ export async function POST(request: NextRequest) {
           inviterName: session.user.name ?? 'Someone',
           packageName: context[0]?.packageName ?? 'a package',
           projectName: context[0]?.projectName ?? '',
-          role,
+          // "as Commenter", like the Invited · {Role} chip in the app.
+          role: roleLabel(role),
           link,
-          note,
+          fileCount: Number(files[0]?.n ?? 0),
         }),
       });
 
