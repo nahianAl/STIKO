@@ -15,6 +15,12 @@ import {
 // signed off on, rendered from the sample data below. The previews load their
 // images from '../assets', so that is the one option passed here that
 // production never passes.
+//
+// The HTML fixtures differ from the handoff's in one deliberate fix
+// (2026-12-09). The handoff wrapped the body and footer in the Gmail
+// white-text blend pair, which blanked them in the Gmail app, and it locked the
+// light areas with background-image. Both are gone; see the two Gmail tests
+// below. Light-mode rendering is unchanged.
 const fixture = (name) =>
   readFileSync(new URL(`./fixtures/email-preview/${name}`, import.meta.url), 'utf8');
 
@@ -70,6 +76,40 @@ for (const [name, build] of Object.entries(SAMPLES)) {
     assert.equal(`Subject: ${mail.subject}\n\n${mail.body}\n`, fixture(`${name}.txt`));
   });
 }
+
+// The Gmail apps switch on the `u + .body` blend pair (screen over difference,
+// both on black). It returns white text unchanged in light and dark mode, but
+// it composites everything else with "screen", which turns dark text on a white
+// card white: the mention email arrived with its whole body blank.
+test('the Gmail blend pair wraps only bare white text', () => {
+  const open = '<div class="gm-screen"><div class="gm-diff">';
+  for (const [name, build] of Object.entries(SAMPLES)) {
+    const { html } = build();
+    const wrappers = html.split(open).length - 1;
+    const found = [...html.matchAll(/(<[a-z0-9]+\b[^>]*>)<div class="gm-screen"><div class="gm-diff">([\s\S]*?)<\/div><\/div>/g)];
+    assert.ok(wrappers > 0, `${name}: the white header text should still be protected`);
+    for (const [, parent, inner] of found) {
+      assert.match(parent, /color:#FFFFFF/, `${name}: wrapper inside non-white text: ${parent}`);
+      assert.doesNotMatch(inner, /</, `${name}: wrapper holds markup, so it can hold non-white text`);
+    }
+    assert.equal(found.length, wrappers, `${name}: every wrapper sits directly inside its own element`);
+  }
+});
+
+// Gmail's dark mode inverts every text colour but cannot recolour a
+// background-image. Locking a light area that holds dark text therefore leaves
+// pale text on white. Only the brand gradient, whose text is white and protected
+// above, is locked; the light areas are plain colours that Gmail darkens with
+// their text.
+test('only the brand gradient is locked against Gmail dark mode', () => {
+  for (const [name, build] of Object.entries(SAMPLES)) {
+    const locks = [...build().html.matchAll(/background-image:([^;"]+)/g)].map((m) => m[1]);
+    assert.ok(locks.length > 0, `${name}: the brand gradient should still be locked`);
+    for (const lock of locks) {
+      assert.equal(lock, 'linear-gradient(135deg,#8094F5,#5B60FF)', `${name}: a light area is locked`);
+    }
+  }
+});
 
 // stiko.design is the Webflow marketing site, and it 301s to www, which has no
 // such files. The images are served from the app's own public/email/.
