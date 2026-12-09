@@ -31,7 +31,7 @@ import { isPointerOverGizmo } from '@/lib/gizmoLayout';
 import { IDENTITY_TRANSFORM, isValidTransform, modelToWorld, worldToModel, type ObjectTransform } from '@/lib/objectTransform';
 import { cuttingPlaneIds, defaultPoseFor, emptySlots, isClipped, type ModelBox, type PlaneId, type SectionSlots } from '@/lib/crossSection';
 import { boundsForUrl, type MeasuredModel } from '@/lib/modelMeasurement';
-import { registerModel } from '@/lib/model/modelCache';
+import { isRegisteredModel, registerModel } from '@/lib/model/modelCache';
 import ViewGizmo from './ViewGizmo';
 import TransformGizmo, { type GizmoPose } from './TransformGizmo';
 import { useUndoHistory } from '@/components/undo/UndoHistory';
@@ -290,6 +290,24 @@ function getLoaderForExt(ext: string) {
  */
 function configureLoader(loader: THREE.Loader) {
   if (loader instanceof Rhino3dmLoader) loader.setLibraryPath('/rhino3dm/');
+}
+
+/**
+ * Drop a FAILED load from useLoader's cache, so opening the file again tries again.
+ *
+ * suspend-react keeps a rejection forever under [Loader, url], and the viewer URL is the same for
+ * an hour (getViewerPresignedUrl quantizes its signing time). Without this, one STEP conversion
+ * that ran out of time made the file fail INSTANTLY on every reopen for the rest of that hour,
+ * with no conversion attempted — it read as a broken file. Called by ViewerContainer once
+ * ModelErrorBoundary has caught, when nothing is rendering this url any more.
+ *
+ * A model that loaded (registered with the LRU) is left alone: whatever failed was elsewhere, and
+ * its entry belongs to modelCache, which disposes it properly on eviction.
+ */
+export function forgetFailedModel(url: string) {
+  if (isRegisteredModel(url)) return;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  useLoader.clear(getLoaderForExt(getExtFromUrl(url)) as any, url);
 }
 
 function Model({

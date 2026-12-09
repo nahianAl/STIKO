@@ -177,3 +177,14 @@ export type VersionScope = 'all' | string[];
 export function canSeeVersion(scope: VersionScope, versionId: string): boolean {
   return scope === 'all' || scope.includes(versionId);
 }
+
+/**
+ * Who may supply the copy of a file that the 3D viewer shows everyone in place of the original
+ * (app/api/files/[id]/variant): the person whose file it is, while they may still upload.
+ *
+ * One predicate for the route that enforces it and the file list that tells the viewer whether to
+ * try (canSaveViewerCopy), so the two cannot disagree.
+ */
+export function canSupplyViewerCopy(ctx: { canUpload: boolean; isOwnUpload: boolean }): boolean {
+  return ctx.canUpload && ctx.isOwnUpload;
+}
