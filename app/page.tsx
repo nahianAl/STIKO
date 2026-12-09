@@ -2,9 +2,9 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import EmptyState from '@/components/ui/EmptyState';
-import { Column, Shell, TopBar } from '@/components/ui/Shell';
+import { Shell, TopBar } from '@/components/ui/Shell';
 import { ProjectGrid } from '@/components/home/ProjectGrid';
+import EmptyDashboard from '@/components/home/EmptyDashboard';
 import PackagesPanel from '@/components/home/PackagesPanel';
 import NewProjectModal from '@/components/home/NewProjectModal';
 import ProjectPanel from '@/components/home/ProjectPanel';
@@ -16,6 +16,7 @@ import ProjectSummaryPanel from '@/components/home/ProjectSummaryPanel';
 import PlanBanner from '@/components/home/PlanBanner';
 import RailToggle from '@/components/shell/RailToggle';
 import AvatarMenu from '@/components/shell/AvatarMenu';
+import HelpMenu from '@/components/shell/HelpMenu';
 import CommandPalette from '@/components/shell/CommandPalette';
 import { DISCLOSURE, type DisclosureState } from '@/lib/disclosure';
 import {
@@ -30,10 +31,10 @@ import {
   type StatFocus,
 } from '@/lib/home';
 import type { PackageCard, ProjectSummary } from '@/lib/queries';
-import { useAuthSession } from '@/lib/authClient';
 import { useToast } from '@/components/ui/Toast';
 import type { BillingStatusPayload } from '@/lib/billing';
 import { checkoutReturnToast } from '@/lib/upgradeCopy';
+import { useWalkthrough } from '@/components/walkthrough/WalkthroughProvider';
 
 /**
  * Owner home. Two states: first run, and the project cards.
@@ -45,7 +46,6 @@ import { checkoutReturnToast } from '@/lib/upgradeCopy';
  */
 export default function Home() {
   const router = useRouter();
-  const { data: session } = useAuthSession();
   const { toast } = useToast();
 
   const [packages, setPackages] = useState<PackageCard[]>([]);
@@ -289,6 +289,44 @@ export default function Home() {
 
   const newPackage = () => router.push('/new');
 
+  const tour = useWalkthrough();
+
+  // Step 1: New project makes the practice project instead of opening the dialog.
+  const startNewProject = () => {
+    if (tour.onScreen && tour.step === 1) {
+      void tour.createProject(false);
+      return;
+    }
+    setNewProjectOpen(true);
+  };
+
+  // The walkthrough made or removed its project (step 1, Skip step, Skip walkthrough): show it.
+  const seenTourProject = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!tour.ready) return;
+    if (seenTourProject.current === undefined) {
+      seenTourProject.current = tour.projectId;
+      return;
+    }
+    if (seenTourProject.current === tour.projectId) return;
+    seenTourProject.current = tour.projectId;
+    void load();
+  }, [tour.ready, tour.projectId, load]);
+
+  // Step 2: open the practice project's Packages panel, where Add a package lives, and keep it
+  // open: closing it (the dim swallows clicks, but Tab and Enter reach its close button) or picking
+  // another project brings it back, because the lit button lives inside it. A rail-tile filter is
+  // dropped too: it hides the empty practice project, so the panel could never open. Each setter
+  // runs only when its value differs, so this settles after one pass.
+  useEffect(() => {
+    if (!tour.onScreen || tour.step !== 2 || !tour.projectId) return;
+    if (!groups.some((g) => g.project.id === tour.projectId)) return;
+    if (focus !== null) setFocus(null);
+    if (selected !== tour.projectId) setSelected(tour.projectId);
+    if (lastId !== tour.projectId) setLastId(tour.projectId);
+    setRailOpen(true);
+  }, [tour.onScreen, tour.step, tour.projectId, groups, selected, lastId, focus]);
+
   if (loading) return <HomeSkeleton />;
 
   // Anything that isn't "still loading" gets a real answer, never the skeleton.
@@ -330,45 +368,25 @@ export default function Home() {
           onToggle={toggleRail}
         />
       )}
+      <HelpMenu hasProjects />
       <AvatarMenu />
     </>
   );
 
-  // 3e — first run. Nothing at all to show.
+  // First run, and the aftermath of deleting everything: the real dashboard, empty.
   if (packages.length === 0 && projects.length === 0) {
-    const firstName = (session?.user?.name ?? '').split(' ')[0];
     return (
       <Shell>
-        <TopBar right={<AvatarMenu />} />
+        <TopBar
+          right={
+            <>
+              <HelpMenu hasProjects={false} />
+              <AvatarMenu />
+            </>
+          }
+        />
         <PlanBanner />
-        <Column width={900}>
-          <EmptyState
-            size="lg"
-            heading={`Welcome to stiko${firstName ? `, ${firstName}` : ''}`}
-            description="Drop a set of drawings, invite the people who need to see them, and every comment lands as a note pinned exactly where it belongs."
-            actionLabel="Send your first drawings for review"
-            onAction={newPackage}
-            explainers={[
-              {
-                title: 'Drop your files',
-                body: 'Drawings, models, PDFs. Folders keep their structure.',
-              },
-              {
-                title: 'Invite reviewers',
-                body: 'They get an email and land straight on the file.',
-              },
-              {
-                title: 'Collect the notes',
-                body: 'Every comment stays pinned where it belongs.',
-              },
-            ]}
-          />
-          <p className="mt-8 text-center text-[12.5px] text-stiko-faint">
-            Waiting on an invite instead? It&apos;ll arrive by email — nothing to
-            set up here.
-          </p>
-
-        </Column>
+        <EmptyDashboard onNewProject={startNewProject} glowAllowed={tour.glowAllowed} />
 
         {/* Absent for a real first run — see the dashboardIsEmpty effect
             above. It reappears only if this screen is the aftermath of
@@ -379,6 +397,11 @@ export default function Home() {
           isOpen={trashOpen}
           onClose={() => setTrashOpen(false)}
           onRestored={load}
+        />
+        <NewProjectModal
+          isOpen={newProjectOpen}
+          onClose={() => setNewProjectOpen(false)}
+          onCreated={load}
         />
         <CommandPalette packages={packages} onNewPackage={newPackage} />
       </Shell>
@@ -528,7 +551,8 @@ export default function Home() {
               )}
 
               <button
-                onClick={() => setNewProjectOpen(true)}
+                data-walkthrough="new-project"
+                onClick={startNewProject}
                 className="flex items-center gap-[6px] rounded-[10px] bg-gradient-to-br from-[#8094F5] to-[#5B60FF] px-[14px] py-2 text-[12.5px] font-bold text-white shadow-stiko-primary transition duration-150 hover:brightness-[1.04]"
               >
                 <svg

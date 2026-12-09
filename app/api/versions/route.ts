@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { sql } from '@/lib/db';
 import { auth } from '@/lib/auth';
 import { canDeleteContent, canRenameVersion, canSeeVersion, getPackageAccess } from '@/lib/access';
+import { isWalkthroughPackage, walkthroughProjectResponse } from '@/lib/walkthrough/guard';
 
 export async function GET(request: NextRequest) {
   const session = await auth();
@@ -124,6 +125,8 @@ export async function POST(request: NextRequest) {
   if (!access?.canUpload) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
+  // The demo package keeps its one submission (lib/walkthrough/guard.ts).
+  if (await isWalkthroughPackage(portalId)) return walkthroughProjectResponse();
 
   // Taken from the package's own counter, not from MAX over live rows: the
   // latter hands the number back when the newest version is deleted, letting a

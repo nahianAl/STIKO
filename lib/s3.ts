@@ -4,6 +4,7 @@ import {
   GetObjectCommand,
   DeleteObjectCommand,
   HeadObjectCommand,
+  CopyObjectCommand,
   CreateMultipartUploadCommand,
   UploadPartCommand,
   ListPartsCommand,
@@ -236,6 +237,16 @@ export async function headObjectSize(storageKey: string): Promise<number | null>
     if (status === 404) return null;
     throw err;
   }
+}
+
+/**
+ * Server-side copy within the bucket; the bytes never pass through this server. Used for the
+ * walkthrough's demo package (lib/walkthrough/demoPackage.ts). R2 supports CopyObject.
+ * CopySource is "bucket/key", URL-encoded per segment, because the demo keys may hold spaces.
+ */
+export async function copyObject(sourceKey: string, destKey: string): Promise<void> {
+  const source = `${BUCKET}/${sourceKey.split('/').map(encodeURIComponent).join('/')}`;
+  await s3.send(new CopyObjectCommand({ Bucket: BUCKET, Key: destKey, CopySource: source }));
 }
 
 /** How long part links live. They die sooner, with the upload they belong to. */

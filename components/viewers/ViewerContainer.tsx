@@ -12,6 +12,7 @@ import type { PendingGesture } from '@/lib/measure/gesture';
 import type { LengthUnit } from '@/lib/measure/units';
 import { viewerKindFor } from '@/lib/drawingConversion';
 import { isPendingCad, opensAsModel } from '@/lib/cadConversion';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import ImageViewer, { type ContentTransform } from './ImageViewer';
 import VideoViewer from './VideoViewer';
 import CadPreparer from './CadPreparer';
@@ -162,9 +163,12 @@ export default function ViewerContainer({
   const kind = viewerKindFor(file.filename, file.convertedStorageKey);
   // A CAD file (SolidWorks, Inventor, …) is shown through its GLB; until that exists it is pending.
   const pendingCad = isPendingCad(file.filename, file.convertedStorageKey);
+  // No `kind` value means 3D (images and video are 'other' too): the render below asks the same question.
+  const isModel = opensAsModel(file.filename, file.convertedStorageKey);
 
   // Fetch presigned URL
   useEffect(() => {
+    let cancelled = false;
     setUrl(null);
     setError(false);
     if (kind === 'drawing' || pendingCad) return;
@@ -174,9 +178,20 @@ export default function ViewerContainer({
         if (!res.ok) throw new Error('Failed to get file URL');
         return res.json();
       })
-      .then(data => setUrl(data.url))
-      .catch(() => setError(true));
-  }, [viewerKey, kind, pendingCad]);
+      .then(data => {
+        if (!cancelled) setUrl(data.url);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setError(true);
+        // The walkthrough moves a 3D model that cannot load to the PDF, and skips a step whose PDF
+        // cannot load either. Once per failure: here, never from render.
+        walkthroughSignal({ name: 'viewer-load-failed', model: isModel });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [viewerKey, kind, pendingCad, isModel]);
 
   // Two dead ends that no viewer will ever report on: we could not get a URL,
   // or nothing here can open this format. Both are finished states, so release

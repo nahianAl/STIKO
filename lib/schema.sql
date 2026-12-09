@@ -571,3 +571,15 @@ CREATE TABLE IF NOT EXISTS client_reports (
 );
 CREATE INDEX IF NOT EXISTS client_reports_created_at_idx ON client_reports (created_at DESC);
 CREATE INDEX IF NOT EXISTS client_reports_user_id_idx ON client_reports (user_id, created_at DESC);
+
+-- Onboarding walkthrough, mirrored in lib/migrations/023-walkthrough.sql (see it for why).
+ALTER TABLE users ADD COLUMN IF NOT EXISTS walkthrough_status TEXT
+  CHECK (walkthrough_status IN ('active', 'finished', 'skipped'));
+ALTER TABLE users ADD COLUMN IF NOT EXISTS walkthrough_step SMALLINT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS walkthrough_project_id TEXT
+  REFERENCES projects(id) ON DELETE SET NULL;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS walkthrough_started_at TIMESTAMPTZ;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS walkthrough_ended_at TIMESTAMPTZ;
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS is_walkthrough BOOLEAN NOT NULL DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS projects_walkthrough_created_idx
+  ON projects (created_at) WHERE is_walkthrough;

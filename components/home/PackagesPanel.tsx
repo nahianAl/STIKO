@@ -16,6 +16,7 @@ import {
   type ProjectGroup,
 } from '@/lib/home';
 import { openUpgradeDialog } from '@/lib/planLimitClient';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 // Type-only: lib/queries.ts imports lib/db, which throws at module load
 // without DATABASE_URL. A type-only import is erased.
 import type { PackageCard } from '@/lib/queries';
@@ -124,6 +125,7 @@ function PanelContents({
       });
       return;
     }
+    walkthroughSignal({ name: 'add-package-clicked' });
     router.push(`/new?project=${project.id}`);
   };
 
@@ -202,6 +204,7 @@ function PanelContents({
           {canManage && (
             <button
               type="button"
+              data-walkthrough="add-package"
               onClick={addPackage}
               className="flex w-full items-center justify-center gap-[6px] rounded-[10px] border-[1.5px] border-dashed border-stiko-border-strong bg-transparent p-[11px] text-[11.5px] font-bold text-stiko-muted transition-[border-color,color] duration-150 hover:border-stiko-primary hover:text-stiko-primary"
             >

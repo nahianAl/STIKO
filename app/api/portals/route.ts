@@ -4,6 +4,7 @@ import { sql } from '@/lib/db';
 import { auth } from '@/lib/auth';
 import { isProjectMember, visiblePackageIds } from '@/lib/access';
 import { packageLimitRefusal, planLimitResponse } from '@/lib/planGate';
+import { isWalkthroughProject, walkthroughProjectResponse } from '@/lib/walkthrough/guard';
 
 /**
  * GET — packages this user may see.
@@ -68,6 +69,9 @@ export async function POST(request: NextRequest) {
   if (!(await isProjectMember(session.user.id, projectId))) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
+
+  // The practice project holds its one demo package and nothing else (lib/walkthrough/guard.ts).
+  if (await isWalkthroughProject(projectId)) return walkthroughProjectResponse();
 
   // Free: two live packages per project, charged to the project's owner.
   // After the membership check, so a 402 never tells a stranger anything.

@@ -3,6 +3,9 @@
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
 import Modal from '@/components/ui/Modal';
+import Button from '@/components/ui/Button';
+import { useWalkthrough } from '@/components/walkthrough/WalkthroughProvider';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import { submissionBadge, submissionTitle } from '@/lib/submissionName';
 import InviteeInput from '@/components/portal/InviteeInput';
 import { looksLikeEmail } from '@/lib/peopleSuggest';
@@ -37,6 +40,14 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
   const [linkAllVersions, setLinkAllVersions] = useState(true);
   const [linkScopeIds, setLinkScopeIds] = useState<string[]>([]);
   const [versions, setVersions] = useState<{ id: string; versionNumber: number; name?: string | null }[]>([]);
+
+  // The walkthrough's practice package is deleted when the run ends, so nobody can be invited to
+  // it. The server refuses (POST /api/participants answers 409); the disabled fieldset below only
+  // explains why, even with the walkthrough hidden on a narrow window. tour.portalId is null
+  // unless a run is active. On step 7, I understand moves on.
+  const tour = useWalkthrough();
+  const practice = tour.portalId !== null && tour.portalId === portalId;
+  const understanding = practice && tour.onScreen && tour.step === 7;
 
   useEffect(() => {
     if (!isOpen) return;
@@ -154,7 +165,8 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
 
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Share package">
-      <div className="flex flex-col gap-5">
+      <div data-walkthrough="share-modal" className="flex flex-col gap-5">
+        <fieldset disabled={practice} className="m-0 flex min-w-0 flex-col gap-5 border-0 p-0">
         {/* Invite by email */}
         <div>
           <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-stiko-faint mb-2">Invite someone</p>
@@ -308,18 +320,40 @@ export default function ShareModal({ isOpen, onClose, portalId }: { isOpen: bool
             Anyone with the link can sign in and join as {linkRole}. It stays
             usable by more than one person, expires in 14 days, and can be
             revoked from{' '}
-            <Link
-              href={`/portal/${portalId}/settings`}
-              onClick={onClose}
-              className="font-bold text-stiko-primary hover:text-stiko-primary-hover"
-            >
-              Settings
-            </Link>
+            {practice ? (
+              <span className="font-bold text-stiko-primary">Settings</span>
+            ) : (
+              <Link
+                href={`/portal/${portalId}/settings`}
+                onClick={onClose}
+                className="font-bold text-stiko-primary hover:text-stiko-primary-hover"
+              >
+                Settings
+              </Link>
+            )}
             .
           </p>
         </div>
 
         {error && <p className="text-[12px] font-semibold text-[#B23A52]">{error}</p>}
+        </fieldset>
+        {practice && !understanding && (
+          <p className="text-[12px] font-semibold text-stiko-secondary">
+            Sharing is off for the walkthrough’s practice package.
+          </p>
+        )}
+        {understanding && (
+          <div className="flex justify-end">
+            <Button
+              onClick={() => {
+                walkthroughSignal({ name: 'share-understood' });
+                onClose();
+              }}
+            >
+              I understand
+            </Button>
+          </div>
+        )}
       </div>
     </Modal>
   );

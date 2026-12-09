@@ -47,7 +47,7 @@ export default function CommentComposer({
   }, [filePreviews]);
 
   return (
-    <div className="bg-stiko-subtle rounded-xl p-3 flex flex-col gap-[10px]">
+    <div data-walkthrough="composer" className="bg-stiko-subtle rounded-xl p-3 flex flex-col gap-[10px]">
       {/* Tag chip — shown only when a pin has actually been placed */}
       {hasTag && (
         <div className="flex items-center gap-1.5 rounded-lg bg-stiko-tint px-2.5 py-1.5 text-xs text-stiko-primary w-fit">

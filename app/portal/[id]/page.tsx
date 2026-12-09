@@ -60,6 +60,7 @@ import { pointsPerStagePixel, type ImageSnapshotSpace } from '@/lib/measure/spac
 import { extensionOf } from '@/lib/fileFormats';
 import { viewerKindFor } from '@/lib/drawingConversion';
 import { cadPreparingLabel, isPendingCad, opensAsModel } from '@/lib/cadConversion';
+import { onWalkthroughCommand, walkthroughSignal, type WalkthroughCommand } from '@/lib/walkthrough/signals';
 
 interface Project {
   id: string;
@@ -2177,6 +2178,7 @@ export default function PortalPage() {
       // attachments AND the pin they placed, while the UI reported success. On a 3D
       // annotation that is the most expensive thing in the product to redo.
       if (!res.ok) throw new Error(messageForStatus(res.status));
+      walkthroughSignal({ name: 'comment-sent', pinned: pendingTag !== null, hasAttachment: attachments.length > 0 });
 
       setComposerText('');
       setComposerMentions([]);
@@ -2319,6 +2321,8 @@ export default function PortalPage() {
     } catch (e) {
       console.error('Failed to finish annotation:', e);
     } finally {
+      // Before endSession: the session closing after the tick must not read as a discard.
+      walkthroughSignal({ name: 'markup-applied' });
       endSession();
       setTimeout(() => composerInputRef.current?.focus(), 0);
     }
@@ -2327,6 +2331,45 @@ export default function PortalPage() {
   const handleAnnotationDiscard = () => {
     endSession();
   };
+
+  // Onboarding walkthrough (lib/walkthrough/signals.ts). Facts only: the provider decides what
+  // completes a step.
+  useEffect(() => {
+    walkthroughSignal({ name: 'pin-mode', on: tagging });
+  }, [tagging]);
+  useEffect(() => {
+    walkthroughSignal(pendingTag ? { name: 'pin-placed' } : { name: 'pin-cleared' });
+  }, [pendingTag]);
+  useEffect(() => {
+    walkthroughSignal({ name: 'markup-session', open: annotating });
+  }, [annotating]);
+  useEffect(() => {
+    if (selectedFileId) walkthroughSignal({ name: 'file-switched', fileId: selectedFileId });
+  }, [selectedFileId]);
+
+  // The canvas reports that something was drawn, not what; the tool still armed says what.
+  // A text box reports twice (on creation, and on commit after the tool has gone back to
+  // pointer), so a report under the pointer is ignored.
+  const handleObjectCreated = () => {
+    if (activeTool !== 'pointer') walkthroughSignal({ name: 'markup-object-added', type: activeTool });
+    setActiveTool('pointer');
+  };
+
+  // Walkthrough commands. Skip step tidies the tools away; a 3D model that will not load hands
+  // steps 4 and 5 to the PDF. Through a ref, so one subscription always sees current state.
+  const walkthroughCommandRef = useRef<(command: WalkthroughCommand) => void>(() => {});
+  walkthroughCommandRef.current = (command) => {
+    if (command === 'reset-tools') {
+      if (annotatingRef.current) endSession();
+      setActiveTool('pointer');
+      setTagging(false);
+      setPendingTag(null);
+    } else if (command === 'select-pdf') {
+      const pdf = files.find((f) => /\.pdf$/i.test(f.filename));
+      if (pdf) setSelectedFileId(pdf.id);
+    }
+  };
+  useEffect(() => onWalkthroughCommand((command) => walkthroughCommandRef.current(command)), []);
 
   // Insert-image action: ensure a session is running (captures the snapshot for non-PDF),
   // then open the file picker within the same user gesture.
@@ -2472,7 +2515,7 @@ export default function PortalPage() {
             pdfViewerRef={pdfKonvaRef}
             modelViewerRef={modelViewerRef}
             pendingCommentId={pendingTag ? PENDING_TAG_ID : null}
-            onObjectCreated={() => setActiveTool('pointer')}
+            onObjectCreated={handleObjectCreated}
             onSelectionChange={handleSelectionChange}
             onReady={handleViewerReady}
             onDrawingConverted={handleDrawingConverted}
@@ -2578,7 +2621,7 @@ export default function PortalPage() {
 
         {/* Center Panel: File Viewer with Drawing Tools & Markup Overlay */}
         <div className="flex flex-col gap-3 min-h-0 overflow-hidden">
-          <div ref={viewerAreaRef} className="relative flex-1 overflow-hidden bg-white rounded-panel shadow-stiko-panel">
+          <div ref={viewerAreaRef} data-walkthrough="viewport" className="relative flex-1 overflow-hidden bg-white rounded-panel shadow-stiko-panel">
             <div className="absolute inset-0 pointer-events-none" style={{ background: 'repeating-linear-gradient(45deg, #F6F8FE 0 16px, #FBFCFF 16px 32px)' }} />
             {renderFileViewer()}
 
@@ -2765,7 +2808,7 @@ export default function PortalPage() {
                 color={drawingColor}
                 strokeWidth={drawingStrokeWidth}
                 handleRef={annotationCanvasRef}
-                onObjectCreated={() => setActiveTool('pointer')}
+                onObjectCreated={handleObjectCreated}
                 onSelectionChange={handleSelectionChange}
                 // The third measurement surface. Every prop in this group is gated on
                 // `measuresOnCanvas` — see its definition for why a canvas that DRAWS here is not

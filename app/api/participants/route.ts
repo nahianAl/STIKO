@@ -6,6 +6,7 @@ import { getPackageAccess } from '@/lib/access';
 import { sendEmail, inviteEmail } from '@/lib/email';
 import { appBaseUrl } from '@/lib/appUrl';
 import { track } from '@/lib/analytics/server';
+import { isWalkthroughPackage, walkthroughProjectResponse } from '@/lib/walkthrough/guard';
 
 const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
 
@@ -142,6 +143,13 @@ export async function POST(request: NextRequest) {
   const access = await getPackageAccess(session.user.id, portalId);
   if (!access?.canManagePeople) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
+  }
+
+  // The practice package is deleted when the walkthrough ends. Inviting someone to it would email
+  // a link that goes dead minutes later, so the server refuses it at every step of a run, and for
+  // a leftover practice project after the walkthrough is switched off.
+  if (await isWalkthroughPackage(portalId)) {
+    return walkthroughProjectResponse('Sharing is off for the walkthrough’s practice package.');
   }
 
   const token = uuidv4();

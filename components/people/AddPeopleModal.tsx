@@ -94,6 +94,10 @@ export function AddPeopleModal({
     setSending(true);
     let delivered = 0;
     let failed = 0;
+    // Invitations the server refused (for example the walkthrough's practice package), with the
+    // first reason it gave. Never counted as sent.
+    let refused = 0;
+    let refusal: string | null = null;
 
     for (const email of parsed) {
       for (const [portalId, { role, canDownload, allVersions, versionIds }] of Object.entries(
@@ -103,10 +107,14 @@ export function AddPeopleModal({
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ portalId, email, role, canDownload, allVersions, versionIds, note }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (res.ok && data.emailDelivered) delivered++;
-        else if (res.ok) failed++;
+        }).catch(() => null);
+        const data = res ? await res.json().catch(() => ({})) : {};
+        if (res?.ok && data.emailDelivered) delivered++;
+        else if (res?.ok) failed++;
+        else {
+          refused++;
+          if (refusal === null && typeof data.error === 'string') refusal = data.error;
+        }
       }
     }
 
@@ -115,8 +123,15 @@ export function AddPeopleModal({
     setNote('');
     onClose();
 
-    // Never claim an email was sent when no provider is configured.
-    if (failed > 0 && delivered === 0) {
+    if (refused > 0) {
+      const reason = refusal ?? 'Check your connection and try again.';
+      toast(
+        delivered + failed === 0
+          ? `Couldn’t send the invitation${parsed.length === 1 ? '' : 's'}. ${reason}`
+          : `Some invitations couldn’t be sent. ${reason}`
+      );
+    } else if (failed > 0 && delivered === 0) {
+      // Never claim an email was sent when no provider is configured.
       toast('Invitations created — copy the link to share them');
     } else {
       toast(`Invitation${parsed.length === 1 ? '' : 's'} sent`);

@@ -32,15 +32,18 @@ function ActionButton({
   label,
   tint,
   onClick,
+  tourId,
   children,
 }: {
   label: string;
   tint: string;
   onClick: () => void;
+  /** data-walkthrough target (lib/walkthrough/steps.ts). */
+  tourId?: string;
   children: React.ReactNode;
 }) {
   return (
-    <div className="group relative flex">
+    <div className="group relative flex" data-walkthrough={tourId}>
       <button
         aria-label={label}
         onClick={onClick}
@@ -94,7 +97,7 @@ export default function AnnotationBanner({
         <ActionButton label="Discard" tint={ACTION_TINTS.discard} onClick={onDiscard}>
           {CrossIcon}
         </ActionButton>
-        <ActionButton label="Apply" tint={ACTION_TINTS.apply} onClick={onApply}>
+        <ActionButton label="Apply" tourId="markup-apply" tint={ACTION_TINTS.apply} onClick={onApply}>
           {TickIcon}
         </ActionButton>
       </div>

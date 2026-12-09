@@ -4,6 +4,9 @@ import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import Button from '@/components/ui/Button';
 import { LogoMark, Wordmark } from '@/components/ui/Shell';
+import { useAuthSession } from '@/lib/authClient';
+import HomeButton from '@/components/walkthrough/HomeButton';
+import { onWalkthroughCommand, walkthroughSignal } from '@/lib/walkthrough/signals';
 import { WhoCanSeeThis } from './WhoCanSeeThis';
 import ShareModal from './ShareModal';
 
@@ -52,6 +55,26 @@ export default function PortalTopBar({
   const [info, setInfo] = useState<AccessInfo | null>(null);
   const [showShare, setShowShare] = useState(false);
 
+  // A public-link viewer has no dashboard to go home to.
+  const { status } = useAuthSession();
+
+  // Walkthrough step 7 (lib/walkthrough/signals.ts): report opening and closing, and close when
+  // the step is skipped, so the window's scrim cannot cover Home at step 8.
+  useEffect(
+    () => onWalkthroughCommand((command) => {
+      if (command === 'close-share') setShowShare(false);
+    }),
+    [],
+  );
+  const openShare = () => {
+    setShowShare(true);
+    walkthroughSignal({ name: 'share-opened' });
+  };
+  const closeShare = () => {
+    setShowShare(false);
+    walkthroughSignal({ name: 'share-closed' });
+  };
+
   useEffect(() => {
     fetch(`/api/portals/${portalId}/access`)
       .then((r) => (r.ok ? r.json() : null))
@@ -69,6 +92,7 @@ export default function PortalTopBar({
           <LogoMark />
           <Wordmark />
         </Link>
+        {status === 'authenticated' && <HomeButton />}
         <div className="flex min-w-0 items-center gap-2 text-[13px]">
           {project?.name && (
             <>
@@ -99,32 +123,34 @@ export default function PortalTopBar({
         )}
 
         {info?.access.canManagePeople && (
-          <Button variant="secondary" onClick={() => setShowShare(true)}>
-            <span className="flex items-center gap-[6px]">
-              <svg
-                className="h-[13px] w-[13px]"
-                fill="none"
-                viewBox="0 0 24 24"
-                stroke="currentColor"
-                strokeWidth={2}
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <circle cx="18" cy="5" r="3" />
-                <circle cx="6" cy="12" r="3" />
-                <circle cx="18" cy="19" r="3" />
-                <path d="M8.59 13.51l6.83 3.98M15.41 6.51L8.59 10.49" />
-              </svg>
-              Share
-            </span>
-          </Button>
+          <span data-walkthrough="share" className="flex">
+            <Button variant="secondary" onClick={openShare}>
+              <span className="flex items-center gap-[6px]">
+                <svg
+                  className="h-[13px] w-[13px]"
+                  fill="none"
+                  viewBox="0 0 24 24"
+                  stroke="currentColor"
+                  strokeWidth={2}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <circle cx="18" cy="5" r="3" />
+                  <circle cx="6" cy="12" r="3" />
+                  <circle cx="18" cy="19" r="3" />
+                  <path d="M8.59 13.51l6.83 3.98M15.41 6.51L8.59 10.49" />
+                </svg>
+                Share
+              </span>
+            </Button>
+          </span>
         )}
 
       </div>
 
       <ShareModal
         isOpen={showShare}
-        onClose={() => setShowShare(false)}
+        onClose={closeShare}
         portalId={portalId}
       />
     </header>

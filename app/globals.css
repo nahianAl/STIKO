@@ -134,3 +134,17 @@ a:hover {
   --stiko-rail-w: clamp(264px, calc((100vw - 32px) * 0.28), 356px);
   --stiko-packages-w: clamp(280px, calc((100vw - 32px) * 0.3), 372px);
 }
+
+/* Onboarding walkthrough: the ring's soft pulse (components/walkthrough/WalkthroughLayer.tsx,
+   components/home/EmptyDashboard.tsx). Still, not hidden, for reduced motion: the ring alone
+   carries the meaning. */
+@keyframes stiko-tour-pulse {
+  0% { transform: scale(0.97); opacity: 0.9; }
+  100% { transform: scale(1.12); opacity: 0; }
+}
+.stiko-tour-pulse {
+  animation: stiko-tour-pulse 1.8s ease-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .stiko-tour-pulse { animation: none; opacity: 0; }
+}

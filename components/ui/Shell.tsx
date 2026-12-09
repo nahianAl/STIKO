@@ -2,6 +2,7 @@
 
 import React from 'react';
 import Link from 'next/link';
+import HomeButton from '@/components/walkthrough/HomeButton';
 
 /**
  * The app shell (02): full viewport, #F6F8FE field, 12px padding, 12px gaps.
@@ -90,10 +91,13 @@ export function TopBar({
   crumbs,
   left,
   right,
+  home = false,
 }: {
   crumbs?: Crumb[];
   left?: React.ReactNode;
   right?: React.ReactNode;
+  /** ← Home after the logo, on every signed-in page but the dashboard. */
+  home?: boolean;
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 rounded-panel bg-white px-[18px] shadow-stiko-panel">
@@ -102,6 +106,7 @@ export function TopBar({
           <LogoMark />
           <Wordmark />
         </Link>
+        {home && <HomeButton />}
         {crumbs && crumbs.length > 0 && (
           <>
             <span className="text-stiko-crumb">›</span>

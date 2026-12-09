@@ -2,6 +2,7 @@
 
 import { Component, type ReactNode } from 'react';
 import { ModelDisplayError } from '@/lib/model/modelDisplayError';
+import { walkthroughSignal } from '@/lib/walkthrough/signals';
 
 /**
  * The viewer had no error boundary. A throw from useLoader inside <Suspense> had nothing to
@@ -37,6 +38,8 @@ export default class ModelErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: unknown) {
     console.warn('3D model could not be displayed.', error);
+    // Walkthrough steps 4 and 5 move to the PDF instead of teaching on a broken model.
+    walkthroughSignal({ name: 'viewer-load-failed', model: true });
     this.props.onReady?.();
   }
 

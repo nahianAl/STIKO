@@ -13,6 +13,8 @@ import { profileCookieHeader, signProfileCookie } from '@/lib/kyc/profileCookie'
 import { CONSENT_COOKIE, consentRequired, consentValue } from '@/lib/geo';
 import { ensureWorkspace } from '@/lib/workspaces';
 import { identifyWorkspace, track } from '@/lib/analytics/server';
+import { marksOnWelcome } from '@/lib/walkthrough/rules';
+import { markWalkthroughEligible } from '@/lib/walkthrough/store';
 
 const KINDS: readonly SubmitKind[] = ['full', 'role', 'company'];
 
@@ -79,6 +81,17 @@ export async function POST(request: NextRequest) {
     },
     country, region, businessEmail,
   });
+
+  // The onboarding walkthrough is offered to self-signup owners only, once (walkthrough spec,
+  // "Who gets it"). The SQL never resets an account that already had it. A failure here must not
+  // fail the form the user just submitted.
+  if (marksOnWelcome(kind)) {
+    try {
+      await markWalkthroughEligible(userId);
+    } catch (err) {
+      console.error('[welcome] could not offer the walkthrough', err);
+    }
+  }
 
   // Codes only: "Other" free text never leaves Postgres (plan Global Constraints).
   // The marketing checkbox is grant-only (store.ts), so an unticked box says nothing
