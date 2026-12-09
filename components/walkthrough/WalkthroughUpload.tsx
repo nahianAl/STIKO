@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import Button from '@/components/ui/Button';
 import { Column, Shell, TopBar } from '@/components/ui/Shell';
 import { ErrorBanner, Field, Input } from '@/components/ui/Primitives';
-import { DEMO_COUNT } from '@/lib/walkthrough/demoFiles';
+import { DEMO_MIN } from '@/lib/walkthrough/demoFiles';
 import { PACKAGE_NAME_MAX, WALKTHROUGH_PACKAGE_NAME, WALKTHROUGH_PROJECT_NAME } from '@/lib/walkthrough/rules';
 import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import DemoUpload from './DemoUpload';
@@ -20,7 +20,7 @@ export default function WalkthroughUpload() {
   const tour = useWalkthrough();
   const [added, setAdded] = useState<string[]>([]);
   const [name, setName] = useState(WALKTHROUGH_PACKAGE_NAME);
-  const ready = added.length === DEMO_COUNT;
+  const ready = added.length >= DEMO_MIN;
 
   useEffect(() => {
     walkthroughSignal({ name: 'demo-files-changed', count: added.length });
@@ -32,7 +32,7 @@ export default function WalkthroughUpload() {
       <Column width={740}>
         <h1 className="text-[28px] font-extrabold tracking-title text-stiko-ink">New package</h1>
         <p className="mt-1 text-[13px] text-stiko-muted">
-          Add the demo files. They’re removed when the walkthrough ends.
+          Add at least two demo files. They’re removed when the walkthrough ends.
         </p>
 
         <div className="mt-5 rounded-sheet bg-white p-[22px] shadow-stiko-panel">
@@ -66,7 +66,7 @@ export default function WalkthroughUpload() {
         <div className="mt-4 flex items-center justify-between">
           <span className="text-[12.5px] text-stiko-faint">The practice package is removed when the walkthrough ends.</span>
           <span data-walkthrough="create-package" className="flex">
-            <Button disabled={!ready || tour.busy} onClick={() => void tour.createDemoPackage(name)}>
+            <Button disabled={!ready || tour.busy} onClick={() => void tour.createDemoPackage(name, added)}>
               {tour.busy ? 'Setting up…' : 'Create & send for review'}
             </Button>
           </span>

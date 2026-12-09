@@ -20,7 +20,8 @@ product once, with no friction, and then be left on an empty dashboard to start 
 - A demo library on the upload screen, and a server-side "demo package" that copies the fixed
   demo files instead of uploading.
 - A **Help** button on the dashboard top bar (how-to video, replay the walkthrough).
-- A **← Home** button beside the logo on every signed-in page except the dashboard.
+- A **‹ Home** button (a bare chevron, no label; left of the logo since 2026-12-08) on every
+  signed-in page except the dashboard.
 - The empty dashboard replaces the three-card first-run screen for everyone, and **New project**
   glows for 5 seconds whenever the dashboard is completely empty.
 - PostHog events for each step, a kill switch, and the cleanup of walkthrough projects.
@@ -37,8 +38,9 @@ product once, with no friction, and then be left on an empty dashboard to start 
 
 - The walkthrough project is **deleted outright** when the walkthrough is finished or skipped.
   Nothing goes to the Trash, and the dashboard is empty afterwards.
-- The nine-step sequence below, including **← Home** as step 8 and **every** demo file being
-  required at step 3 (four then; nine since 2026-12-08, with **Add all** one click away).
+- The nine-step sequence below, including **‹ Home** as step 8. Step 3 asks for **at least two**
+  demo files (user, 2026-12-08; it asked for every one before: four, then nine), with **Add all**
+  one click away. The package holds only the files added.
 - The look in the mockup: a dark dim with one lit target, one hint bubble per step, progress and
   **Skip walkthrough** in a floating bar at the bottom, the demo tray inside the upload card beside
   the drop box.
@@ -56,12 +58,12 @@ Copy follows the vocabulary rules: "package", "submission", "review" only as a v
 |---|--------|-----------|---------------------|---------------|-----------|
 | 1 | Dashboard | **New project** | *Start with a project* / A project holds the files you send out for review. We'll make a practice one together. It takes about two minutes. | the walkthrough project exists | yes: creates it for them |
 | 2 | Dashboard | **Add a package** in the Packages panel (opened automatically) | *Add a package* / A package is a set of files you send for review. | Add a package clicked (navigates to `/new?project=<id>`) | yes: navigates for them |
-| 3 | Upload | the drop box and demo tray together; then **Create & send for review** | *Drag the demo files in* / These are practice files, so you can try everything safely. Drag them onto the box, or click one to add it. **N of 4 added**, **Add all**. Once all four are in: *Send it for review* / This creates the package and opens it. | the demo package is published | **no**; only Skip walkthrough |
+| 3 | Upload | the drop box and demo tray together; then **Create & send for review** | *Drag the demo files in* / These are practice files, so you can try everything safely. Drag at least two onto the box, or click one to add it. **N of 9 added · add at least 2**, **Add all**. Once two are in: *Send it for review* / This creates the package and opens it. You can still add more files first. (The library stays lit, so more can go in.) | the demo package is published | **no**; only Skip walkthrough |
 | 4 | Viewer (3D model open) | **Comment pin**, then the viewport, then the comment box | *Pin a comment* / Click the pin, then click anywhere on the model. → *Click anywhere on the model* → *Write a comment and send it* | a pinned comment is sent | yes |
 | 5 | Viewer | a drawing tool (Freehand or Shapes), then **Arrow**, then **Text**, then the green tick, then **Send** | *Mark it up* / Draw on the model, freehand or with a shape. → *Add an arrow* → *Type a note* (Text tool) → *Press the green tick* / It attaches your markup to a comment. → *Send it* | a comment with the markup attached is sent | yes: discards an open markup session |
 | 6 | Viewer | the file list | *Switch files* / Every file in the package is here. Open another one. | any other file is opened | yes |
 | 7 | Viewer | **Share**, then the whole Share window | *Share with your team* / See how to invite people or share a link. → (in the window) You don't have to invite anyone now. | **I understand** clicked (a button the Share window shows only during the walkthrough) | yes |
-| 8 | Viewer | **← Home** | *Head back to your dashboard* / This button is on every page. | Home clicked: the walkthrough ends as finished and the project is purged | yes: ends and navigates for them |
+| 8 | Viewer | **‹ Home** | *Head back to your dashboard* / This button is on every page. | Home clicked: the walkthrough ends as finished and the project is purged | yes: ends and navigates for them |
 | 9 | Dashboard (empty) | **Help** | *Help is always here* / We've cleared away the practice project, so this space is all yours. Come back here whenever you want a refresher. Shows the Help menu's two items. **Got it**. | Got it | n/a |
 | 10 | Dashboard (empty) | **New project**, no dim, 5 s | *Now you can create your own project.* | timeout | n/a |
 
@@ -268,7 +270,11 @@ Targets are tagged `data-walkthrough="new-project" | "add-package" | "demo-drop"
     top and the demo library below it, labelled "Demo library: practice files for the walkthrough",
     a three-column grid of cards with a thumbnail, a title and a format chip. Added files show in the
     drop box as small rows with their thumbnails. Cards can be dragged onto the drop box or clicked;
-    **Add all** adds the rest. Added cards dim and read "Added".
+    **Add all** adds the rest. Added cards dim and read "Added". **Create & send for review** is
+    enabled once two are in; the request sends their ids (`files`), and the server copies only
+    those, in library order. The PDF is last in the library, so the viewer always opens on a 3D
+    model. When that model fails and the PDF was not added, steps 4 and 5 skip themselves as if
+    the PDF had failed too.
   - Files dropped from the computer are refused with an inline note: *In the walkthrough, use the
     demo files.*
   - The package name is pre-filled "Walkthrough demo" and editable. The project row shows
@@ -313,8 +319,8 @@ change cannot disturb its batching and ordering guarantees.*
   **Replay the walkthrough** (only when `enabled` and the window is at least 1024 px wide; confirms
   first if the account has projects:
   *This adds a practice project for a few minutes. It's removed when you finish.*).
-- **← Home:** `TopBar` (`components/ui/Shell.tsx`) gains an optional `home` prop that renders a
-  divider and a **← Home** link to `/` after the logo. `app/new/page.tsx` and
+- **‹ Home:** `TopBar` (`components/ui/Shell.tsx`) gains an optional `home` prop that renders a
+  bare chevron link to `/` (aria-label and tooltip "Home") before the logo. `app/new/page.tsx` and
   `components/settings/SettingsShell.tsx` pass it; the dashboard does not. `PortalTopBar` renders the
   same control, only for a signed-in viewer (a public-link viewer has no dashboard).
 - **Share window:** during step 7, `ShareModal` shows an **I understand** primary button at the

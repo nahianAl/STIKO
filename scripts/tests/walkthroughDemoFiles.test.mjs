@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
-import { DEMO_COUNT, DEMO_CREDITS, DEMO_FILES, DEMO_PREFIX } from '../../lib/walkthrough/demoFiles.ts';
+import { DEMO_COUNT, DEMO_CREDITS, DEMO_FILES, DEMO_MIN, DEMO_PREFIX, pickDemoFiles } from '../../lib/walkthrough/demoFiles.ts';
 import { isCadFilename } from '../../lib/cadConversion.ts';
 import { extensionOf } from '../../lib/fileFormats.ts';
 
@@ -52,4 +52,23 @@ test('every demo file has a thumbnail', () => {
 test('credits link out over https', () => {
   assert.ok(DEMO_CREDITS.length > 0);
   for (const c of DEMO_CREDITS) assert.match(c.href, /^https:\/\//, c.text);
+});
+
+test('the PDF is last, so any two files include a 3D model for the viewer to open on', () => {
+  assert.match(DEMO_FILES[DEMO_COUNT - 1].name, /\.pdf$/i);
+  assert.equal(DEMO_FILES.filter((f) => /\.pdf$/i.test(f.name)).length, 1);
+});
+
+test('pickDemoFiles keeps library order and asks for at least two', () => {
+  const ids = (files) => files.map((f) => f.id);
+  assert.equal(DEMO_MIN, 2);
+  assert.deepEqual(ids(pickDemoFiles(['housing-drawing', 'microscope'])), ['microscope', 'housing-drawing']);
+  assert.deepEqual(ids(pickDemoFiles(DEMO_FILES.map((f) => f.id).reverse())), DEMO_FILES.map((f) => f.id));
+  assert.equal(pickDemoFiles(['microscope']), null);
+  assert.equal(pickDemoFiles(['microscope', 'microscope']), null, 'a repeat counts once');
+  assert.equal(pickDemoFiles(['microscope', 'not-a-demo']), null, 'an unknown id counts for nothing');
+  assert.deepEqual(ids(pickDemoFiles(['castle-door', 42, 'bevel-gear', 'nope'])), ['castle-door', 'bevel-gear']);
+  assert.equal(pickDemoFiles(undefined), null);
+  assert.equal(pickDemoFiles('microscope,lounge-chair'), null);
+  assert.equal(pickDemoFiles([]), null);
 });

@@ -96,17 +96,17 @@ export function TopBar({
   crumbs?: Crumb[];
   left?: React.ReactNode;
   right?: React.ReactNode;
-  /** ← Home after the logo, on every signed-in page but the dashboard. */
+  /** A ‹ back to the dashboard before the logo, on every signed-in page but the dashboard. */
   home?: boolean;
 }) {
   return (
     <header className="flex h-[52px] shrink-0 items-center justify-between gap-4 rounded-panel bg-white px-[18px] shadow-stiko-panel">
       <div className="flex min-w-0 items-center gap-3">
+        {home && <HomeButton />}
         <Link href="/" className="flex shrink-0 items-center gap-[9px]">
           <LogoMark />
           <Wordmark />
         </Link>
-        {home && <HomeButton />}
         {crumbs && crumbs.length > 0 && (
           <>
             <span className="text-stiko-crumb">›</span>

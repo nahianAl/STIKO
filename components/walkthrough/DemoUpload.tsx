@@ -20,7 +20,8 @@ function Thumb({ id, className }: { id: string; className: string }) {
 
 /**
  * Step 3's drop box and demo library (walkthrough spec §5). Only the demo files go in: they are
- * already in storage, and the server copies them. Click a card, drag it, or use Add all.
+ * already in storage, and the server copies the ones added (at least two). Click a card, drag it,
+ * or use Add all.
  */
 export default function DemoUpload({
   added,
@@ -91,7 +92,7 @@ export default function DemoUpload({
         )}
         <div className="flex flex-1 flex-col items-center justify-center py-3 text-center">
           <p className="text-[14px] font-bold text-stiko-ink">{all ? 'All demo files added' : 'Drop demo files here'}</p>
-          {!all && <p className="mt-[3px] text-[12.5px] text-stiko-muted">Drag them from the library below, or click one.</p>}
+          {!all && <p className="mt-[3px] text-[12.5px] text-stiko-muted">Drag at least two from the library below, or click one.</p>}
           {refused && (
             <p role="alert" className="mt-2 text-[12px] font-semibold text-[#B23A52]">
               In the walkthrough, use the demo files.

@@ -70,16 +70,17 @@ export function hintFor(step: number, sub: number, ctx: HintContext): Hint | nul
       return sub === 0
         ? {
             title: 'Drag the demo files in',
-            body: 'These are practice files, so you can try everything safely. Drag them onto the box, or click one to add it.',
+            body: 'These are practice files, so you can try everything safely. Drag at least two onto the box, or click one to add it.',
             ring: ['demo-drop'],
             extra: 'demo-counter',
             skippable: false,
           }
         : {
             title: 'Send it for review',
-            body: 'This creates the package and opens it.',
+            body: 'This creates the package and opens it. You can still add more files first.',
             ring: ['create-package'],
-            hole: ['package-name'],
+            // The library stays lit: two files are enough, but more can still go in.
+            hole: ['demo-drop', 'package-name'],
             skippable: false,
           };
     case 4:

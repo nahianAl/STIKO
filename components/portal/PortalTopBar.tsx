@@ -88,11 +88,11 @@ export default function PortalTopBar({
   return (
     <header className="flex h-[52px] flex-shrink-0 items-center justify-between rounded-panel bg-white px-[18px] shadow-stiko-panel">
       <div className="flex min-w-0 items-center gap-[14px]">
+        {status === 'authenticated' && <HomeButton />}
         <Link href="/" className="flex shrink-0 items-center gap-[9px]">
           <LogoMark />
           <Wordmark />
         </Link>
-        {status === 'authenticated' && <HomeButton />}
         <div className="flex min-w-0 items-center gap-2 text-[13px]">
           {project?.name && (
             <>
