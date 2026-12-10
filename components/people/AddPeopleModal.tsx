@@ -3,7 +3,8 @@
 import React, { useState, useEffect } from 'react';
 import Modal from '@/components/ui/Modal';
 import Button from '@/components/ui/Button';
-import { Field, Input, Note, Textarea } from '@/components/ui/Primitives';
+import { Field, Note, Textarea, inputClass } from '@/components/ui/Primitives';
+import InviteeInput from '@/components/portal/InviteeInput';
 import { useToast } from '@/components/ui/Toast';
 import type { ProjectPackage } from '@/lib/projectOverview';
 import { submissionBadge, submissionTitle } from '@/lib/submissionName';
@@ -175,10 +176,15 @@ export function AddPeopleModal({
     >
       <div className="flex flex-col gap-[18px]">
         <Field label="Who" hint="comma- or paste-separated">
-          <Input
+          {/* With exactly one package ticked, people who can already open it are
+              not suggested; with several there is no single package to check. */}
+          <InviteeInput
+            multiple
+            portalId={chosen.length === 1 ? chosen[0] : undefined}
             value={emails}
-            onChange={(e) => setEmails(e.target.value)}
+            onChange={setEmails}
             placeholder="name@company.com, another@company.com"
+            className={`${inputClass} w-full`}
             autoFocus
           />
         </Field>
