@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { getFileChip } from '@/lib/fileChips';
 import { SkeletonBar } from '@/components/ui/Primitives';
+import { preserveIfUnchanged } from '@/lib/portalActivity';
 import type { FileRecord, Version } from '@/lib/types';
 import { submissionBadge, submissionTitle } from '@/lib/submissionName';
 
@@ -10,11 +11,18 @@ interface FileTreeSidebarProps {
   versions: Version[];
   /** version id -> AI-generated one-line headline, when a brief exists for it. */
   headlines?: Record<string, string>;
+  /** The submission the open file belongs to. */
   selectedVersionId: string | null;
-  onSelectVersion: (versionId: string) => void;
+  /** The selected submission's files. The page owns this list and keeps it live. */
   files: FileRecord[];
+  /** True while the page is (re)loading `files` for a newly selected submission. */
+  filesLoading?: boolean;
   selectedFileId: string | null;
-  onSelectFile: (fileId: string) => void;
+  /** Opens a file. A file from another open submission moves the page to that submission. */
+  onSelectFile: (fileId: string, versionId: string) => void;
+  /** Bumped when the live feed reports a file change, so open submissions other than the
+   *  selected one re-read their lists too. */
+  filesRefreshKey?: number;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
   /** Opens the new-version drawer (2e). Absent when the viewer can't upload. */
@@ -181,22 +189,143 @@ function FileItem({
   );
 }
 
+/** One open submission's files (bare rows) + folders (filled bars), indented beneath its card. */
+function SubmissionFiles({
+  files,
+  selectedFileId,
+  onSelectFile,
+}: {
+  files: FileRecord[];
+  selectedFileId: string | null;
+  onSelectFile: (fileId: string) => void;
+}) {
+  const tree = useMemo(() => buildFolderTree(files), [files]);
+  if (files.length === 0) {
+    return <p className="text-[12px] text-stiko-faint px-1 py-1">No files in this submission</p>;
+  }
+  return (
+    <>
+      {tree.rootFiles.map((file) => (
+        <FileItem key={file.id} file={file} isSelected={file.id === selectedFileId} onSelect={() => onSelectFile(file.id)} />
+      ))}
+      {tree.folders.map((folder) => (
+        <FolderItem key={folder.path} folder={folder} selectedFileId={selectedFileId} onSelectFile={onSelectFile} />
+      ))}
+    </>
+  );
+}
+
 export default function FileTreeSidebar({
   versions,
   headlines,
   selectedVersionId,
-  onSelectVersion,
   files,
+  filesLoading,
   selectedFileId,
   onSelectFile,
+  filesRefreshKey,
   collapsed,
   onToggleCollapse,
   onSubmitVersion,
   loading,
   onOpenVersionDetails,
 }: FileTreeSidebarProps) {
-  const tree = useMemo(() => buildFolderTree(files), [files]);
   const maxVersion = versions.reduce((m, v) => Math.max(m, v.versionNumber), 0);
+
+  // Which submissions are open. Independent of which one is SELECTED: the card only opens and
+  // closes its list, any number can be open at once, and the viewer moves only when a file is
+  // clicked.
+  const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
+
+  // Whichever submission becomes selected — on load, from a deep link, or as the fallback after a
+  // delete — is opened, so the file on screen is visible in the rail. Adjusted during render
+  // rather than in an effect, so the newly selected card never paints closed for a frame. Only on
+  // a CHANGE of selection: closing the selected card afterwards is the user's call and sticks.
+  const [autoOpenedFor, setAutoOpenedFor] = useState<string | null>(null);
+  if (selectedVersionId && selectedVersionId !== autoOpenedFor) {
+    setAutoOpenedFor(selectedVersionId);
+    setOpenIds((prev) => (prev.has(selectedVersionId) ? prev : new Set(prev).add(selectedVersionId)));
+  }
+
+  // Last known file list per submission. The selected one's live list is the `files` prop; this
+  // serves every OTHER open submission, and stands in for the selected one while the page reloads
+  // it, so switching submissions does not blank a list that is already on screen.
+  const [knownFiles, setKnownFiles] = useState<Record<string, FileRecord[] | 'error'>>({});
+
+  const loadFiles = useCallback(async (versionId: string) => {
+    try {
+      const res = await fetch(`/api/files?versionId=${versionId}`);
+      // A 401/403 body is an object, and a proxy's error page is not JSON at all — neither may
+      // reach the list.
+      const payload: unknown = res.ok ? await res.json() : null;
+      if (!Array.isArray(payload)) throw new Error(`files ${res.status}`);
+      const data = payload as FileRecord[];
+      setKnownFiles((prev) => {
+        const current = prev[versionId];
+        const next = Array.isArray(current) ? preserveIfUnchanged(current, data) : data;
+        return next === current ? prev : { ...prev, [versionId]: next };
+      });
+    } catch {
+      // A list already on screen stays; only a submission with nothing to show says it failed.
+      setKnownFiles((prev) => (prev[versionId] ? prev : { ...prev, [versionId]: 'error' }));
+    }
+  }, []);
+
+  // The selected submission's settled list is remembered, so it is current when another
+  // submission takes over the page while this one stays open. Checked against each file's own
+  // versionId: for one render after a delete, `files` can still hold the previous submission's.
+  useEffect(() => {
+    if (!selectedVersionId || filesLoading) return;
+    if (!files.every((f) => f.versionId === selectedVersionId)) return;
+    setKnownFiles((prev) =>
+      prev[selectedVersionId] === files ? prev : { ...prev, [selectedVersionId]: files }
+    );
+  }, [files, filesLoading, selectedVersionId]);
+
+  // A live file change re-reads every open, unselected submission (the page already re-reads the
+  // selected one). Through refs so the effect fires on the feed's bump alone.
+  const openIdsRef = useRef(openIds);
+  openIdsRef.current = openIds;
+  const selectedVersionIdRef = useRef(selectedVersionId);
+  selectedVersionIdRef.current = selectedVersionId;
+  const versionsRef = useRef(versions);
+  versionsRef.current = versions;
+  useEffect(() => {
+    if (!filesRefreshKey) return;
+    for (const v of versionsRef.current) {
+      if (v.id !== selectedVersionIdRef.current && openIdsRef.current.has(v.id)) loadFiles(v.id);
+    }
+  }, [filesRefreshKey, loadFiles]);
+
+  const toggleOpen = (versionId: string) => {
+    const opening = !openIds.has(versionId);
+    const next = new Set(openIds);
+    if (opening) next.add(versionId);
+    else next.delete(versionId);
+    setOpenIds(next);
+    // Re-read on every open, not just the first: a cached list shows at once and is refreshed
+    // underneath it. A previous failure goes back to "loading" for the retry.
+    if (opening && versionId !== selectedVersionId) {
+      setKnownFiles((prev) => {
+        if (prev[versionId] !== 'error') return prev;
+        const rest = { ...prev };
+        delete rest[versionId];
+        return rest;
+      });
+      loadFiles(versionId);
+    }
+  };
+
+  const filesFor = (versionId: string): FileRecord[] | 'loading' | 'error' => {
+    if (
+      versionId === selectedVersionId &&
+      !filesLoading &&
+      files.every((f) => f.versionId === versionId)
+    ) {
+      return files;
+    }
+    return knownFiles[versionId] ?? 'loading';
+  };
 
   // Collapsed state: narrow strip with toggle + version count
   if (collapsed) {
@@ -252,19 +381,23 @@ export default function FileTreeSidebar({
         ) : (
           versions.map((version) => {
             const isSelected = version.id === selectedVersionId;
+            const isOpen = openIds.has(version.id);
             const isCurrent = version.versionNumber === maxVersion;
             const title = submissionTitle(version);
+            const list = isOpen ? filesFor(version.id) : null;
             return (
               <div key={version.id}>
                 {/* A div with two sibling buttons, not a button containing a
                     button: nesting is invalid HTML and the two click targets
-                    would fight. The card still selects the version and expands
-                    its files; the icon opens the detail drawer. */}
+                    would fight. The card opens and closes its files; the icon
+                    opens the detail drawer. The tint marks the submission the
+                    open file belongs to, whether or not its list is open. */}
                 <div
                   className={`group flex items-center gap-3 rounded-[12px] pr-2 transition-colors ${isSelected ? 'bg-stiko-primary/20' : 'bg-stiko-primary/[0.08] hover:bg-stiko-primary/[0.14]'}`}
                 >
                   <button
-                    onClick={() => onSelectVersion(version.id)}
+                    onClick={() => toggleOpen(version.id)}
+                    aria-expanded={isOpen}
                     className="flex min-w-0 flex-1 items-center gap-3 px-4 py-3 text-left"
                   >
                     <span
@@ -307,20 +440,18 @@ export default function FileTreeSidebar({
                   </button>
                 </div>
 
-                {/* Selected version's files (bare rows) + folders (filled bars), indented beneath */}
-                {isSelected && (
+                {list !== null && (
                   <div className="mt-2 mb-1 pl-3 flex flex-col gap-1">
-                    {files.length === 0 ? (
-                      <p className="text-[12px] text-stiko-faint px-1 py-1">No files in this submission</p>
+                    {list === 'loading' ? (
+                      <p className="text-[12px] text-stiko-faint px-1 py-1">Loading files…</p>
+                    ) : list === 'error' ? (
+                      <p className="text-[12px] text-stiko-faint px-1 py-1">Couldn&apos;t load these files</p>
                     ) : (
-                      <>
-                        {tree.rootFiles.map((file) => (
-                          <FileItem key={file.id} file={file} isSelected={file.id === selectedFileId} onSelect={() => onSelectFile(file.id)} />
-                        ))}
-                        {tree.folders.map((folder) => (
-                          <FolderItem key={folder.path} folder={folder} selectedFileId={selectedFileId} onSelectFile={onSelectFile} />
-                        ))}
-                      </>
+                      <SubmissionFiles
+                        files={list}
+                        selectedFileId={selectedFileId}
+                        onSelectFile={(fileId) => onSelectFile(fileId, version.id)}
+                      />
                     )}
                   </div>
                 )}

@@ -347,6 +347,9 @@ export default function PortalPage() {
   // PortalTopBar's own /access fetch. This key is what re-runs that second one,
   // the same way commentsRefreshKey drives CommentsPanel's.
   const [participantsRefreshKey, setParticipantsRefreshKey] = useState(0);
+  // Bumped by the live feed on a file change, for the rail's other open submissions; `files`
+  // below covers only the selected one.
+  const [filesRefreshKey, setFilesRefreshKey] = useState(0);
 
   // Top-level composer draft (single source of truth)
   const [composerText, setComposerText] = useState('');
@@ -1479,6 +1482,8 @@ export default function PortalPage() {
     versions: () => loadVersions({ background: true }),
     files: () => {
       if (selectedVersionId) fetchFiles(selectedVersionId, { background: true });
+      // The rail re-reads any other submissions it has open.
+      setFilesRefreshKey((k) => k + 1);
     },
   });
 
@@ -1994,6 +1999,16 @@ export default function PortalPage() {
     setFiles([]);
     setActiveTool('pointer');
     setActiveCommentId(null);
+  };
+
+  // A file clicked in the rail. Several submissions can be open there at once, so the file may
+  // belong to one that is not selected: the page moves to that submission and opens THIS file.
+  // handleSelectVersion clears selectedFileId; setting it again in the same batch wins, and
+  // fetchFiles keeps a current selection that is in the list it loads rather than jumping to
+  // file 1.
+  const handleSelectRailFile = (fileId: string, versionId: string) => {
+    if (versionId !== selectedVersionId) handleSelectVersion(versionId);
+    setSelectedFileId(fileId);
   };
 
   // A plain function, matching handleSelectVersion directly above it. Wrapping
@@ -2609,10 +2624,11 @@ export default function PortalPage() {
           versions={versions}
           headlines={headlines}
           selectedVersionId={selectedVersionId}
-          onSelectVersion={handleSelectVersion}
           files={files}
+          filesLoading={filesLoading}
           selectedFileId={selectedFileId}
-          onSelectFile={setSelectedFileId}
+          onSelectFile={handleSelectRailFile}
+          filesRefreshKey={filesRefreshKey}
           collapsed={sidebarCollapsed}
           onToggleCollapse={() => {
             // Toggled by hand: the user owns the sidebar now, so closing the parts panel must
