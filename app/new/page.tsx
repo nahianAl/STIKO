@@ -12,6 +12,7 @@ import {
   ErrorBanner,
   Field,
   Input,
+  inputClass,
   Note,
 } from '@/components/ui/Primitives';
 import { useToast } from '@/components/ui/Toast';
@@ -22,6 +23,7 @@ import { derivePackageName } from '@/lib/design';
 import { companyProfilePath, isCompanyProfileRequired } from '@/lib/kyc/companyGateClient';
 import { useResetOnPageShow } from '@/components/billing/checkout';
 import WalkthroughUpload from '@/components/walkthrough/WalkthroughUpload';
+import InviteeInput from '@/components/portal/InviteeInput';
 import { useWalkthrough } from '@/components/walkthrough/WalkthroughProvider';
 
 type Role = 'viewer' | 'commenter' | 'uploader';
@@ -501,10 +503,13 @@ function NewPackage() {
                   label="Invite reviewers"
                   hint="(optional — they get an email)"
                 >
-                  <Input
+                  {/* No portalId: the package does not exist yet. */}
+                  <InviteeInput
+                    multiple
                     value={emails}
-                    onChange={(e) => setEmails(e.target.value)}
+                    onChange={setEmails}
                     placeholder="name@company.com, another@company.com"
+                    className={`${inputClass} w-full`}
                   />
                 </Field>
                 {parsedEmails.length > 0 && (
