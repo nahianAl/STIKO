@@ -143,7 +143,8 @@ earlier test files were deleted): click time, turning frames per second, longest
 load, and a screenshot comparison with the index on and off, which must be pixel-identical.
 
 Browser check in the portal (local, stubbed per Stiko's visual-verification notes): pin drop, measurement
-snap and its hover preview, part pick on an unbatched model, a click through a cross-section, and the orbit
+snap and its hover preview, a part pick on a model with a Parts panel (that batched path is unchanged; the
+check guards the prototype patch), a click through a cross-section, and the orbit
 point.
 
 ## Rollout
