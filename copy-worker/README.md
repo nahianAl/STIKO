@@ -25,7 +25,11 @@ How failures are handled:
 - **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large) are reported
   and final.
 - **Crashes and network errors** are not reported. The claim goes stale after 30 minutes, the next open
-  or upload retries, and a file is marked failed after 3 attempts.
+  retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
+- **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build
+  4, PUT 10), so a file that needs every phase's full limit is killed by Modal at 25 minutes and handled
+  like a crash above (nothing reported, the next open retries, given up after 3 attempts) until the
+  whole-job deadline planned for 2b.
 
 ## Files
 
@@ -53,7 +57,9 @@ node --test scripts/tests/copyWorker.test.mjs
 ## Fidelity gate
 
 Run it before the first release, and again after changing the occt-import-js or OCP pin, `cad_read.py`
-or the app's builder.
+or the app's builder. Also run it after ANY rebuild of the copy image, not only after a pin change: the
+image's `npm install` has no lockfile, so a rebuild can pull different versions of the packages under
+the pinned ones.
 
 1. Put sample STEP, IGES and BREP files flat in one folder. The occt-import-js test files plus the NIST
    reference STEPs were used on 2026-12-13.
@@ -82,14 +88,51 @@ a different part tree blocks release. Bounding-box and triangle differences ther
   - `COPY_WORKER_URL`: the `start` URL.
   - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
   - `SERVER_COPY_FORMATS=step,iges,brep`
-  - optional `COPY_MONTHLY_CAP` (default 1000).
-- Set a spending limit on the Modal workspace.
+  - optional `COPY_MONTHLY_CAP` (default 1000). Start low, for example 150, for the first days (see Cost).
+- Set the Modal workspace spending limit with both apps in mind (see Cost).
+- **If the saved `COPY_WORKER_SECRET` value is gone** (the scratchpad file that held it was cleared), make
+  a new value (for example `openssl rand -hex 32`) and overwrite the Modal secret with it BEFORE setting
+  it on Vercel:
+
+  ```bash
+  modal secret create stiko-copy-worker --force COPY_WORKER_SECRET=<new value> WORKER_STORAGE_HOSTS=<storage hosts> WORKER_CALLBACK_HOSTS=<callback hosts>
+  ```
+
+  `<storage hosts>` and `<callback hosts>` are the values listed above.
 
 ## Rollback
 
-Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. Copies stop being
-started, and the browser goes back to keeping its own. Copies already attached keep opening: they are
-ordinary GLBs at `converted_storage_key`.
+Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. That is enough to stop
+new copies: they stop being started, and the browser goes back to keeping its own. Copies already
+attached keep opening: they are ordinary GLBs at `converted_storage_key`.
+
+After a full revert (`git revert` of the merge), also stop the Modal app:
+`modal app stop stiko-copy-worker`.
+
+## Reset files a broken worker gave up on
+
+A broken image (for example a converter that crashes on every file) produces transient failures:
+nothing is reported, each claim goes stale, and after 3 attempts the start route marks the file
+`failed`, which is final. After fixing and redeploying the worker, reset the files of that window so
+the next open retries. This is a manual step for the owner, run through the project's usual
+`DATABASE_URL` procedure: the SELECT first, to see the rows. Replace `2026-12-2%` with the UTC days of
+the incident (the claim's ISO time; `copy:3:` is a file given up after its third attempt).
+
+```sql
+SELECT id, filename, conversion_job_id
+FROM files
+WHERE conversion_job_id LIKE 'copy:3:2026-12-2%'
+  AND conversion_status = 'failed'
+  AND converted_storage_key IS NULL;
+
+UPDATE files SET conversion_status = NULL, conversion_job_id = NULL
+WHERE conversion_job_id LIKE 'copy:3:2026-12-2%'
+  AND conversion_status = 'failed'
+  AND converted_storage_key IS NULL;
+```
+
+A row with both columns empty counts as never attempted, so the next open of each file starts a
+fresh copy.
 
 ## Cost
 
@@ -97,4 +140,14 @@ Measured on Modal on 2026-12-13 (2 cores / 16 GiB): about $0.018 for the 600 MB 
 32 GiB a container costs about $0.35 an hour:
 - a typical STEP of a few MB is about $0.003;
 - a 100 MB STEP is about $0.01;
-- 1,000 copies a month is $5–10 at most.
+- 1,000 copies a month typically cost $5–10. That is the typical cost, not a ceiling.
+
+The ceiling is `COPY_MONTHLY_CAP` × 3 attempts × 25 minutes × about $0.35 an hour: about $440 a month
+at the default cap of 1000 (about $66 at 150). It is reached only if every attempt runs to the
+25-minute limit, for example a worker that hangs on every file.
+
+The Modal workspace (`hello-63953`) is SHARED with the live CAD worker (`stiko-cad-worker`), and
+`cad-worker/README.md` sets a workspace spending limit of about $30 a month. A runaway copy worker would
+hit that limit and stop production CAD conversions too. So:
+- choose the workspace spending limit with both apps in mind;
+- start with a low `COPY_MONTHLY_CAP` (for example 150) for the first days.
