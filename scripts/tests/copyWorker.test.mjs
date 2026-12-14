@@ -6,12 +6,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { WebIO, Primitive } from '@gltf-transform/core';
 import { buildGlbDocument, stepToGlb } from '../../lib/model/stepToGlb.ts';
-import { EXIT_EMPTY, buildMesh, buildWireframe, dumpToResult } from '../../copy-worker/build_glb.mjs';
+import { EXIT_BROWSER_FAILED, EXIT_EMPTY, buildBrowser, buildMesh, buildWireframe, dumpToResult } from '../../copy-worker/build_glb.mjs';
 import { compareOne, firstDifference } from '../../copy-worker/fidelity.mjs';
 
 const BUILD = path.join(process.cwd(), 'copy-worker/build_glb.mjs');
 const WIRE = path.join(process.cwd(), 'copy-worker/tests/fixtures/wire.stp');
 const CUBE = path.join(process.cwd(), 'node_modules/occt-import-js/test/testfiles/simple-basic-cube/cube.stp');
+const IGES = path.join(process.cwd(), 'node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.igs');
 const locateFile = (p) => path.join(process.cwd(), 'node_modules/occt-import-js/dist/', p);
 const tmp = () => mkdtempSync(path.join(tmpdir(), 'copyw-'));
 
@@ -87,4 +88,64 @@ test('the fidelity check passes the browser conversion against itself, and names
   assert.match(different.tree, /renamed/);
   assert.equal(firstDifference([1, [2, 3]], [1, [2, 3]]), null);
   assert.match(firstDifference([1, [2, 3]], [1, [2, 4]]), /\/1\/1/);
+});
+
+test("browser mode is the browser's own conversion, byte for byte", async () => {
+  const dir = tmp();
+  const input = path.join(dir, 'input.step');
+  writeFileSync(input, readFileSync(CUBE));
+  assert.equal(await buildBrowser(input, path.join(dir, 'out.glb')), true);
+  const direct = await stepToGlb(new Uint8Array(readFileSync(CUBE)), { locateFile });
+  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'out.glb'))), direct);
+});
+
+test("browser mode keeps the browser's curve-only fallback, and fails without writing a file", async () => {
+  const dir = tmp();
+  const wire = path.join(dir, 'input.step');
+  writeFileSync(wire, readFileSync(WIRE));
+  assert.equal(await buildBrowser(wire, path.join(dir, 'wire.glb')), true);
+  const doc = await new WebIO().readBinary(new Uint8Array(readFileSync(path.join(dir, 'wire.glb'))));
+  assert.equal(doc.getRoot().listMeshes()[0].listPrimitives()[0].getMode(), Primitive.Mode.LINE_STRIP);
+  const junk = path.join(dir, 'junk.step');
+  writeFileSync(junk, 'not a step file');
+  assert.equal(await buildBrowser(junk, path.join(dir, 'junk.glb')), false);
+  assert.equal(existsSync(path.join(dir, 'junk.glb')), false);
+});
+
+test('the browser-mode CLI answers 0, or 4 when the browser converter fails', () => {
+  const dir = tmp();
+  const iges = path.join(dir, 'input.iges');
+  writeFileSync(iges, readFileSync(IGES));
+  assert.equal(spawnSync(process.execPath, [BUILD, 'browser', iges, path.join(dir, 'i.glb')]).status, 0);
+  const junk = path.join(dir, 'input.brep');
+  writeFileSync(junk, 'not a brep file');
+  assert.equal(spawnSync(process.execPath, [BUILD, 'browser', junk, path.join(dir, 'j.glb')]).status, EXIT_BROWSER_FAILED);
+});
+
+test('the fidelity check fails a copy that moved, and one that lost triangles', async () => {
+  const dir = tmp();
+  const glb = await stepToGlb(new Uint8Array(readFileSync(CUBE)), { locateFile });
+
+  const moved = await new WebIO().readBinary(glb);
+  for (const mesh of moved.getRoot().listMeshes()) {
+    for (const p of mesh.listPrimitives()) {
+      const a = p.getAttribute('POSITION').getArray().slice();
+      for (let i = 0; i < a.length; i += 3) a[i] += 1000;
+      p.getAttribute('POSITION').setArray(a);
+    }
+  }
+  writeFileSync(path.join(dir, 'moved.glb'), await new WebIO().writeBinary(moved));
+  const m = await compareOne(CUBE, path.join(dir, 'moved.glb'));
+  assert.equal(m.tree, 'same');
+  assert.equal(m.ok, false);
+  assert.ok(m.bboxDelta > m.tolerance);
+
+  const thinned = await new WebIO().readBinary(glb);
+  const indices = thinned.getRoot().listMeshes()[0].listPrimitives()[0].getIndices();
+  indices.setArray(indices.getArray().slice(0, indices.getCount() - 6));
+  writeFileSync(path.join(dir, 'thinned.glb'), await new WebIO().writeBinary(thinned));
+  const t = await compareOne(CUBE, path.join(dir, 'thinned.glb'));
+  assert.equal(t.tree, 'same');
+  assert.equal(t.ok, false);
+  assert.ok(t.triangleChangePct > 5);
 });

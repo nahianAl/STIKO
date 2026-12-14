@@ -65,16 +65,21 @@ class R:
         self.returncode, self.stdout, self.stderr = returncode, '', stderr
 
 
-def runner(read_rc=0, build_rc=0, write_glb=GLB, calls=None):
-    """A fake subprocess.run: cad_read.py answers read_rc; build_glb.mjs answers build_rc and, on 0, writes the GLB."""
+def runner(read_rc=0, build_rc=0, write_glb=GLB, calls=None, browser_rc=4):
+    """A fake subprocess.run. build_glb.mjs browser answers browser_rc ('timeout' raises; 0 writes the GLB);
+    cad_read.py answers read_rc; build_glb.mjs mesh / wireframe answers build_rc and, on 0, writes the GLB.
+    browser_rc defaults to 4 (the browser converter failed), so the OCP route runs."""
     def run(cmd, **kw):
         if calls is not None:
             calls.append(cmd)
         if cmd[1].endswith('cad_read.py'):
             return R(read_rc)
-        if build_rc == 0 and write_glb is not None:
+        rc = browser_rc if cmd[2] == 'browser' else build_rc
+        if rc == 'timeout':
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw.get('timeout'))
+        if rc == 0 and write_glb is not None:
             Path(cmd[-1]).write_bytes(write_glb)
-        return R(build_rc)
+        return R(rc)
     return run
 
 
@@ -107,6 +112,7 @@ def test_the_caps_are_the_specs():
     assert copy_core.MAX_INPUT_BYTES == 545_259_520
     assert copy_core.MAX_OUTPUT_BYTES == 419_430_400
     assert copy_core.READ_TIMEOUT_S == 720
+    assert copy_core.BROWSER_TIMEOUT_S == 180
 
 
 # --- the two subprocesses ---------------------------------------------------------------------
@@ -158,16 +164,18 @@ def test_a_build_that_times_out_is_a_verdict(tmp_path):
 
 def test_surfaces_are_built_into_the_copy(tmp_path):
     calls = []
-    copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(calls=calls))
-    assert [name_of(c) for c in calls] == ['cad_read.py', 'build_glb.mjs']
-    assert calls[1][2:] == ['mesh', str(tmp_path / 'dump'), str(tmp_path / 'copy.glb')]
+    made = copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(calls=calls))
+    assert made == 'ocp'
+    assert [name_of(c) for c in calls] == ['build_glb.mjs', 'cad_read.py', 'build_glb.mjs']
+    assert calls[0][2:] == ['browser', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]
+    assert calls[2][2:] == ['mesh', str(tmp_path / 'dump'), str(tmp_path / 'copy.glb')]
 
 
 @pytest.mark.parametrize('read_rc', [2, 3])
 def test_a_step_file_without_surfaces_falls_back_to_its_curves(tmp_path, read_rc):
     calls = []
     copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(read_rc=read_rc, calls=calls))
-    assert calls[1][2:] == ['wireframe', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]
+    assert calls[2][2:] == ['wireframe', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]
 
 
 @pytest.mark.parametrize('read_rc,reason', [(2, 'unreadable'), (3, 'no displayable geometry')])
@@ -182,7 +190,7 @@ def test_iges_and_brep_have_no_curve_fallback(tmp_path, suffix, read_rc, reason)
     calls = []
     with pytest.raises(JobFailed, match=reason):
         copy_core.convert(tmp_path / ('input' + suffix), tmp_path, tmp_path / 'copy.glb', run=runner(read_rc=read_rc, calls=calls))
-    assert len(calls) == 1
+    assert len(calls) == 2
 
 
 def test_a_mesh_build_that_finds_nothing_is_transient(tmp_path):
@@ -261,3 +269,47 @@ def test_a_transient_failure_reports_nothing(server, tmp_path):
         raise RuntimeError('killed')
     assert copy_core.process_job(job(server), tmp_path, convert=crash, sleep=lambda s: None) is None
     assert Fake.puts == [] and Fake.callbacks == []
+
+
+def test_the_browser_converter_makes_the_copy_when_it_can(tmp_path):
+    calls = []
+    made = copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls))
+    assert made == 'browser'
+    assert [c[2:] for c in calls] == [['browser', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]]
+
+
+@pytest.mark.parametrize('browser_rc', [4, 1, -9, 'timeout'])
+def test_any_browser_failure_hands_over_to_the_ocp_reader(tmp_path, browser_rc):
+    calls = []
+    made = copy_core.convert(tmp_path / 'input.iges', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=browser_rc, calls=calls))
+    assert made == 'ocp'
+    assert [name_of(c) for c in calls] == ['build_glb.mjs', 'cad_read.py', 'build_glb.mjs']
+
+
+def test_a_failed_browser_attempt_leaves_no_file_behind(tmp_path):
+    glb = tmp_path / 'copy.glb'
+    glb.write_bytes(b'half a file')
+    assert copy_core.run_browser(tmp_path / 'input.step', glb, run=runner(browser_rc=1)) is False
+    assert not glb.exists()
+
+
+def test_the_browser_attempt_has_its_time_limit(tmp_path):
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(kw.get('timeout'))
+        return R(4)
+    copy_core.run_browser(tmp_path / 'input.step', tmp_path / 'copy.glb', run=run)
+    assert seen == [180]
+
+
+def test_a_browser_copy_that_is_not_a_glb_is_a_verdict(tmp_path):
+    with pytest.raises(JobFailed, match='bad_glb'):
+        copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, write_glb=b'nope'))
+
+
+def test_the_ocp_route_can_be_forced_for_the_fidelity_gate(tmp_path):
+    calls = []
+    made = copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls), use_browser=False)
+    assert made == 'ocp'
+    assert name_of(calls[0]) == 'cad_read.py'

@@ -55,8 +55,8 @@ export function serverCopyEnabled(
 }
 
 export const COPY_CLAIM_PREFIX = 'copy:';
-/** The worker gives up at 15 minutes (copy-worker/app.py, timeout=900): a claim older than 20 belongs to a job that died. */
-export const COPY_CLAIM_STALE_MS = 20 * 60_000;
+/** The worker gives up at 25 minutes (copy-worker/app.py, timeout=1500): a claim older than 30 belongs to a job that died. */
+export const COPY_CLAIM_STALE_MS = 30 * 60_000;
 /** Stale claims are retried, but a file whose claim goes stale three times is marked failed. */
 export const COPY_MAX_ATTEMPTS = 3;
 

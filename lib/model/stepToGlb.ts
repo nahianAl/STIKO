@@ -13,6 +13,7 @@ import { extractWireframe, type WireframeResult } from './stepWireframe.ts';
  * The copy worker (copy-worker/, on Modal) runs buildGlbDocument and the wireframe fallback too, from
  * a copy of this file taken when the worker is deployed: redeploy the worker after changing this
  * file, lib/model/stepWireframe.ts or lib/model/partTree.ts, or its copies will drift from the browser's.
+ * The worker also runs this file's stepToGlb itself, with the occt-import-js version pinned in copy-worker/app.py: change that pin whenever package.json's occt-import-js changes.
  */
 
 /**

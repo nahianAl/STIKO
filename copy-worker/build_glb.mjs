@@ -5,18 +5,26 @@
  *
  *   node build_glb.mjs mesh <prefix> <out.glb>         cad_read.py's <prefix>.json + .bin → GLB
  *   node build_glb.mjs wireframe <in.step> <out.glb>   the file's curves → GLB; exit 3 if it has none
+ *   node build_glb.mjs browser <input> <out.glb>        the browser's own converter; exit 4 if it fails
  *
  * Runs under Node's own type stripping (Node 24 in the worker image; the app's Node locally), so it
  * imports the app's .ts files as they are. The worker image puts it and lib/model/ at the same
  * relative paths as here (copy-worker/app.py).
  */
 import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { buildGlbDocument, buildWireframeDocument } from '../lib/model/stepToGlb.ts';
+import { buildGlbDocument, buildWireframeDocument, stepToGlb } from '../lib/model/stepToGlb.ts';
 import { extractWireframe } from '../lib/model/stepWireframe.ts';
 
 export const EXIT_EMPTY = 3;
 const EXIT_USAGE = 64;
+/** browser mode: the browser's own converter could not make the copy (copy_core then uses the OCP reader). */
+export const EXIT_BROWSER_FAILED = 4;
+const FORMAT_BY_SUFFIX = { '.step': 'step', '.iges': 'iges', '.brep': 'brep' };
+// occt-import-js.wasm sits beside its JS, wherever node_modules is: the repo locally, /root/app in the worker image.
+const OCCT_DIST = path.dirname(createRequire(import.meta.url).resolve('occt-import-js'));
 
 /** cad_read.py's table → the OcctResult shape buildGlbDocument takes. The arrays are views of one buffer. */
 export function dumpToResult(meta, bin) {
@@ -69,13 +77,34 @@ export async function buildWireframe(stepPath, out) {
   return true;
 }
 
+/**
+ * The browser's own conversion: stepToGlb, i.e. occt-import-js 0.0.23 in WASM (OpenCascade 7.6.1, 2 GiB
+ * memory), its tessellation and its curve-only fallback. So a copy of any file the browser can open is
+ * exactly what the browser makes. copy_core saves the input as input.step / .iges / .brep, so the suffix
+ * names the reader. False, and no file, when the converter fails for any reason: never a verdict.
+ */
+export async function buildBrowser(input, out) {
+  const format = FORMAT_BY_SUFFIX[path.extname(input).toLowerCase()];
+  if (!format) throw new Error(`not an input.step, .iges or .brep file: ${input}`);
+  let glb;
+  try {
+    glb = await stepToGlb(new Uint8Array(readFileSync(input)), { locateFile: (p) => path.join(OCCT_DIST, p), format });
+  } catch (err) {
+    console.error(`the browser converter failed: ${err?.message ?? err}`);
+    return false;
+  }
+  writeFileSync(out, glb);
+  return true;
+}
+
 async function main([mode, input, out]) {
   if (mode === 'mesh' && input && out) {
     await buildMesh(input, out);
     return 0;
   }
   if (mode === 'wireframe' && input && out) return (await buildWireframe(input, out)) ? 0 : EXIT_EMPTY;
-  console.error('usage: build_glb.mjs mesh <prefix> <out.glb> | wireframe <in.step> <out.glb>');
+  if (mode === 'browser' && input && out) return (await buildBrowser(input, out)) ? 0 : EXIT_BROWSER_FAILED;
+  console.error('usage: build_glb.mjs mesh <prefix> <out.glb> | wireframe <in.step> <out.glb> | browser <input.step|.iges|.brep> <out.glb>');
   return EXIT_USAGE;
 }
 

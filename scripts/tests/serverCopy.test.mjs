@@ -33,7 +33,7 @@ test('the switch is a lenient list of the canonical names; unset or empty is off
 });
 
 test('copy claims', () => {
-  assert.equal(COPY_CLAIM_STALE_MS, 1_200_000);
+  assert.equal(COPY_CLAIM_STALE_MS, 1_800_000);
   assert.equal(COPY_MAX_ATTEMPTS, 3);
   assert.equal(copyClaimId(2, NOW), 'copy:2:2026-12-13T10:00:00.000Z');
   assert.equal(isCopyClaimId(copyClaimId(1, NOW)), true);

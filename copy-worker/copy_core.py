@@ -1,7 +1,8 @@
 """Job logic for the Stiko copy worker, kept free of Modal so it can be tested on a laptop.
 
-A job: download a STEP / IGES / BREP file from a presigned GET URL, read it with Python OCP the way
-occt-import-js does in the browser (cad_read.py), build the GLB with the app's own builder
+A job: download a STEP / IGES / BREP file from a presigned GET URL, convert it with the browser's own
+converter (build_glb.mjs browser: occt-import-js in Node), or, when that cannot, read it with Python OCP
+the way occt-import-js does (cad_read.py) and build the GLB with the app's own builder
 (build_glb.mjs), PUT it to a presigned URL and POST the result to Stiko's callback
 (/api/conversions/copy-callback). Spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md.
 
@@ -10,7 +11,7 @@ beside this file in the image). Failures are kept apart the same way:
 - JobFailed: a verdict on the FILE (too large, unreadable, no geometry, too slow, output too large).
   Reported with ok=false; Stiko marks the file 'failed' for good.
 - anything else: transient (a crash, an out-of-memory kill, the network). Nothing is reported; the
-  claim goes stale after 20 minutes and Stiko retries, at most three attempts in all.
+  claim goes stale after 30 minutes and Stiko retries, at most three attempts in all.
 """
 import subprocess
 import sys
@@ -42,6 +43,11 @@ SUFFIX_BY_EXTENSION = {'step': '.step', 'stp': '.step', 'iges': '.iges', 'igs': 
 READ_OK, READ_UNREADABLE, READ_EMPTY = 0, 2, 3
 # build_glb.mjs exit code: a STEP file with no curves either (wireframe mode)
 BUILD_EMPTY = 3
+# build_glb.mjs browser exit code: the browser's own converter could not make the copy
+BROWSER_FAILED = 4
+# The viewer gives up on its own conversion after 120 s; here the same converter gets 3 minutes before the
+# OCP reader takes over. Spec amendment 2026-12-14.
+BROWSER_TIMEOUT_S = 180
 
 
 def input_suffix(filename):
@@ -97,9 +103,33 @@ def check_glb(glb):
         raise JobFailed('too_large_output')
 
 
-def convert(src, workdir, glb, run=subprocess.run):
-    """src → glb the way the browser's STEPLoader does it (stepToGlb in lib/model/stepToGlb.ts):
-    the surfaces if there are any; for a STEP file without them, its curves; otherwise a verdict."""
+def run_browser(src, glb, run=subprocess.run, node=NODE):
+    """build_glb.mjs browser: the browser's own converter (occt-import-js 0.0.23, OpenCascade 7.6.1), so a
+    copy of any file the browser can open is exactly the browser's. True when it made the copy. Never a
+    verdict: whatever stops it (too big for its 2 GiB WASM memory, too slow, unreadable, a crash), the OCP
+    reader decides."""
+    cmd = [node, str(BUILD_SCRIPT), 'browser', str(src), str(glb)]
+    try:
+        p = run(cmd, capture_output=True, text=True, timeout=BROWSER_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        reason = f'over {BROWSER_TIMEOUT_S} s'
+    else:
+        if p.returncode == 0:
+            return True
+        reason = f'exit {p.returncode}: ' + (p.stderr or '').strip()[-300:]
+    Path(glb).unlink(missing_ok=True)
+    print(f'copy-worker: the browser converter did not make the copy ({reason}); using the OCP reader', file=sys.stderr)
+    return False
+
+
+def convert(src, workdir, glb, run=subprocess.run, use_browser=True):
+    """src → glb. First the browser's own converter (run_browser). When it cannot, the OCP reader, the way the
+    browser's STEPLoader would (stepToGlb in lib/model/stepToGlb.ts): the surfaces if there are any; for a STEP
+    file without them, its curves; otherwise a verdict. Returns which route made the copy: 'browser' or 'ocp'.
+    use_browser=False forces the OCP route, for the fidelity gate only."""
+    if use_browser and run_browser(src, glb, run=run):
+        check_glb(glb)
+        return 'browser'
     prefix = Path(workdir) / 'dump'
     read = run_read(src, prefix, run=run)
     if read == READ_OK:
@@ -110,6 +140,7 @@ def convert(src, workdir, glb, run=subprocess.run):
         if Path(src).suffix != '.step' or run_build(['wireframe', src, glb], run=run) == BUILD_EMPTY:
             raise JobFailed(reason)
     check_glb(glb)
+    return 'ocp'
 
 
 def process_job(job, workdir, *, convert=convert, sleep=time.sleep):
