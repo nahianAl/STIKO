@@ -22,8 +22,8 @@ one never touches it.
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
 How failures are handled:
-- **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large) are reported
-  and final.
+- **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large, not a valid
+  GLB) are reported and final.
 - **Crashes and network errors** are not reported. The claim goes stale after 30 minutes, the next open
   retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
 - **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build
@@ -155,4 +155,5 @@ The Modal workspace (`hello-63953`) is SHARED with the live CAD worker (`stiko-c
 `cad-worker/README.md` sets a workspace spending limit of about $30 a month. A runaway copy worker would
 hit that limit and stop production CAD conversions too. So:
 - choose the workspace spending limit with both apps in mind;
-- start with a low `COPY_MONTHLY_CAP` (for example 150) for the first days.
+- start with a low `COPY_MONTHLY_CAP` (for example 150) for the first days. Even at 150 the ceiling
+  (about $66) is above a $30 limit, so the workspace spending limit stays the hard stop.
