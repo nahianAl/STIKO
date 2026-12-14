@@ -360,3 +360,18 @@ def test_usd_to_glb_gets_the_stand_up_flag(tmp_path):
     worker_core.run_usd_to_glb(tmp_path / 'a.usdc', tmp_path / 'a.glb', run=run, stand_up=True)
     worker_core.run_usd_to_glb(tmp_path / 'b.usdc', tmp_path / 'b.glb', run=run)
     assert calls[0][-1] == '--stand-up' and '--stand-up' not in calls[1]
+
+
+def test_validate_job_can_take_another_format_rule():
+    body = {**valid(), 'filename': 'a.step'}
+    accepts = lambda name: name.endswith('.step')  # noqa: E731
+    assert worker_core.validate_job(body, STORAGE, CALLBACK, accepts=accepts, refusal='nope')['filename'] == 'a.step'
+    with pytest.raises(Refused) as e:
+        worker_core.validate_job(valid(), STORAGE, CALLBACK, accepts=accepts, refusal='nope')
+    assert e.value.status == 422 and e.value.reason == 'nope'
+
+
+def test_download_honours_a_cap_given_by_the_caller(server, tmp_path):
+    with pytest.raises(JobFailed, match='too_large'):
+        worker_core.download(f'{server}/source', tmp_path / 'a', max_bytes=4)
+    assert worker_core.download(f'{server}/source', tmp_path / 'b', max_bytes=100) == len(Fake.source)

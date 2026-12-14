@@ -1,0 +1,250 @@
+"""copy_core against fake runners and a fake storage + callback server. No Modal, no OCP."""
+import json
+import subprocess
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parents[1] / 'cad-worker'))
+import copy_core  # noqa: E402
+from worker_core import JobFailed, Refused  # noqa: E402
+
+GLB = b'glTF' + b'\x02\x00\x00\x00' + b'\x0c\x00\x00\x00'
+CLAIM = 'copy:1:2026-12-13T10:00:00.000Z'
+
+
+class Fake(BaseHTTPRequestHandler):
+    source = b'ISO-10303-21;'
+    puts, callbacks = [], []
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header('Content-Length', str(len(Fake.source)))
+        self.end_headers()
+        self.wfile.write(Fake.source)
+
+    def do_PUT(self):
+        body = self.rfile.read(int(self.headers['Content-Length']))
+        Fake.puts.append((self.path, self.headers['Content-Type'], body))
+        self.send_response(200)
+        self.end_headers()
+
+    def do_POST(self):
+        Fake.callbacks.append(json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.send_response(200)
+        self.end_headers()
+
+
+@pytest.fixture
+def server():
+    Fake.source, Fake.puts, Fake.callbacks = b'ISO-10303-21;', [], []
+    srv = ThreadingHTTPServer(('127.0.0.1', 0), Fake)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f'http://127.0.0.1:{srv.server_address[1]}'
+    srv.shutdown()
+    srv.server_close()
+
+
+def job(base, **over):
+    j = {'sourceUrl': f'{base}/source', 'targetUrl': f'{base}/target', 'callbackUrl': f'{base}/callback',
+         'fileId': 'f1', 'claimId': CLAIM, 'token': 'tok', 'filename': 'Bracket.STP'}
+    j.update(over)
+    return j
+
+
+class R:
+    def __init__(self, returncode, stderr=''):
+        self.returncode, self.stdout, self.stderr = returncode, '', stderr
+
+
+def runner(read_rc=0, build_rc=0, write_glb=GLB, calls=None):
+    """A fake subprocess.run: cad_read.py answers read_rc; build_glb.mjs answers build_rc and, on 0, writes the GLB."""
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append(cmd)
+        if cmd[1].endswith('cad_read.py'):
+            return R(read_rc)
+        if build_rc == 0 and write_glb is not None:
+            Path(cmd[-1]).write_bytes(write_glb)
+        return R(build_rc)
+    return run
+
+
+def name_of(cmd):
+    return cmd[1].rsplit('/', 1)[-1]
+
+
+# --- names and jobs ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('name,suffix', [
+    ('Part.STEP', '.step'), ('a.stp', '.step'), ('b.IGS', '.iges'), ('c.iges', '.iges'), ('d.brep', '.brep'),
+    ('dir/x.stp', '.step'), ('e.sldprt', None), ('f.glb', None), ('.step', None), ('noext', None), ('', None),
+])
+def test_input_suffix(name, suffix):
+    assert copy_core.input_suffix(name) == suffix
+
+
+def test_validate_job_takes_step_and_refuses_the_rest():
+    body = {'sourceUrl': 'https://a.r2.cloudflarestorage.com/s', 'targetUrl': 'https://a.r2.cloudflarestorage.com/t',
+            'callbackUrl': 'https://app.stiko.design/api/conversions/copy-callback', 'fileId': 'f',
+            'claimId': CLAIM, 'token': 't', 'filename': 'x.stp'}
+    storage, callback = ['.r2.cloudflarestorage.com'], ['app.stiko.design']
+    assert copy_core.validate_job(body, storage, callback)['filename'] == 'x.stp'
+    with pytest.raises(Refused) as e:
+        copy_core.validate_job({**body, 'filename': 'x.sldprt'}, storage, callback)
+    assert e.value.status == 422 and e.value.reason == 'not a STEP, IGES or BREP file'
+
+
+def test_the_caps_are_the_specs():
+    assert copy_core.MAX_INPUT_BYTES == 545_259_520
+    assert copy_core.MAX_OUTPUT_BYTES == 419_430_400
+    assert copy_core.READ_TIMEOUT_S == 720
+
+
+# --- the two subprocesses ---------------------------------------------------------------------
+
+@pytest.mark.parametrize('rc', [0, 2, 3])
+def test_run_read_returns_its_exit_code(tmp_path, rc):
+    calls = []
+    assert copy_core.run_read(tmp_path / 'input.step', tmp_path / 'dump', run=runner(read_rc=rc, calls=calls)) == rc
+    assert name_of(calls[0]) == 'cad_read.py'
+    assert calls[0][2:] == [str(tmp_path / 'input.step'), str(tmp_path / 'dump')]
+
+
+@pytest.mark.parametrize('rc', [1, -9, 64])
+def test_a_read_that_crashes_is_transient(tmp_path, rc):
+    with pytest.raises(RuntimeError) as e:
+        copy_core.run_read(tmp_path / 'input.step', tmp_path / 'dump', run=runner(read_rc=rc))
+    assert not isinstance(e.value, JobFailed)
+
+
+def test_a_read_that_times_out_is_a_verdict(tmp_path):
+    def run(*a, **k):
+        raise subprocess.TimeoutExpired(cmd='cad_read.py', timeout=1)
+    with pytest.raises(JobFailed, match='timeout'):
+        copy_core.run_read(tmp_path / 'input.step', tmp_path / 'dump', run=run)
+
+
+@pytest.mark.parametrize('rc', [0, 3])
+def test_run_build_returns_its_exit_code(tmp_path, rc):
+    calls = []
+    assert copy_core.run_build(['wireframe', tmp_path / 'a.step', tmp_path / 'a.glb'], run=runner(build_rc=rc, calls=calls)) == rc
+    assert name_of(calls[0]) == 'build_glb.mjs'
+
+
+@pytest.mark.parametrize('rc', [1, -9, 64])
+def test_a_build_that_crashes_is_transient(tmp_path, rc):
+    with pytest.raises(RuntimeError) as e:
+        copy_core.run_build(['mesh', tmp_path / 'dump', tmp_path / 'a.glb'], run=runner(build_rc=rc))
+    assert not isinstance(e.value, JobFailed)
+
+
+def test_a_build_that_times_out_is_a_verdict(tmp_path):
+    def run(*a, **k):
+        raise subprocess.TimeoutExpired(cmd='build_glb.mjs', timeout=1)
+    with pytest.raises(JobFailed, match='timeout'):
+        copy_core.run_build(['mesh', tmp_path / 'dump', tmp_path / 'a.glb'], run=run)
+
+
+# --- convert ----------------------------------------------------------------------------------
+
+def test_surfaces_are_built_into_the_copy(tmp_path):
+    calls = []
+    copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(calls=calls))
+    assert [name_of(c) for c in calls] == ['cad_read.py', 'build_glb.mjs']
+    assert calls[1][2:] == ['mesh', str(tmp_path / 'dump'), str(tmp_path / 'copy.glb')]
+
+
+@pytest.mark.parametrize('read_rc', [2, 3])
+def test_a_step_file_without_surfaces_falls_back_to_its_curves(tmp_path, read_rc):
+    calls = []
+    copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(read_rc=read_rc, calls=calls))
+    assert calls[1][2:] == ['wireframe', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]
+
+
+@pytest.mark.parametrize('read_rc,reason', [(2, 'unreadable'), (3, 'no displayable geometry')])
+def test_a_step_file_with_no_curves_either_is_a_verdict(tmp_path, read_rc, reason):
+    with pytest.raises(JobFailed, match=reason):
+        copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(read_rc=read_rc, build_rc=3))
+
+
+@pytest.mark.parametrize('suffix', ['.iges', '.brep'])
+@pytest.mark.parametrize('read_rc,reason', [(2, 'unreadable'), (3, 'no displayable geometry')])
+def test_iges_and_brep_have_no_curve_fallback(tmp_path, suffix, read_rc, reason):
+    calls = []
+    with pytest.raises(JobFailed, match=reason):
+        copy_core.convert(tmp_path / ('input' + suffix), tmp_path, tmp_path / 'copy.glb', run=runner(read_rc=read_rc, calls=calls))
+    assert len(calls) == 1
+
+
+def test_a_mesh_build_that_finds_nothing_is_transient(tmp_path):
+    with pytest.raises(RuntimeError) as e:
+        copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(build_rc=3))
+    assert not isinstance(e.value, JobFailed)
+
+
+def test_output_that_is_not_a_glb_is_a_verdict(tmp_path):
+    with pytest.raises(JobFailed, match='bad_glb'):
+        copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(write_glb=b'nope'))
+
+
+def test_output_over_the_cap_is_a_verdict(tmp_path, monkeypatch):
+    monkeypatch.setattr(copy_core, 'MAX_OUTPUT_BYTES', 8)
+    with pytest.raises(JobFailed, match='too_large_output'):
+        copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner())
+
+
+# --- process_job ------------------------------------------------------------------------------
+
+def fake_convert(src, workdir, glb):
+    assert src.read_bytes() == Fake.source
+    glb.write_bytes(GLB)
+
+
+def test_success_uploads_the_copy_and_reports_it(server, tmp_path):
+    payload = copy_core.process_job(job(server), tmp_path, convert=fake_convert, sleep=lambda s: None)
+    assert payload == {'fileId': 'f1', 'claimId': CLAIM, 'token': 'tok', 'ok': True, 'glbBytes': len(GLB)}
+    assert Fake.puts == [('/target', 'model/gltf-binary', GLB)]
+    assert Fake.callbacks == [payload]
+
+
+def test_the_input_is_saved_under_its_reader_suffix(server, tmp_path):
+    seen = []
+
+    def convert(src, workdir, glb):
+        seen.append(src.name)
+        glb.write_bytes(GLB)
+
+    copy_core.process_job(job(server, filename='Bracket.STP'), tmp_path, convert=convert, sleep=lambda s: None)
+    copy_core.process_job(job(server, filename='frame.igs'), tmp_path, convert=convert, sleep=lambda s: None)
+    assert seen == ['input.step', 'input.iges']
+
+
+def test_over_the_input_cap_is_a_verdict_and_nothing_is_uploaded(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(copy_core, 'MAX_INPUT_BYTES', 4)
+    payload = copy_core.process_job(job(server), tmp_path, convert=fake_convert, sleep=lambda s: None)
+    assert payload['ok'] is False and payload['reason'] == 'too_large'
+    assert Fake.puts == [] and Fake.callbacks == [payload]
+
+
+def test_a_verdict_is_reported(server, tmp_path):
+    def unreadable(src, workdir, glb):
+        raise JobFailed('unreadable')
+    payload = copy_core.process_job(job(server), tmp_path, convert=unreadable, sleep=lambda s: None)
+    assert payload == {'fileId': 'f1', 'claimId': CLAIM, 'token': 'tok', 'ok': False, 'reason': 'unreadable'}
+    assert Fake.puts == [] and Fake.callbacks == [payload]
+
+
+def test_a_transient_failure_reports_nothing(server, tmp_path):
+    def crash(src, workdir, glb):
+        raise RuntimeError('killed')
+    assert copy_core.process_job(job(server), tmp_path, convert=crash, sleep=lambda s: None) is None
+    assert Fake.puts == [] and Fake.callbacks == []
