@@ -278,3 +278,34 @@ $0.018. At 32 GiB the per-second price is about 1.6× that, ≈ $0.35 an hour. A
   (the old way, then the copy landing while the browser is still converting); and a file that fails in the
   browser (preparer, then the copy). Check that pins and part colours sit in the same place on the copy.
 - **After deploy:** one real STEP upload on production, opened by a second account.
+
+## Amendment, 2026-12-14: the browser's own converter first (user decision)
+
+The plan's local fidelity check (26 sample files) found every tree identical, but one file differed in its
+triangles: `conical-surface.step` from occt-import-js's own tests, a cone that ends at its apex. The browser
+gives 286 triangles; the server gave 208, because one face was left unmeshed. OpenCascade 7.8, 7.9 and 8.0
+all fail to mesh that face; the browser's occt-import-js 0.0.23 is built on OpenCascade 7.6.1 (submodule
+d2abb6d, 2022-02-01), which meshes it. No cadquery-ocp build of 7.6 exists for Python 3.12, so no version
+pin fixes it.
+
+The user chose to have the worker run **the browser's own converter first**. It is `stepToGlb` from
+`lib/model/stepToGlb.ts`: the same occt-import-js 0.0.23 in WASM, with its 2 GiB memory. The OCP reader is
+used only when that fails: too big for its memory, over its time limit, or any other error. So:
+
+- A copy of any file the browser can open is the browser's own result, by construction.
+- A rare missing face (the OpenCascade 8.0 difference above) can only appear in a copy of a file the browser
+  could not open at all.
+- Verdicts come from the OCP route only. A failure of the browser's converter is never a verdict on the file.
+
+New limits:
+- The browser's converter gets 180 s. The viewer gives up on its own conversion after 120 s.
+- The OCP read keeps its 12 minutes and the GLB build its 4 minutes.
+- So the Modal job limit rises from 900 s to **1500 s**, and a claim goes stale after **30 minutes** instead
+  of 20.
+- The worker image installs `occt-import-js@0.0.23`, the app's exact version. Redeploy the worker after
+  upgrading it.
+
+The fidelity gate now runs twice:
+1. Normal route: every sample must match the browser exactly.
+2. OCP route forced: every tree must be identical; triangle differences are recorded, and the known
+   `conical-surface.step` difference is accepted.

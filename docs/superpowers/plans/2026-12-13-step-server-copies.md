@@ -4,7 +4,7 @@
 
 **Goal:** Every STEP / IGES / BREP file gets a viewing copy (GLB) made once by a new CPU worker on Modal, so it opens fast and reliably for everyone; until the copy exists files open as today, and a browser failure waits for the copy instead of erroring.
 
-**Architecture:** Pure rules in `lib/serverCopy.ts` (built on generalised claim helpers in `lib/cadConversion.ts`). A start route claims the row and calls the worker. The Modal worker (`copy-worker/`) reads the file with Python OCP the way occt-import-js does (`cad_read.py`), then builds the GLB with the app's own `buildGlbDocument` (`build_glb.mjs`), and reports to a callback route that attaches the copy as `converted_storage_key`. The uploader and the viewer start copies; the viewer watches for one while the browser converts.
+**Architecture:** Pure rules in `lib/serverCopy.ts` (built on generalised claim helpers in `lib/cadConversion.ts`). A start route claims the row and calls the worker. The Modal worker (`copy-worker/`) first converts the file with the browser's own converter (`stepToGlb`, occt-import-js 0.0.23, run by `build_glb.mjs browser`); only when that fails does it read the file with Python OCP the way occt-import-js does (`cad_read.py`) and build the GLB with the app's own `buildGlbDocument` (`build_glb.mjs`). It reports to a callback route that attaches the copy as `converted_storage_key`. The uploader and the viewer start copies; the viewer watches for one while the browser converts.
 
 **Tech Stack:** Next.js 14 route handlers, TypeScript run by `node --test` (relative `.ts` imports), Python 3.12 + cadquery-ocp 8.0.1.1.0 on Modal, Node 24 type stripping in the worker, @gltf-transform/core 4.4.2, three 0.169.0, pytest 8.4.2.
 
@@ -15,15 +15,15 @@
 - Formats: `.step`, `.stp`, `.iges`, `.igs`, `.brep` only. `.stp` → `step`, `.igs` → `iges` (the mapping of `occtFormatOf` in `lib/storageKeys.ts`).
 - Switch: `SERVER_COPY_FORMATS`, a comma list of `step,iges,brep`, server-only (never `NEXT_PUBLIC_`). Unset or empty = off. Only the canonical names `step`, `iges`, `brep` count.
 - Worker env on Vercel: `COPY_WORKER_URL`, `COPY_WORKER_SECRET` (separate from `CAD_WORKER_SECRET`), optional `COPY_MONTHLY_CAP` (default 1000).
-- Claims in `files.conversion_job_id`: `copy:<attempt>:<ISO time>`. Stale after 20 minutes (`1_200_000` ms). At most 3 attempts. Anything that is not a `copy:` claim counts as "no copy attempted yet", whatever `conversion_status` says.
+- Claims in `files.conversion_job_id`: `copy:<attempt>:<ISO time>`. Stale after 30 minutes (`1_800_000` ms; amended 2026-12-14 from 20, see Task 4b). At most 3 attempts. Anything that is not a `copy:` claim counts as "no copy attempted yet", whatever `conversion_status` says.
 - Monthly cap counts this UTC month's `copy:` claims: LIKE `copy:%:YYYY-MM-%`.
 - Copy key: `<storage_key>.glb`.
 - Start route: `POST /api/files/[id]/server-copy`. Replies are always `{ conversionStatus, convertedStorageKey, reason? }`, reason one of `disabled` (503), `not-configured` (503), `capped` (200), `retry` (503).
 - Callback route: `POST /api/conversions/copy-callback`, public by EXACT match in `lib/routeAccess.ts`, HMAC token with `COPY_WORKER_SECRET` (`cadCallbackToken` / `verifyCadCallbackToken` reused as they are), claim id must be a `copy:` claim.
 - Attaching a copy NEVER deletes `part_colors` or `file_calibrations` rows.
 - Analytics: success `trackFileEvent('file_processed', id, { conversion: 'server-copy' })`; failure `trackFileEvent('file_upload_failed', id, { reason_code: 'conversion_failed', converter: 'copy' })`.
-- Worker: Modal app `stiko-copy-worker`; `copy_job` has `cpu=2.0`, `memory=32768`, `timeout=900`, `retries=0`, `max_containers=4` and NO secrets. Input cap 545,259,520 bytes (520 MiB). Output cap 419,430,400 bytes (400 MiB). `cad_read.py` subprocess limit 720 s. Presigned URLs 3600 s. The live app `stiko-cad-worker` is never redeployed by this work.
-- Worker pins: `cadquery-ocp==8.0.1.1.0`, `numpy==2.5.5`, Node `v24.24.0`, `@gltf-transform/core@4.4.2`, `three@0.169.0`.
+- Worker: Modal app `stiko-copy-worker`; `copy_job` has `cpu=2.0`, `memory=32768`, `timeout=1500`, `retries=0`, `max_containers=4` and NO secrets. Input cap 545,259,520 bytes (520 MiB). Output cap 419,430,400 bytes (400 MiB). The browser's converter (`build_glb.mjs browser`) gets 180 s first; then `cad_read.py` 720 s and `build_glb.mjs` 240 s; the copy's PUT 600 s. Presigned URLs 3600 s. The live app `stiko-cad-worker` is never redeployed by this work.
+- Worker pins: `cadquery-ocp==8.0.1.1.0`, `numpy==2.5.5`, Node `v24.24.0`, `@gltf-transform/core@4.4.2`, `three@0.169.0`, `occt-import-js@0.0.23` (the same version as package.json: the worker runs the browser's converter).
 - Fidelity: same part tree as the browser's conversion (names, nesting, order, meshes per node, colours), same coordinates (mm, no rotation baked in), the browser's tessellation settings (`STEP_TESSELLATION`), the app's own `buildGlbDocument` / `extractWireframe` / `buildWireframeDocument`. Gate: identical trees, bounding boxes within 3% of the average side, triangle counts within 5%.
 - Viewer: poll every 3 s (`COPY_POLL_INTERVAL_MS = 3000`); after the browser fails, wait at most 5 minutes (`COPY_WAIT_LIMIT_MS = 300_000`); never swap a model already on screen.
 - No database migration. Downloads stay the original file.
@@ -47,9 +47,9 @@
 | `lib/cadConversion.ts` (modify) | Claim helpers generalised by prefix; CAD behaviour unchanged |
 | `lib/serverCopy.ts` (create) | Every server-copy rule: formats, switch, claims, cap, key, viewer decisions |
 | `cad-worker/worker_core.py` (modify) | `download(max_bytes=)` and `validate_job(accepts=, refusal=)`, defaults = today |
-| `copy-worker/copy_core.py` (create) | Copy job: download → read → build → check → PUT → callback |
+| `copy-worker/copy_core.py` (create) | Copy job: download → the browser's converter, else read → build → check → PUT → callback |
 | `copy-worker/cad_read.py` (create) | OCP reader mirroring occt-import-js, writes `<prefix>.json` + `.bin` |
-| `copy-worker/build_glb.mjs` (create) | The app's `buildGlbDocument` / wireframe fallback as a CLI |
+| `copy-worker/build_glb.mjs` (create) | The browser's own `stepToGlb`, and the app's `buildGlbDocument` / wireframe fallback, as a CLI |
 | `copy-worker/fidelity.mjs` (create) | Fidelity gate: copy vs browser conversion |
 | `copy-worker/app.py` (create) | Modal app: `start`, `copy_job`, `copy_bytes`, `fidelity` entrypoint |
 | `copy-worker/README.md`, `copy-worker/requirements-dev.txt` (create) | Runbook |
@@ -1828,6 +1828,373 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 ---
 
+### Task 4b: The browser's own converter first (decided 2026-12-14)
+
+The local fidelity check in Task 4 found that OpenCascade 7.8, 7.9 and 8.0 fail to mesh one face of `conical-surface.step` (286 browser triangles, 208 server). That covers every cadquery-ocp build for Python 3.12. The browser's occt-import-js 0.0.23 is built on OpenCascade 7.6.1, and it meshes that face.
+
+The user decided the worker first runs **the browser's own converter**: `stepToGlb` from `lib/model/stepToGlb.ts`, which is occt-import-js 0.0.23 in WASM, the exact code the browser runs. The OCP reader (Tasks 3-4) is used only when that fails. A failure of the browser's converter is never a verdict: the OCP route decides. See the spec's "Amendment, 2026-12-14".
+
+New limits: the browser's converter gets 180 s, the Modal job limit becomes 1500 s (Task 5), and a claim goes stale after 30 minutes.
+
+**Files:**
+- Modify: `lib/serverCopy.ts` (`COPY_CLAIM_STALE_MS`), `scripts/tests/serverCopy.test.mjs`
+- Modify: `copy-worker/build_glb.mjs` (new `browser` mode), `scripts/tests/copyWorker.test.mjs`
+- Modify: `copy-worker/copy_core.py` (`run_browser`; `convert` tries it first and returns which route made the copy), `copy-worker/tests/test_copy_core.py`
+- Modify: `lib/model/stepToGlb.ts` (one comment sentence)
+
+**Interfaces:**
+- Consumes: `stepToGlb(bytes, { locateFile, format })` (`lib/model/stepToGlb.ts`). It handles a curve-only STEP file itself, and throws when it cannot convert.
+- Produces:
+  - `build_glb.mjs browser <input.step|input.iges|input.brep> <out.glb>`: exit 0 when written; exit 4 (`EXIT_BROWSER_FAILED`) when the browser's converter failed for any reason, writing no file. Exports `EXIT_BROWSER_FAILED` and `buildBrowser(input, out): Promise<boolean>`.
+  - `copy_core.BROWSER_TIMEOUT_S = 180` and `copy_core.BROWSER_FAILED = 4`.
+  - `copy_core.run_browser(src, glb, run=subprocess.run, node=NODE) -> bool`.
+  - `copy_core.convert(src, workdir, glb, run=subprocess.run, use_browser=True) -> 'browser' | 'ocp'`. `use_browser=False` is for the fidelity gate only.
+  - `COPY_CLAIM_STALE_MS = 30 * 60_000`.
+
+- [ ] **Step 1: The claim's new staleness (test first)**
+
+In `scripts/tests/serverCopy.test.mjs`, change `assert.equal(COPY_CLAIM_STALE_MS, 1_200_000);` to `assert.equal(COPY_CLAIM_STALE_MS, 1_800_000);` and run `node --test scripts/tests/serverCopy.test.mjs` (expected: 1 failure). Then in `lib/serverCopy.ts` replace the constant and its comment with:
+
+```ts
+/** The worker gives up at 25 minutes (copy-worker/app.py, timeout=1500): a claim older than 30 belongs to a job that died. */
+export const COPY_CLAIM_STALE_MS = 30 * 60_000;
+```
+
+Run it again (expected: pass). The other copy-claim tests use `COPY_CLAIM_STALE_MS` itself and need no change.
+
+- [ ] **Step 2: Write the failing build tests**
+
+In `scripts/tests/copyWorker.test.mjs`:
+- add `EXIT_BROWSER_FAILED` and `buildBrowser` to the import from `'../../copy-worker/build_glb.mjs'`;
+- add `const IGES = path.join(process.cwd(), 'node_modules/occt-import-js/test/testfiles/cube-10x10mm/Cube 10x10.igs');` beside `CUBE`;
+- append these tests. The last two make the gate's bounding-box and triangle checks fail on purpose: until now only the tree check was ever shown to fail.
+
+```js
+test("browser mode is the browser's own conversion, byte for byte", async () => {
+  const dir = tmp();
+  const input = path.join(dir, 'input.step');
+  writeFileSync(input, readFileSync(CUBE));
+  assert.equal(await buildBrowser(input, path.join(dir, 'out.glb')), true);
+  const direct = await stepToGlb(new Uint8Array(readFileSync(CUBE)), { locateFile });
+  assert.deepEqual(new Uint8Array(readFileSync(path.join(dir, 'out.glb'))), direct);
+});
+
+test("browser mode keeps the browser's curve-only fallback, and fails without writing a file", async () => {
+  const dir = tmp();
+  const wire = path.join(dir, 'input.step');
+  writeFileSync(wire, readFileSync(WIRE));
+  assert.equal(await buildBrowser(wire, path.join(dir, 'wire.glb')), true);
+  const doc = await new WebIO().readBinary(new Uint8Array(readFileSync(path.join(dir, 'wire.glb'))));
+  assert.equal(doc.getRoot().listMeshes()[0].listPrimitives()[0].getMode(), Primitive.Mode.LINE_STRIP);
+  const junk = path.join(dir, 'junk.step');
+  writeFileSync(junk, 'not a step file');
+  assert.equal(await buildBrowser(junk, path.join(dir, 'junk.glb')), false);
+  assert.equal(existsSync(path.join(dir, 'junk.glb')), false);
+});
+
+test('the browser-mode CLI answers 0, or 4 when the browser converter fails', () => {
+  const dir = tmp();
+  const iges = path.join(dir, 'input.iges');
+  writeFileSync(iges, readFileSync(IGES));
+  assert.equal(spawnSync(process.execPath, [BUILD, 'browser', iges, path.join(dir, 'i.glb')]).status, 0);
+  const junk = path.join(dir, 'input.brep');
+  writeFileSync(junk, 'not a brep file');
+  assert.equal(spawnSync(process.execPath, [BUILD, 'browser', junk, path.join(dir, 'j.glb')]).status, EXIT_BROWSER_FAILED);
+});
+
+test('the fidelity check fails a copy that moved, and one that lost triangles', async () => {
+  const dir = tmp();
+  const glb = await stepToGlb(new Uint8Array(readFileSync(CUBE)), { locateFile });
+
+  const moved = await new WebIO().readBinary(glb);
+  for (const mesh of moved.getRoot().listMeshes()) {
+    for (const p of mesh.listPrimitives()) {
+      const a = p.getAttribute('POSITION').getArray().slice();
+      for (let i = 0; i < a.length; i += 3) a[i] += 1000;
+      p.getAttribute('POSITION').setArray(a);
+    }
+  }
+  writeFileSync(path.join(dir, 'moved.glb'), await new WebIO().writeBinary(moved));
+  const m = await compareOne(CUBE, path.join(dir, 'moved.glb'));
+  assert.equal(m.tree, 'same');
+  assert.equal(m.ok, false);
+  assert.ok(m.bboxDelta > m.tolerance);
+
+  const thinned = await new WebIO().readBinary(glb);
+  const indices = thinned.getRoot().listMeshes()[0].listPrimitives()[0].getIndices();
+  indices.setArray(indices.getArray().slice(0, indices.getCount() - 6));
+  writeFileSync(path.join(dir, 'thinned.glb'), await new WebIO().writeBinary(thinned));
+  const t = await compareOne(CUBE, path.join(dir, 'thinned.glb'));
+  assert.equal(t.tree, 'same');
+  assert.equal(t.ok, false);
+  assert.ok(t.triangleChangePct > 5);
+});
+```
+
+(The cube has 12 triangles, so dropping 2 is a 16.7% change. All its positions shift by 1000 mm on x, far beyond 3% of its side.)
+
+Run: `node --test scripts/tests/copyWorker.test.mjs`
+Expected: the three browser-mode tests fail (`buildBrowser` / `EXIT_BROWSER_FAILED` are not exported). The fidelity test passes already; it pins existing behaviour.
+
+- [ ] **Step 3: Add the browser mode to `copy-worker/build_glb.mjs`**
+
+Imports become:
+
+```js
+import { closeSync, fstatSync, openSync, readFileSync, readSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { buildGlbDocument, buildWireframeDocument, stepToGlb } from '../lib/model/stepToGlb.ts';
+import { extractWireframe } from '../lib/model/stepWireframe.ts';
+```
+
+After `const EXIT_USAGE = 64;` add:
+
+```js
+/** browser mode: the browser's own converter could not make the copy (copy_core then uses the OCP reader). */
+export const EXIT_BROWSER_FAILED = 4;
+const FORMAT_BY_SUFFIX = { '.step': 'step', '.iges': 'iges', '.brep': 'brep' };
+// occt-import-js.wasm sits beside its JS, wherever node_modules is: the repo locally, /root/app in the worker image.
+const OCCT_DIST = path.dirname(createRequire(import.meta.url).resolve('occt-import-js'));
+```
+
+Before `async function main`, add:
+
+```js
+/**
+ * The browser's own conversion: stepToGlb, i.e. occt-import-js 0.0.23 in WASM (OpenCascade 7.6.1, 2 GiB
+ * memory), its tessellation and its curve-only fallback. So a copy of any file the browser can open is
+ * exactly what the browser makes. copy_core saves the input as input.step / .iges / .brep, so the suffix
+ * names the reader. False, and no file, when the converter fails for any reason: never a verdict.
+ */
+export async function buildBrowser(input, out) {
+  const format = FORMAT_BY_SUFFIX[path.extname(input).toLowerCase()];
+  if (!format) throw new Error(`not an input.step, .iges or .brep file: ${input}`);
+  let glb;
+  try {
+    glb = await stepToGlb(new Uint8Array(readFileSync(input)), { locateFile: (p) => path.join(OCCT_DIST, p), format });
+  } catch (err) {
+    console.error(`the browser converter failed: ${err?.message ?? err}`);
+    return false;
+  }
+  writeFileSync(out, glb);
+  return true;
+}
+```
+
+In `main`, before the usage line, add:
+
+```js
+  if (mode === 'browser' && input && out) return (await buildBrowser(input, out)) ? 0 : EXIT_BROWSER_FAILED;
+```
+
+Add `| browser <input.step|.iges|.brep> <out.glb>` to the usage string. Add a line to the module comment's command list:
+
+```
+ *   node build_glb.mjs browser <input> <out.glb>        the browser's own converter; exit 4 if it fails
+```
+
+Run: `node --test scripts/tests/copyWorker.test.mjs`
+Expected: PASS, 9 tests.
+
+- [ ] **Step 4: Write the failing copy-job tests**
+
+In `copy-worker/tests/test_copy_core.py`, replace `runner` with:
+
+```python
+def runner(read_rc=0, build_rc=0, write_glb=GLB, calls=None, browser_rc=4):
+    """A fake subprocess.run. build_glb.mjs browser answers browser_rc ('timeout' raises; 0 writes the GLB);
+    cad_read.py answers read_rc; build_glb.mjs mesh / wireframe answers build_rc and, on 0, writes the GLB.
+    browser_rc defaults to 4 (the browser converter failed), so the OCP route runs."""
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append(cmd)
+        if cmd[1].endswith('cad_read.py'):
+            return R(read_rc)
+        rc = browser_rc if cmd[2] == 'browser' else build_rc
+        if rc == 'timeout':
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw.get('timeout'))
+        if rc == 0 and write_glb is not None:
+            Path(cmd[-1]).write_bytes(write_glb)
+        return R(rc)
+    return run
+```
+
+Update the existing `convert` tests for the browser attempt that now comes first:
+- `test_surfaces_are_built_into_the_copy`:
+  - names `['build_glb.mjs', 'cad_read.py', 'build_glb.mjs']`;
+  - `calls[0][2:] == ['browser', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]`;
+  - `calls[2][2:] == ['mesh', …]` (was `calls[1]`);
+  - assert `convert(...)` returns `'ocp'`.
+- `test_a_step_file_without_surfaces_falls_back_to_its_curves`: `calls[2][2:]` (was `calls[1]`).
+- `test_iges_and_brep_have_no_curve_fallback`: `len(calls) == 2` (was 1).
+
+In `test_the_caps_are_the_specs` add `assert copy_core.BROWSER_TIMEOUT_S == 180`. Then append:
+
+```python
+def test_the_browser_converter_makes_the_copy_when_it_can(tmp_path):
+    calls = []
+    made = copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls))
+    assert made == 'browser'
+    assert [c[2:] for c in calls] == [['browser', str(tmp_path / 'input.step'), str(tmp_path / 'copy.glb')]]
+
+
+@pytest.mark.parametrize('browser_rc', [4, 1, -9, 'timeout'])
+def test_any_browser_failure_hands_over_to_the_ocp_reader(tmp_path, browser_rc):
+    calls = []
+    made = copy_core.convert(tmp_path / 'input.iges', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=browser_rc, calls=calls))
+    assert made == 'ocp'
+    assert [name_of(c) for c in calls] == ['build_glb.mjs', 'cad_read.py', 'build_glb.mjs']
+
+
+def test_a_failed_browser_attempt_leaves_no_file_behind(tmp_path):
+    glb = tmp_path / 'copy.glb'
+    glb.write_bytes(b'half a file')
+    assert copy_core.run_browser(tmp_path / 'input.step', glb, run=runner(browser_rc=1)) is False
+    assert not glb.exists()
+
+
+def test_the_browser_attempt_has_its_time_limit(tmp_path):
+    seen = []
+
+    def run(cmd, **kw):
+        seen.append(kw.get('timeout'))
+        return R(4)
+    copy_core.run_browser(tmp_path / 'input.step', tmp_path / 'copy.glb', run=run)
+    assert seen == [180]
+
+
+def test_a_browser_copy_that_is_not_a_glb_is_a_verdict(tmp_path):
+    with pytest.raises(JobFailed, match='bad_glb'):
+        copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, write_glb=b'nope'))
+
+
+def test_the_ocp_route_can_be_forced_for_the_fidelity_gate(tmp_path):
+    calls = []
+    made = copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls), use_browser=False)
+    assert made == 'ocp'
+    assert name_of(calls[0]) == 'cad_read.py'
+```
+
+Run: `$V/bin/python -m pytest -q copy-worker/tests/test_copy_core.py`
+Expected: failures (`BROWSER_TIMEOUT_S`, `run_browser` and the `use_browser` keyword don't exist; the updated call lists no longer match).
+
+- [ ] **Step 5: Run the browser's converter first in `copy-worker/copy_core.py`**
+
+In the module docstring:
+- replace "read it with Python OCP the way occt-import-js does in the browser (cad_read.py), build the GLB with the app's own builder (build_glb.mjs)" with "convert it with the browser's own converter (build_glb.mjs browser: occt-import-js in Node), or, when that cannot, read it with Python OCP the way occt-import-js does (cad_read.py) and build the GLB with the app's own builder (build_glb.mjs)";
+- change "the claim goes stale after 20 minutes" to "the claim goes stale after 30 minutes".
+
+After `BUILD_EMPTY = 3` add:
+
+```python
+# build_glb.mjs browser exit code: the browser's own converter could not make the copy
+BROWSER_FAILED = 4
+# The viewer gives up on its own conversion after 120 s; here the same converter gets 3 minutes before the
+# OCP reader takes over. Spec amendment 2026-12-14.
+BROWSER_TIMEOUT_S = 180
+```
+
+Before `def convert` add:
+
+```python
+def run_browser(src, glb, run=subprocess.run, node=NODE):
+    """build_glb.mjs browser: the browser's own converter (occt-import-js 0.0.23, OpenCascade 7.6.1), so a
+    copy of any file the browser can open is exactly the browser's. True when it made the copy. Never a
+    verdict: whatever stops it (too big for its 2 GiB WASM memory, too slow, unreadable, a crash), the OCP
+    reader decides."""
+    cmd = [node, str(BUILD_SCRIPT), 'browser', str(src), str(glb)]
+    try:
+        p = run(cmd, capture_output=True, text=True, timeout=BROWSER_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        reason = f'over {BROWSER_TIMEOUT_S} s'
+    else:
+        if p.returncode == 0:
+            return True
+        reason = f'exit {p.returncode}: ' + (p.stderr or '').strip()[-300:]
+    Path(glb).unlink(missing_ok=True)
+    print(f'copy-worker: the browser converter did not make the copy ({reason}); using the OCP reader', file=sys.stderr)
+    return False
+```
+
+Replace `convert` with:
+
+```python
+def convert(src, workdir, glb, run=subprocess.run, use_browser=True):
+    """src → glb. First the browser's own converter (run_browser). When it cannot, the OCP reader, the way the
+    browser's STEPLoader would (stepToGlb in lib/model/stepToGlb.ts): the surfaces if there are any; for a STEP
+    file without them, its curves; otherwise a verdict. Returns which route made the copy: 'browser' or 'ocp'.
+    use_browser=False forces the OCP route, for the fidelity gate only."""
+    if use_browser and run_browser(src, glb, run=run):
+        check_glb(glb)
+        return 'browser'
+    prefix = Path(workdir) / 'dump'
+    read = run_read(src, prefix, run=run)
+    if read == READ_OK:
+        if run_build(['mesh', prefix, glb], run=run) != 0:
+            raise RuntimeError('build_glb.mjs found nothing in a dump that has meshes')
+    else:
+        reason = 'unreadable' if read == READ_UNREADABLE else 'no displayable geometry'
+        if Path(src).suffix != '.step' or run_build(['wireframe', src, glb], run=run) == BUILD_EMPTY:
+            raise JobFailed(reason)
+    check_glb(glb)
+    return 'ocp'
+```
+
+`process_job` is unchanged: it ignores the return value.
+
+Run: `$V/bin/python -m pytest -q cad-worker/tests/test_worker_core.py copy-worker/tests`
+Expected: all pass.
+
+- [ ] **Step 6: The redeploy note names occt-import-js too**
+
+In `lib/model/stepToGlb.ts`, the paragraph Task 4 added ends "…or its copies will drift from the browser's." After that sentence, add: "The worker also runs this file's stepToGlb itself, with the occt-import-js version pinned in copy-worker/app.py: change that pin whenever package.json's occt-import-js changes."
+
+- [ ] **Step 7: Run everything and re-run the local fidelity check**
+
+```bash
+npm test 2>&1 | grep -E "^ℹ (tests|pass|fail)"
+$V/bin/python -m pytest -q cad-worker/tests/test_worker_core.py copy-worker/tests
+S=/private/tmp/claude-501/s/420706267724/scratchpad
+rm -rf $S/fidelity/local && mkdir -p $S/fidelity/local
+$S/copyw-venv/bin/python - <<'PY'
+import shutil, sys, tempfile
+from pathlib import Path
+sys.path[:0] = ['copy-worker', 'cad-worker']
+import copy_core
+S = Path('/private/tmp/claude-501/s/420706267724/scratchpad/fidelity')
+for src in sorted((S / 'originals').iterdir()):
+    with tempfile.TemporaryDirectory() as d:
+        inp = Path(d) / ('input' + copy_core.input_suffix(src.name))
+        shutil.copy(src, inp)
+        glb = Path(d) / 'copy.glb'
+        try:
+            made = copy_core.convert(inp, Path(d), glb)
+            shutil.copy(glb, S / 'local' / (src.name + '.glb'))
+            print('ok', made, src.name)
+        except Exception as e:
+            print('FAILED', src.name, repr(e))
+PY
+node copy-worker/fidelity.mjs $S/fidelity/originals $S/fidelity/local | tail -3
+```
+
+Expected:
+- `fail 0` for both suites;
+- 26 `ok browser …` lines;
+- `{"summary":true,"failed":0}`, so `conical-surface.step` now passes because the browser's converter made its copy.
+
+- [ ] **Step 8: Commit**
+
+```bash
+git add lib/serverCopy.ts scripts/tests/serverCopy.test.mjs copy-worker/build_glb.mjs scripts/tests/copyWorker.test.mjs copy-worker/copy_core.py copy-worker/tests/test_copy_core.py lib/model/stepToGlb.ts
+git commit -m "feat(copy-worker): make copies with the browser's own converter first
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
+```
+
+---
+
 ### Task 5: The Modal app, its runbook, and the fidelity gate on Modal
 
 **Files:**
@@ -1847,7 +2214,7 @@ Spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md. The NVIDIA
 (cad-worker/, app stiko-cad-worker) is a separate app; nothing here touches it.
 
 Deploy (from the repo root):    modal deploy copy-worker/app.py
-Fidelity gate (ephemeral app):  modal run copy-worker/app.py::fidelity --samples DIR --out DIR
+Fidelity gate (ephemeral app):  modal run copy-worker/app.py::fidelity --samples DIR --out DIR [--ocp-only]
 See README.md for the secret, the runbook and the gate.
 """
 import os
@@ -1872,9 +2239,11 @@ NODE_DIR = f'/opt/node-{NODE}-linux-x64'
 
 secret = modal.Secret.from_name('stiko-copy-worker')
 
-# The copy image: Python OCP for reading, Node for the app's own GLB builder. build_glb.mjs and the
-# app's lib/model/ files sit at the same relative paths as in the repo, so its imports resolve the
-# same way here as on a laptop. The lib/ files are copied at deploy time: redeploy after changing them.
+# The copy image: Node for the browser's own converter (occt-import-js, the version in package.json) and
+# the app's GLB builder; Python OCP for files that converter cannot open. build_glb.mjs and the app's
+# lib/model/ files sit at the same relative paths as in the repo, so its imports resolve the same way
+# here as on a laptop. The lib/ files are copied at deploy time: redeploy after changing them, and change
+# the occt-import-js pin below whenever package.json's changes.
 copy_image = (
     modal.Image.debian_slim(python_version='3.12')
     .apt_install('curl', 'xz-utils', 'libgl1', 'libglu1-mesa', 'libxrender1', 'libxext6', 'libx11-6', 'libxi6',
@@ -1883,7 +2252,7 @@ copy_image = (
         f'curl -fsSL https://nodejs.org/dist/{NODE}/node-{NODE}-linux-x64.tar.xz | tar -xJ -C /opt',
         f'ln -s {NODE_DIR}/bin/node /usr/local/bin/node',
         f'mkdir -p {APP_DIR} && echo \'{{"type":"module","private":true}}\' > {APP_DIR}/package.json',
-        f'cd {APP_DIR} && {NODE_DIR}/bin/npm install --no-audit --no-fund @gltf-transform/core@4.4.2 three@0.169.0',
+        f'cd {APP_DIR} && {NODE_DIR}/bin/npm install --no-audit --no-fund @gltf-transform/core@4.4.2 three@0.169.0 occt-import-js@0.0.23',
     )
     .uv_pip_install('cadquery-ocp==8.0.1.1.0', 'numpy==2.5.5')
     .add_local_file(REPO / 'lib' / 'model' / 'stepToGlb.ts', f'{APP_DIR}/lib/model/stepToGlb.ts')
@@ -1913,7 +2282,9 @@ def _core():
 
 # No secrets here: this container parses untrusted files and process_job never reads the environment.
 # max_containers bounds a burst of spend; at 2 cores / 32 GiB a container costs about $0.35 an hour.
-@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=900, retries=0, max_containers=4)
+# 1500 s covers the browser attempt (180), the OCP read (720), the build (240) and the PUT (600) of a
+# file that needs them all; a claim goes stale at 30 minutes (lib/serverCopy.ts).
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500, retries=0, max_containers=4)
 def copy_job(job: dict):
     copy_core = _core()
     with tempfile.TemporaryDirectory() as d:
@@ -1953,9 +2324,10 @@ async def start(request: 'fastapi.Request'):
     return {'callId': call.object_id}
 
 
-@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=900)
-def copy_bytes(name: str, data: bytes) -> dict:
-    """The fidelity gate only: the same conversion as copy_job, on bytes, with no storage or callback."""
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500)
+def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
+    """The fidelity gate only: the same conversion as copy_job, on bytes, with no storage or callback.
+    use_browser=False forces the OCP route, so the gate can check it too. 'path' says which route made the copy."""
     copy_core = _core()
     suffix = copy_core.input_suffix(name)
     if suffix is None:
@@ -1965,22 +2337,23 @@ def copy_bytes(name: str, data: bytes) -> dict:
         src.write_bytes(data)
         t = time.time()
         try:
-            copy_core.convert(src, Path(d), glb)
+            path = copy_core.convert(src, Path(d), glb, use_browser=use_browser)
         except copy_core.JobFailed as e:
             return {'name': name, 'error': str(e)}
-        return {'name': name, 'seconds': round(time.time() - t, 2), 'glb': glb.read_bytes()}
+        return {'name': name, 'path': path, 'seconds': round(time.time() - t, 2), 'glb': glb.read_bytes()}
 
 
 @app.local_entrypoint()
-def fidelity(samples: str, out: str):
-    """Copies every STEP / IGES / BREP file directly in `samples` to out/<name>.glb, for copy-worker/fidelity.mjs."""
+def fidelity(samples: str, out: str, ocp_only: bool = False):
+    """Copies every STEP / IGES / BREP file directly in `samples` to out/<name>.glb, for copy-worker/fidelity.mjs.
+    --ocp-only skips the browser's converter, to check the OCP route on the same files."""
     sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
     import copy_core
 
     out_dir = Path(out)
     out_dir.mkdir(parents=True, exist_ok=True)
     files = sorted(p for p in Path(samples).iterdir() if p.is_file() and copy_core.input_suffix(p.name))
-    for r in copy_bytes.starmap([(p.name, p.read_bytes()) for p in files]):
+    for r in copy_bytes.starmap([(p.name, p.read_bytes(), not ocp_only) for p in files]):
         glb = r.pop('glb', None)
         if glb:
             (out_dir / (r['name'] + '.glb')).write_bytes(glb)
@@ -2007,32 +2380,37 @@ one never touches it.
 
 1. Stiko's start route (`app/api/files/[id]/server-copy/route.ts`) claims the file and calls `start` with
    presigned URLs and an HMAC token.
-2. `copy_job` downloads the file (at most 520 MiB) and runs `cad_read.py`. That script reads the file with
-   Python OCP the way occt-import-js does in the browser, using the browser's tessellation settings.
-3. `build_glb.mjs` builds the GLB with the app's own `buildGlbDocument`. A STEP file with no surfaces
-   gets the browser's curve-only fallback instead.
+2. `copy_job` downloads the file (at most 520 MiB) and runs `build_glb.mjs browser`: the browser's own
+   converter (`stepToGlb`, occt-import-js 0.0.23 in Node), with its curve-only fallback. So the copy of
+   any file a browser can open is exactly what that browser would have made.
+3. Only when that fails (too big for its 2 GiB WASM memory, over 3 minutes, or any error) does the job
+   run `cad_read.py`, which reads the file with Python OCP the way occt-import-js does, using the
+   browser's tessellation settings. `build_glb.mjs` then builds the GLB with the app's own
+   `buildGlbDocument`; a STEP file with no surfaces gets the browser's curve-only fallback instead.
+   OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes differently.
 4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
 How failures are handled:
 - **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large) are reported
   and final.
-- **Crashes and network errors** are not reported. The claim goes stale after 20 minutes, the next open
+- **Crashes and network errors** are not reported. The claim goes stale after 30 minutes, the next open
   or upload retries, and a file is marked failed after 3 attempts.
 
 ## Files
 
 | File | What |
 |---|---|
-| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 15 min, no secrets), `copy_bytes` + `fidelity` (the gate) |
+| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the gate) |
 | `copy_core.py` | The job, free of Modal. Download, PUT and callback come from `cad-worker/worker_core.py` |
 | `cad_read.py` | OCP reader mirroring occt-import-js 0.0.23 |
-| `build_glb.mjs` | The app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
+| `build_glb.mjs` | The browser's converter and the app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
 | `fidelity.mjs` | Compares copies with the browser's own conversion |
 
 The image copies `lib/model/stepToGlb.ts`, `stepWireframe.ts` and `partTree.ts` when the worker is
-deployed. **After changing any of them, redeploy the worker**, or the copies will drift from what
-browsers make.
+deployed, and installs `occt-import-js@0.0.23`. **After changing any of them, or upgrading
+occt-import-js in package.json (change the pin in `app.py` to match), redeploy the worker**, or the
+copies will drift from what browsers make.
 
 ## Tests (no Modal)
 
@@ -2044,18 +2422,24 @@ node --test scripts/tests/copyWorker.test.mjs
 
 ## Fidelity gate
 
-Run it before the first release, and again after changing the OCP pin, `cad_read.py` or the app's builder.
+Run it before the first release, and again after changing the occt-import-js or OCP pin, `cad_read.py`
+or the app's builder.
 
 1. Put sample STEP, IGES and BREP files flat in one folder. The occt-import-js test files plus the NIST
    reference STEPs were used on 2026-12-13.
-2. From the repo root, run:
+2. From the repo root, run the normal route, then the OCP route on its own:
 
    ```bash
    modal run copy-worker/app.py::fidelity --samples DIR --out OUT
    node copy-worker/fidelity.mjs DIR OUT
+   modal run copy-worker/app.py::fidelity --samples DIR --out OUT-OCP --ocp-only
+   node copy-worker/fidelity.mjs DIR OUT-OCP
    ```
 
-Every file must print `"ok":true`. A different part tree blocks release.
+The normal route must print `"ok":true` for every file, each made by `path: browser`. On the OCP route
+a different part tree blocks release. Bounding-box and triangle differences there are OpenCascade
+8.0 meshing some surfaces differently from the browser's 7.6.1: on 2026-12-13 only
+`conical-surface.step` differed (208 triangles against 286, one face unmeshed).
 
 ## Secret and deploy
 
@@ -2108,9 +2492,13 @@ M=/Users/user/Desktop/stiko-large-samples/.venv-modal/bin
 $M/python -c "import fastapi" 2>/dev/null || $M/pip install -q "fastapi[standard]==0.146.0"
 $M/modal run copy-worker/app.py::fidelity --samples $S/fidelity/originals --out $S/fidelity/modal 2>&1 | tee $S/fidelity/modal-run.log | tail -30
 node copy-worker/fidelity.mjs $S/fidelity/originals $S/fidelity/modal | tee $S/fidelity/modal-check.jsonl | tail -3
+$M/modal run copy-worker/app.py::fidelity --samples $S/fidelity/originals --out $S/fidelity/modal-ocp --ocp-only 2>&1 | tee $S/fidelity/modal-ocp-run.log | tail -30
+node copy-worker/fidelity.mjs $S/fidelity/originals $S/fidelity/modal-ocp | tee $S/fidelity/modal-ocp-check.jsonl | tail -3
 ```
 
-Expected: the Modal run prints one dict per file with `seconds` and no `error`; `fidelity.mjs` ends `{"summary":true,"failed":0}`. This uses public sample files only (occt-import-js test files, NIST), never customer files. Report each file's `seconds`, and the image build and first-container start times from the log, in the task report. If a file fails on Modal but passed locally, report DONE_WITH_CONCERNS with its JSON line; do not loosen tolerances.
+Expected:
+- First run: one dict per file with `'path': 'browser'`, `seconds` and no `error`; `fidelity.mjs` ends `{"summary":true,"failed":0}`.
+- Second run (`--ocp-only`): one dict per file with `'path': 'ocp'` and no `error`; every line has `"tree":"same"`; `fidelity.mjs` ends `{"summary":true,"failed":1}`, the one failure being `conical-surface.step` on triangles (208 against 286), as in Task 4's local run. Any other failure on this run is a concern to report. This uses public sample files only (occt-import-js test files, NIST), never customer files. Report each file's `seconds` on both runs, and the image build and first-container start times from the log, in the task report. If a file fails on Modal but passed locally, report DONE_WITH_CONCERNS with its JSON line; do not loosen tolerances.
 
 - [ ] **Step 6: Commit**
 
@@ -2367,14 +2755,14 @@ test('a live claim waits: no second job', async () => {
 });
 
 test('a stale claim is claimed again as the next attempt', async () => {
-  await insertFile('s3', { conversion_status: 'processing', conversion_job_id: `copy:1:${minutesAgo(21)}` });
+  await insertFile('s3', { conversion_status: 'processing', conversion_job_id: `copy:1:${minutesAgo(31)}` });
   await start('s3');
   assert.match((await row('s3')).conversion_job_id, /^copy:2:/);
   assert.equal(callsFor('s3').length, 1);
 });
 
 test('a third stale claim gives up: failed, reported, no job', async () => {
-  await insertFile('s4', { conversion_status: 'processing', conversion_job_id: `copy:3:${minutesAgo(21)}` });
+  await insertFile('s4', { conversion_status: 'processing', conversion_job_id: `copy:3:${minutesAgo(31)}` });
   const { body } = await start('s4');
   assert.deepEqual(body, { conversionStatus: 'failed', convertedStorageKey: null });
   assert.equal((await row('s4')).conversion_status, 'failed');
@@ -2515,7 +2903,7 @@ import {
 export const maxDuration = 30;
 /** The start endpoint only spawns a job; it answers in well under a second once warm. */
 const WORKER_TIMEOUT_MS = 15_000;
-/** Covers a queued job plus the worker's 15-minute limit. */
+/** Covers a queued job plus the worker's 25-minute limit. */
 const URL_TTL_S = 3600;
 
 type Row = {
