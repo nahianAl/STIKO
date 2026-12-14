@@ -27,6 +27,8 @@ MAX_INPUT_BYTES = 520 * 1024 * 1024
 MAX_OUTPUT_BYTES = 400 * 1024 * 1024
 READ_TIMEOUT_S = 720
 BUILD_TIMEOUT_S = 240
+# The upload of up to MAX_OUTPUT_BYTES must not be cut short by the CAD worker's 120 s default.
+PUT_TIMEOUT_S = 600
 HERE = Path(__file__).resolve().parent
 NODE = 'node'
 READ_SCRIPT = HERE / 'cad_read.py'
@@ -119,7 +121,7 @@ def process_job(job, workdir, *, convert=convert, sleep=time.sleep):
     try:
         worker_core.download(job['sourceUrl'], src, max_bytes=MAX_INPUT_BYTES)
         convert(src, workdir, glb)
-        worker_core.put_file(job['targetUrl'], glb)
+        worker_core.put_file(job['targetUrl'], glb, timeout=PUT_TIMEOUT_S)
         payload = {**base, 'ok': True, 'glbBytes': glb.stat().st_size}
     except JobFailed as e:
         payload = {**base, 'ok': False, 'reason': str(e)[:500]}

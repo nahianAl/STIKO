@@ -216,6 +216,19 @@ def test_success_uploads_the_copy_and_reports_it(server, tmp_path):
     assert Fake.callbacks == [payload]
 
 
+def test_the_upload_gets_the_copy_timeout_not_the_cad_default(server, tmp_path, monkeypatch):
+    calls = []
+    real_put = copy_core.worker_core.put_file
+
+    def recording_put(url, path, *args, **kwargs):
+        calls.append(kwargs.get('timeout'))
+        return real_put(url, path, *args, **kwargs)
+
+    monkeypatch.setattr(copy_core.worker_core, 'put_file', recording_put)
+    copy_core.process_job(job(server), tmp_path, convert=fake_convert, sleep=lambda s: None)
+    assert calls == [copy_core.PUT_TIMEOUT_S]
+
+
 def test_the_input_is_saved_under_its_reader_suffix(server, tmp_path):
     seen = []
 
