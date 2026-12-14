@@ -10,8 +10,16 @@ import { getClickIndex, type ClickIndex } from './clickIndex.ts';
  * raycast, run on the index's probe mesh, whose geometry shares the model's index, attributes,
  * groups and bounds and whose draw range is narrowed to that triangle. An unbuilt chunk is tested
  * the same way with the draw range over the whole chunk. Hits are therefore three's hits: same
- * points, distances, faces, uvs, normals and barycoords. The BVH is asked double-sided and without
- * near/far, so it proposes a superset; three applies the material's side and the raycaster's range.
+ * points, distances, faces, uvs, normals and barycoords.
+ *
+ * The BVH is asked without near/far, so it proposes a superset of the range; three applies the
+ * raycaster's range. It must also be asked the side question three asks, because the side decides
+ * the ARITHMETIC, not only the culling. three tests a back face as intersectTriangle(C, B, A, true)
+ * and every other side as (A, B, C, ...); a different base vertex rounds differently, so on a ray
+ * that grazes an edge three can accept a triangle that a query in the other vertex order never
+ * proposes. So per raycast: the DoubleSide query (A, B, C, no culling: the same arithmetic as
+ * FrontSide and DoubleSide, which only differ by culling) when any material is not BackSide, plus
+ * the BackSide query (C, B, A) when any material is BackSide. Proposals are the union.
  */
 
 let originalRaycast: THREE.Mesh['raycast'] | null = null;
@@ -54,6 +62,10 @@ export function installClickIndexRaycast(): void {
       // three's own raycast.
       intersects.length = before;
       brokenGeometries.add(this.geometry);
+      // Nothing will use this index again, so the build queue must not spend worker time on it.
+      for (const chunk of entry.chunks) {
+        if (chunk.state === 'pending') chunk.state = 'failed';
+      }
       console.warn("[click-index] raycast through the index failed; using three's raycast for this model", error);
       original.call(this, raycaster, intersects);
     }
@@ -105,6 +117,11 @@ function raycastThroughIndex(
     original.call(probe, raycaster, found);
   };
 
+  // The side question three will ask (see the header): one query per vertex order in play.
+  const materials = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  const askBack = materials.some((m) => m && m.side === THREE.BackSide);
+  const askOther = materials.some((m) => m && m.side !== THREE.BackSide);
+
   // Chunks are in triangle order and each chunk's triangles are tested in ascending order, so
   // without an array material `found` is in the order three's single loop pushes hits.
   for (const chunk of entry.chunks) {
@@ -112,10 +129,10 @@ function raycastThroughIndex(
       test(chunk.start, chunk.count);
       continue;
     }
-    const triangles = chunk.bvh
-      .raycast(localRay, THREE.DoubleSide)
-      .map((hit) => chunk.start + (hit.faceIndex as number))
-      .sort((a, b) => a - b);
+    const proposed = (askOther ? chunk.bvh.raycast(localRay, THREE.DoubleSide) : []).concat(
+      askBack ? chunk.bvh.raycast(localRay, THREE.BackSide) : [],
+    );
+    const triangles = proposed.map((hit) => chunk.start + (hit.faceIndex as number)).sort((a, b) => a - b);
     for (let i = 0; i < triangles.length; i++) {
       if (i === 0 || triangles[i] !== triangles[i - 1]) test(triangles[i], 1);
     }
@@ -130,6 +147,8 @@ function raycastThroughIndex(
 /**
  * With an array material three loops group by group, so hits at exactly equal distances (coplanar
  * faces) reach Raycaster's stable sort in group order. Reorder to match: group, then triangle.
+ * With overlapping groups that share a materialIndex, a hit is attributed to the first such group,
+ * so exact-distance ties there may order differently from three (contrived; not handled).
  */
 function orderLikeThree(
   found: THREE.Intersection[],
