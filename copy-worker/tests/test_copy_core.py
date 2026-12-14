@@ -1,5 +1,6 @@
 """copy_core against fake runners and a fake storage + callback server. No Modal, no OCP."""
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -215,6 +216,7 @@ def test_output_over_the_cap_is_a_verdict(tmp_path, monkeypatch):
 def fake_convert(src, workdir, glb):
     assert src.read_bytes() == Fake.source
     glb.write_bytes(GLB)
+    return 'browser'
 
 
 def test_success_uploads_the_copy_and_reports_it(server, tmp_path):
@@ -222,6 +224,16 @@ def test_success_uploads_the_copy_and_reports_it(server, tmp_path):
     assert payload == {'fileId': 'f1', 'claimId': CLAIM, 'token': 'tok', 'ok': True, 'glbBytes': len(GLB)}
     assert Fake.puts == [('/target', 'model/gltf-binary', GLB)]
     assert Fake.callbacks == [payload]
+
+
+def test_success_logs_which_route_made_the_copy(server, tmp_path, capsys):
+    def ocp(src, workdir, glb):
+        glb.write_bytes(GLB)
+        return 'ocp'
+    copy_core.process_job(job(server), tmp_path, convert=ocp, sleep=lambda s: None)
+    out = capsys.readouterr().out
+    assert re.fullmatch(r'copy-worker: f1 made by ocp in \d+(\.\d+)? s\n', out)
+    assert 'tok' not in out and server not in out and 'Bracket' not in out
 
 
 def test_the_upload_gets_the_copy_timeout_not_the_cad_default(server, tmp_path, monkeypatch):
@@ -243,6 +255,7 @@ def test_the_input_is_saved_under_its_reader_suffix(server, tmp_path):
     def convert(src, workdir, glb):
         seen.append(src.name)
         glb.write_bytes(GLB)
+        return 'browser'
 
     copy_core.process_job(job(server, filename='Bracket.STP'), tmp_path, convert=convert, sleep=lambda s: None)
     copy_core.process_job(job(server, filename='frame.igs'), tmp_path, convert=convert, sleep=lambda s: None)

@@ -151,9 +151,14 @@ def process_job(job, workdir, *, convert=convert, sleep=time.sleep):
     src, glb = workdir / ('input' + input_suffix(job['filename'])), workdir / 'copy.glb'
     try:
         worker_core.download(job['sourceUrl'], src, max_bytes=MAX_INPUT_BYTES)
-        convert(src, workdir, glb)
+        started = time.monotonic()
+        route = convert(src, workdir, glb)
+        seconds = round(time.monotonic() - started, 1)
         worker_core.put_file(job['targetUrl'], glb, timeout=PUT_TIMEOUT_S)
         payload = {**base, 'ok': True, 'glbBytes': glb.stat().st_size}
+        # Which route made the copy, so a broken browser route in the image cannot hide behind the OCP one.
+        # Only the file id: never the token, the URLs or the filename.
+        print(f'copy-worker: {job["fileId"]} made by {route} in {seconds} s')
     except JobFailed as e:
         payload = {**base, 'ok': False, 'reason': str(e)[:500]}
     except Exception as e:  # noqa: BLE001 - transient by definition; the claim goes stale and Stiko retries

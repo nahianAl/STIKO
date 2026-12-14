@@ -72,13 +72,20 @@ def _core():
 
 # No secrets here: this container parses untrusted files and process_job never reads the environment.
 # max_containers bounds a burst of spend; at 2 cores / 32 GiB a container costs about $0.35 an hour.
-# 1500 s covers the browser attempt (180), the OCP read (720), the build (240) and the PUT (600) of a
-# file that needs them all; a claim goes stale at 30 minutes (lib/serverCopy.ts).
-@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500, retries=0, max_containers=4)
+# Time: the phase limits (browser 180 s, OCP read 720 s, build 240 s, PUT 600 s) add up to 1740 s, not
+# counting the download, so a file that needs every phase's full limit is killed by Modal at 1500 s.
+# That counts as transient: nothing is reported, the claim goes stale at 30 minutes (lib/serverCopy.ts),
+# the next open retries, and the file is given up after 3 attempts. A whole-job deadline is planned for 2b.
+# Untrusted native parsing (OpenCascade): one container per job, so nothing is reused across customers,
+# and no access to the Modal workspace.
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500, retries=0, max_containers=4,
+              restrict_modal_access=True, single_use_containers=True)
 def copy_job(job: dict):
     copy_core = _core()
     with tempfile.TemporaryDirectory() as d:
-        return copy_core.process_job(job, Path(d))
+        result = copy_core.process_job(job, Path(d))
+    # Modal keeps a spawned call's result: never leave the callback token in it.
+    return {k: v for k, v in result.items() if k != 'token'} if isinstance(result, dict) else None
 
 
 @app.function(image=web_image, secrets=[secret])
@@ -114,7 +121,9 @@ async def start(request: 'fastapi.Request'):
     return {'callId': call.object_id}
 
 
-@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500)
+# Untrusted native parsing, as in copy_job: no reuse across calls, no workspace access.
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500,
+              restrict_modal_access=True, single_use_containers=True)
 def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
     """The fidelity gate only: the same conversion as copy_job, on bytes, with no storage or callback.
     use_browser=False forces the OCP route, so the gate can check it too. 'path' says which route made the copy."""
