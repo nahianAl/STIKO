@@ -107,8 +107,8 @@ first open, no copy┘                                                     │
   the browser learns everything it needs from the routes. Unset or empty means off. 2b adds formats to the
   same list.
 - `serverCopyFormatOf(filename)`, `serverCopyEnabled(filename, env)`.
-- Claims in `files.conversion_job_id`: `copy:<attempt>:<ISO time>`. A claim is stale after 20 minutes (the
-  worker gives up at 15); a file whose claim goes stale 3 times is marked failed. Same shape as the CAD
+- Claims in `files.conversion_job_id`: `copy:<attempt>:<ISO time>`. A claim is stale after 30 minutes (the
+  worker gives up at 25; both raised from 20 and 15 by the 2026-12-14 amendment); a file whose claim goes stale 3 times is marked failed. Same shape as the CAD
   claims (`cad:`); `parseCadClaim` / `claimDecision` are generalised by prefix rather than copied.
 - Old rows: a STEP file may still carry a CloudConvert-era `conversion_status` / `conversion_job_id` from
   before 2026-09-03. Anything that is not a `copy:` claim counts as "no copy attempted yet", whatever its
@@ -156,7 +156,7 @@ The live NVIDIA app `stiko-cad-worker` is not touched or redeployed.
 - **`start`** (web endpoint, small image, holds the secret): checks `X-Worker-Secret`, validates the job
   (fields, https only, storage and callback host allow-lists, a server-copy file extension), spawns
   `copy_job` and returns `{ callId }`. Same contract as the CAD worker.
-- **`copy_job`**: CPU only, 2 cores, 32 GiB, `timeout=900`, `retries=0`, `max_containers=4`, **no secrets**
+- **`copy_job`**: CPU only, 2 cores, 32 GiB, `timeout=1500` (900 before the 2026-12-14 amendment), `retries=0`, `max_containers=4`, **no secrets**
   (it parses untrusted files). Steps:
   1. Download with the presigned URL. More than 520 MiB (545,259,520 bytes, the largest tier accepted) is a
      verdict, so 2b needs no worker change for size.
