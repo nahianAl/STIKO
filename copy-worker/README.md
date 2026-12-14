@@ -109,24 +109,29 @@ attached keep opening: they are ordinary GLBs at `converted_storage_key`.
 After a full revert (`git revert` of the merge), also stop the Modal app:
 `modal app stop stiko-copy-worker`.
 
-## Reset files a broken worker gave up on
+## Reset files a broken worker marked failed
 
 A broken image (for example a converter that crashes on every file) produces transient failures:
 nothing is reported, each claim goes stale, and after 3 attempts the start route marks the file
-`failed`, which is final. After fixing and redeploying the worker, reset the files of that window so
-the next open retries. This is a manual step for the owner, run through the project's usual
-`DATABASE_URL` procedure: the SELECT first, to see the rows. Replace `2026-12-2%` with the UTC days of
-the incident (the claim's ISO time; `copy:3:` is a file given up after its third attempt).
+`failed`, which is final. It can also fail files by a verdict (for example `bad_glb`) on any attempt.
+After fixing and redeploying the worker, reset the files of that window so the next open retries. This
+is a manual step for the owner, run through the project's usual `DATABASE_URL` procedure. Replace
+`2026-12-2%` with the UTC days of the incident (the claim's ISO time). `copy:_:` matches every attempt:
+attempts are 1 to 3, a single digit, so `_` is safe.
+
+The SQL catches files given up after 3 crashed or timed-out attempts, and files failed by a verdict on
+any attempt. It also catches genuinely bad files, so run the SELECT first and judge the rows before the
+UPDATE.
 
 ```sql
 SELECT id, filename, conversion_job_id
 FROM files
-WHERE conversion_job_id LIKE 'copy:3:2026-12-2%'
+WHERE conversion_job_id LIKE 'copy:_:2026-12-2%'
   AND conversion_status = 'failed'
   AND converted_storage_key IS NULL;
 
 UPDATE files SET conversion_status = NULL, conversion_job_id = NULL
-WHERE conversion_job_id LIKE 'copy:3:2026-12-2%'
+WHERE conversion_job_id LIKE 'copy:_:2026-12-2%'
   AND conversion_status = 'failed'
   AND converted_storage_key IS NULL;
 ```
