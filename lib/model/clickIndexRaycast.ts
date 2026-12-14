@@ -16,6 +16,9 @@ import { getClickIndex, type ClickIndex } from './clickIndex.ts';
 
 let originalRaycast: THREE.Mesh['raycast'] | null = null;
 
+/** Geometries whose indexed raycast threw once: three's own raycast answers for them from then on. */
+const brokenGeometries = new WeakSet<THREE.BufferGeometry>();
+
 /** Triangles handed to three by the indexed path. Read by tests only. */
 export const clickIndexCounters = { trianglesTested: 0 };
 
@@ -33,12 +36,27 @@ export function installClickIndexRaycast(): void {
     raycaster: THREE.Raycaster,
     intersects: THREE.Intersection[],
   ): void {
+    if (brokenGeometries.has(this.geometry)) {
+      original.call(this, raycaster, intersects);
+      return;
+    }
     const entry = getClickIndex(this.geometry);
     if (!entry || !entry.chunks.some((chunk) => chunk.state === 'built')) {
       original.call(this, raycaster, intersects);
       return;
     }
-    raycastThroughIndex(this, entry, original, raycaster, intersects);
+    const before = intersects.length;
+    try {
+      raycastThroughIndex(this, entry, original, raycaster, intersects);
+    } catch (error) {
+      // A pick must never throw into the viewer: drop what the failed path pushed, stop using the
+      // index for this geometry (so this warns once, not on every pointer move) and answer with
+      // three's own raycast.
+      intersects.length = before;
+      brokenGeometries.add(this.geometry);
+      console.warn("[click-index] raycast through the index failed; using three's raycast for this model", error);
+      original.call(this, raycaster, intersects);
+    }
   };
 }
 

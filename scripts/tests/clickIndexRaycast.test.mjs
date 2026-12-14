@@ -161,3 +161,20 @@ test('an unregistered mesh uses three untouched, and installing twice is harmles
     assert.deepStrictEqual(raycaster.intersectObject(mesh, false).map(describe), expected(mesh, raycaster));
   }
 });
+
+test('an index that throws falls back to three, warns once, and never throws into the caller', (t) => {
+  const warn = t.mock.method(console, 'warn', () => {});
+  const mesh = new THREE.Mesh(knot(), material(THREE.DoubleSide));
+  mesh.updateMatrixWorld(true);
+  const entry = index(mesh, 'all');
+  assert.ok(entry.chunks.length > 1 && entry.chunks.every((chunk) => chunk.state === 'built'));
+  entry.chunks[0].bvh = { raycast() { throw new Error('boom'); } };
+  // Rays that really hit, so an empty answer cannot pass for a correct one.
+  const hitting = rays(mesh, 40, 9).filter((raycaster) => expected(mesh, raycaster).length > 0).slice(0, 2);
+  assert.equal(hitting.length, 2);
+  for (const raycaster of hitting) {
+    assert.deepStrictEqual(raycaster.intersectObject(mesh, false).map(describe), expected(mesh, raycaster));
+  }
+  assert.equal(warn.mock.callCount(), 1);
+  assert.ok(String(warn.mock.calls[0].arguments[0]).startsWith('[click-index]'));
+});
