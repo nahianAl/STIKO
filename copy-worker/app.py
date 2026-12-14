@@ -1,0 +1,150 @@
+"""Stiko copy worker on Modal: STEP / IGES / BREP files -> their viewing copy (GLB), on CPUs.
+
+Spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md. The NVIDIA CAD worker
+(cad-worker/, app stiko-cad-worker) is a separate app; nothing here touches it.
+
+Deploy (from the repo root):    modal deploy copy-worker/app.py
+Fidelity gate (ephemeral app):  modal run copy-worker/app.py::fidelity --samples DIR --out DIR [--ocp-only]
+See README.md for the secret, the runbook and the gate.
+"""
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import modal
+
+try:
+    import fastapi
+except ImportError:  # the copy image has no fastapi; only the web image serves requests
+    fastapi = None
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+APP_DIR = '/root/app'
+WORK = f'{APP_DIR}/copy-worker'
+NODE = 'v24.24.0'
+NODE_DIR = f'/opt/node-{NODE}-linux-x64'
+
+secret = modal.Secret.from_name('stiko-copy-worker')
+
+# The copy image: Node for the browser's own converter (occt-import-js, the version in package.json) and
+# the app's GLB builder; Python OCP for files that converter cannot open. build_glb.mjs and the app's
+# lib/model/ files sit at the same relative paths as in the repo, so its imports resolve the same way
+# here as on a laptop. The lib/ files are copied at deploy time: redeploy after changing them, and change
+# the occt-import-js pin below whenever package.json's changes.
+copy_image = (
+    modal.Image.debian_slim(python_version='3.12')
+    .apt_install('curl', 'xz-utils', 'libgl1', 'libglu1-mesa', 'libxrender1', 'libxext6', 'libx11-6', 'libxi6',
+                 'libxcursor1', 'libxft2', 'libxinerama1')
+    .run_commands(
+        f'curl -fsSL https://nodejs.org/dist/{NODE}/node-{NODE}-linux-x64.tar.xz | tar -xJ -C /opt',
+        f'ln -s {NODE_DIR}/bin/node /usr/local/bin/node',
+        f'mkdir -p {APP_DIR} && echo \'{{"type":"module","private":true}}\' > {APP_DIR}/package.json',
+        f'cd {APP_DIR} && {NODE_DIR}/bin/npm install --no-audit --no-fund @gltf-transform/core@4.4.2 three@0.169.0 occt-import-js@0.0.23',
+    )
+    .uv_pip_install('cadquery-ocp==8.0.1.1.0', 'numpy==2.5.5')
+    .add_local_file(REPO / 'lib' / 'model' / 'stepToGlb.ts', f'{APP_DIR}/lib/model/stepToGlb.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'stepWireframe.ts', f'{APP_DIR}/lib/model/stepWireframe.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'partTree.ts', f'{APP_DIR}/lib/model/partTree.ts')
+    .add_local_file(HERE / 'build_glb.mjs', f'{WORK}/build_glb.mjs')
+    .add_local_file(HERE / 'cad_read.py', f'{WORK}/cad_read.py')
+    .add_local_file(HERE / 'copy_core.py', f'{WORK}/copy_core.py')
+    .add_local_file(REPO / 'cad-worker' / 'worker_core.py', f'{WORK}/worker_core.py')
+)
+web_image = (
+    modal.Image.debian_slim(python_version='3.12')
+    .uv_pip_install('fastapi[standard]==0.146.0')
+    .add_local_file(HERE / 'copy_core.py', f'{WORK}/copy_core.py')
+    .add_local_file(REPO / 'cad-worker' / 'worker_core.py', f'{WORK}/worker_core.py')
+)
+
+app = modal.App('stiko-copy-worker')
+
+
+def _core():
+    if WORK not in sys.path:
+        sys.path.insert(0, WORK)
+    import copy_core
+    return copy_core
+
+
+# No secrets here: this container parses untrusted files and process_job never reads the environment.
+# max_containers bounds a burst of spend; at 2 cores / 32 GiB a container costs about $0.35 an hour.
+# 1500 s covers the browser attempt (180), the OCP read (720), the build (240) and the PUT (600) of a
+# file that needs them all; a claim goes stale at 30 minutes (lib/serverCopy.ts).
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500, retries=0, max_containers=4)
+def copy_job(job: dict):
+    copy_core = _core()
+    with tempfile.TemporaryDirectory() as d:
+        return copy_core.process_job(job, Path(d))
+
+
+@app.function(image=web_image, secrets=[secret])
+@modal.fastapi_endpoint(method='POST')
+async def start(request: 'fastapi.Request'):
+    import hmac
+
+    from fastapi.responses import JSONResponse
+
+    copy_core = _core()
+    worker_core = copy_core.worker_core
+    expected = os.environ.get('COPY_WORKER_SECRET', '')
+    given = request.headers.get('x-worker-secret', '')
+    if not expected or not hmac.compare_digest(given.encode(), expected.encode()):
+        return JSONResponse({'error': 'unauthorized'}, status_code=401)
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001
+        return JSONResponse({'error': 'body must be JSON'}, status_code=400)
+    try:
+        job = copy_core.validate_job(
+            body,
+            worker_core.parse_hosts(os.environ.get('WORKER_STORAGE_HOSTS', '.r2.cloudflarestorage.com')),
+            worker_core.parse_hosts(os.environ.get('WORKER_CALLBACK_HOSTS', '')),
+        )
+    except worker_core.Refused as e:
+        return JSONResponse({'error': e.reason}, status_code=e.status)
+    try:
+        call = await copy_job.spawn.aio(job)
+    except Exception as e:  # noqa: BLE001
+        print(f'copy-worker: spawn failed: {e!r}')
+        return JSONResponse({'error': 'spawn failed'}, status_code=503)
+    return {'callId': call.object_id}
+
+
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500)
+def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
+    """The fidelity gate only: the same conversion as copy_job, on bytes, with no storage or callback.
+    use_browser=False forces the OCP route, so the gate can check it too. 'path' says which route made the copy."""
+    copy_core = _core()
+    suffix = copy_core.input_suffix(name)
+    if suffix is None:
+        return {'name': name, 'error': 'not a STEP, IGES or BREP file'}
+    with tempfile.TemporaryDirectory() as d:
+        src, glb = Path(d) / ('input' + suffix), Path(d) / 'copy.glb'
+        src.write_bytes(data)
+        t = time.time()
+        try:
+            path = copy_core.convert(src, Path(d), glb, use_browser=use_browser)
+        except copy_core.JobFailed as e:
+            return {'name': name, 'error': str(e)}
+        return {'name': name, 'path': path, 'seconds': round(time.time() - t, 2), 'glb': glb.read_bytes()}
+
+
+@app.local_entrypoint()
+def fidelity(samples: str, out: str, ocp_only: bool = False):
+    """Copies every STEP / IGES / BREP file directly in `samples` to out/<name>.glb, for copy-worker/fidelity.mjs.
+    --ocp-only skips the browser's converter, to check the OCP route on the same files."""
+    sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
+    import copy_core
+
+    out_dir = Path(out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    files = sorted(p for p in Path(samples).iterdir() if p.is_file() and copy_core.input_suffix(p.name))
+    for r in copy_bytes.starmap([(p.name, p.read_bytes(), not ocp_only) for p in files]):
+        glb = r.pop('glb', None)
+        if glb:
+            (out_dir / (r['name'] + '.glb')).write_bytes(glb)
+        print(r)
