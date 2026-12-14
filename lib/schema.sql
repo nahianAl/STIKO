@@ -242,6 +242,11 @@ CREATE TABLE IF NOT EXISTS markups (
 -- file's part_colors rows immediately alongside it — NOT necessarily in the same transaction;
 -- see the deletion (and its own comment, and why it tolerates its own failure) beside the
 -- UPDATE in app/api/conversions/webhook/route.ts.
+--
+-- One exception: a STEP / IGES / BREP file's copy, whether kept by the uploader's browser
+-- (app/api/files/[id]/variant/route.ts) or made by the copy worker
+-- (app/api/conversions/copy-callback/route.ts), has the same part tree and the same coordinates as
+-- the browser's conversion the rows were made on, so attaching it keeps them.
 CREATE TABLE IF NOT EXISTS part_colors (
   id TEXT PRIMARY KEY,
   file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
@@ -278,6 +283,7 @@ CREATE INDEX IF NOT EXISTS part_colors_file_id_idx ON part_colors(file_id);
 -- converted_storage_key must therefore delete this file's rows alongside it — the same
 -- obligation part_colors carries, for the same reason. See the DELETE in
 -- app/api/conversions/webhook/route.ts and its comment on why it tolerates its own failure.
+-- The same STEP / IGES / BREP exception as part_colors applies: those copies keep the file's scale.
 CREATE TABLE IF NOT EXISTS file_calibrations (
   id TEXT PRIMARY KEY,
   file_id TEXT NOT NULL REFERENCES files(id) ON DELETE CASCADE,
