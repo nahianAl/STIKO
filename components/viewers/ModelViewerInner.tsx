@@ -32,6 +32,9 @@ import { IDENTITY_TRANSFORM, isValidTransform, modelToWorld, worldToModel, type 
 import { cuttingPlaneIds, defaultPoseFor, emptySlots, isClipped, type ModelBox, type PlaneId, type SectionSlots } from '@/lib/crossSection';
 import { boundsForUrl, type MeasuredModel } from '@/lib/modelMeasurement';
 import { isRegisteredModel, registerModel } from '@/lib/model/modelCache';
+import { clickIndexEnabled, collectIndexGeometries } from '@/lib/model/clickIndex';
+import { installClickIndexRaycast } from '@/lib/model/clickIndexRaycast';
+import { buildClickIndex } from '@/lib/model/runClickIndex';
 import ViewGizmo from './ViewGizmo';
 import TransformGizmo, { type GizmoPose } from './TransformGizmo';
 import { useUndoHistory } from '@/components/undo/UndoHistory';
@@ -537,6 +540,20 @@ function Model({
   // cleanup instead runs BEFORE that detach, so a frame rendered in between would re-upload the
   // disposed geometry and leak it.
   useEffect(() => () => edges?.dispose(), [edges]);
+
+  // Click index (lib/model/clickIndex.ts). Built in a worker, chunk by chunk, once the model is on
+  // screen; until a chunk is ready its picks go through three's own raycast, exactly as before, and
+  // after it they return the same hits faster. Keyed like the edges effect. The batched path (parts
+  // panel) keeps BatchedMesh's own raycast. The index lives on the geometry, so a model reopened
+  // from modelCache keeps it; cancelling only stops the build.
+  useEffect(() => {
+    if (batches || !clickIndexEnabled()) return;
+    const target = root ?? (data instanceof THREE.BufferGeometry ? data : null);
+    if (!target) return;
+    installClickIndexRaycast();
+    const job = buildClickIndex(collectIndexGeometries(target));
+    return () => job.cancel();
+  }, [batches, root, data]);
 
   // Edges arrive from the worker after the model is on screen, so a section plane switched
   // on in that window has already been applied (ApplyCrossSection only re-traverses when the
