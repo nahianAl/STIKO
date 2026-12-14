@@ -101,7 +101,7 @@ Out:
 
 ### Rules
 
-- **Thresholds:** `minTriangles` starts at 100,000 (the spike's value); `chunkTriangles` is 4,000,000. The
+- **Thresholds:** `minTriangles` starts at 100,000 (the spike's value); `chunkTriangles` is 1,000,000 (4,000,000 in the first draft; lowered after the build measured ~690 MB peak at 4M against ~205 MB at 1M). The
   bench run below checks a model made of many medium pieces and sets the final `minTriangles`.
 - **The drawn model is never modified.** No attribute, index, group or draw range changes, no meshes are
   added to or removed from the scene, and the chunk views are never rendered.
@@ -116,7 +116,7 @@ Out:
 - Main thread: the BVH buffers only, roughly a third to half the size of the geometry they index. Chunk views
   share the model's arrays.
 - Worker: one chunk at a time, i.e. that chunk's index and the positions it spans plus three-mesh-bvh's build
-  scratch (~96 bytes per triangle, so ≤ ~400 MB at 4 million triangles), all freed once the result is posted.
+  scratch (measured: ~205 MB peak at 1 million triangles, ~690 MB at 4 million), all freed once the result is posted.
 - The registry is a `WeakMap`, so a model evicted from `modelCache` releases its index with it.
 
 ### Failure handling

@@ -26,7 +26,7 @@ test('the kill switch is on unless set to off', () => {
 
 test('the default thresholds are the spec values', () => {
   assert.equal(MIN_INDEX_TRIANGLES, 100_000);
-  assert.equal(CHUNK_TRIANGLES, 4_000_000);
+  assert.equal(CHUNK_TRIANGLES, 1_000_000);
 });
 
 test('candidates are plain meshes without morph targets', () => {
@@ -74,6 +74,12 @@ test('a draw range or group that is not whole triangles gets no plan', () => {
   const b = knot();
   b.addGroup(0, 3_001, 0);
   assert.equal(planChunks(b, 1_000, 2_000), null);
+});
+
+test('a negative draw-range start gets no plan', () => {
+  const g = knot();
+  g.setDrawRange(-3, Infinity);
+  assert.equal(planChunks(g, 1_000, 2_000), null);
 });
 
 test('an indexed chunk view shares the index array and the position attribute', () => {

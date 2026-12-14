@@ -16,7 +16,7 @@ Spec: `docs/superpowers/specs/2026-12-13-click-index-design.md`.
 - For any ray, the patched raycast returns the same hits as three's own raycast: same objects, points, distances, faces, face indices, uvs, normals and barycoords, in the same order.
 - `indirect: true` on every BVH, so three-mesh-bvh never rewrites an index buffer and never adds one.
 - Excluded from indexing: `InstancedMesh`, `BatchedMesh`, `SkinnedMesh`, meshes with morph attributes, geometries whose draw range or groups are not whole triangles.
-- `MIN_INDEX_TRIANGLES` starts at 100,000; `CHUNK_TRIANGLES` is 4,000,000.
+- `MIN_INDEX_TRIANGLES` starts at 100,000; `CHUNK_TRIANGLES` is 1,000,000 (the plan was written with 4,000,000; lowered by the final review, see the spec's Memory section).
 - Nothing here may throw into React or disturb a model on screen; failures log `console.warn('[click-index] …')` and leave three's raycast in place.
 - Kill switch: `NEXT_PUBLIC_CLICK_INDEX=off`, read as the literal `process.env.NEXT_PUBLIC_CLICK_INDEX` expression so Next inlines it.
 - Tested modules use relative imports with the `.ts` extension, never the `@/` alias.

@@ -550,9 +550,14 @@ function Model({
     if (batches || !clickIndexEnabled()) return;
     const target = root ?? (data instanceof THREE.BufferGeometry ? data : null);
     if (!target) return;
-    installClickIndexRaycast();
-    const job = buildClickIndex(collectIndexGeometries(target));
-    return () => job.cancel();
+    let job: { cancel(): void } | null = null;
+    try {
+      installClickIndexRaycast();
+      job = buildClickIndex(collectIndexGeometries(target));
+    } catch (error) {
+      console.warn('[click-index] could not start; clicks use the plain raycast:', error);
+    }
+    return () => job?.cancel();
   }, [batches, root, data]);
 
   // Edges arrive from the worker after the model is on screen, so a section plane switched

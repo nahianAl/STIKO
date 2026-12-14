@@ -10,12 +10,14 @@ import type { IndexArray } from './clickIndexBuild.ts';
  * pointer moves as well as clicks, which froze large models for seconds. A geometry over
  * MIN_INDEX_TRIANGLES gets an index: its drawn triangles split into chunks of at most
  * CHUNK_TRIANGLES (three-mesh-bvh allocates per-triangle scratch in one array during a build, and
- * Chrome refuses one over ~2 GB: a 22-million-triangle piece took the model down), each built in a
- * worker (runClickIndex.ts) and used by clickIndexRaycast.ts. The model on screen is never touched.
+ * Chrome refuses one over ~2 GB: a 22-million-triangle piece took the model down. Build memory also
+ * grows with the chunk: a 4-million-triangle build peaked at ~690 MB in the worker against ~205 MB
+ * at 1 million, and the worker shares the tab's process), each built in a worker (runClickIndex.ts)
+ * and used by clickIndexRaycast.ts. The model on screen is never touched.
  */
 
 export const MIN_INDEX_TRIANGLES = 100_000;
-export const CHUNK_TRIANGLES = 4_000_000;
+export const CHUNK_TRIANGLES = 1_000_000;
 
 /**
  * Read as the literal process.env.NEXT_PUBLIC_CLICK_INDEX expression so Next inlines it into the
@@ -66,7 +68,7 @@ export function getClickIndex(geometry: THREE.BufferGeometry): ClickIndex | null
 /**
  * A plain triangle mesh. Instanced, batched and skinned meshes raycast through their own methods,
  * and an index over stored positions would be wrong for morph targets. Lines and points are not
- * meshes. Same exclusions as isEdgeCandidate in buildEdges.ts.
+ * meshes. Same instanced/batched/skinned exclusions as isPlainMesh in buildEdges.ts, plus morph targets.
  */
 export function isIndexCandidate(object: THREE.Object3D): object is THREE.Mesh {
   const mesh = object as THREE.Mesh & {
@@ -95,6 +97,7 @@ export function planChunks(
   const position = geometry.getAttribute('position');
   if (!position || position.itemSize !== 3) return null;
   const { start, count } = geometry.drawRange;
+  if (start < 0) return null;
   if (!wholeTriangles(start) || !wholeTriangles(count)) return null;
   if (geometry.groups.some((g) => !wholeTriangles(g.start) || !wholeTriangles(g.count))) return null;
   const vertices = geometry.index ? geometry.index.count : position.count;
