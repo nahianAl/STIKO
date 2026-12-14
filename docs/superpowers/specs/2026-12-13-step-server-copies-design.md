@@ -30,9 +30,10 @@ copy is on its way, the viewer waits for the copy instead of showing an error.
 ## Decisions (user, 2026-12-13)
 
 - Approach: a CPU worker that mirrors occt-import-js's reading in Python OCP, then Stiko's own GLB builder.
-  Rejected: running occt-import-js on the server (same 2–4 GiB WASM ceiling, so big files still fail) and
-  the NVIDIA worker (HOOPS splits parts differently, so saved part colours would land on the wrong parts;
-  GPU cost; open licence questions).
+  Rejected: the NVIDIA worker (HOOPS splits parts differently, so saved part colours would land on the
+  wrong parts; GPU cost; open licence questions). Running occt-import-js on the server was rejected on
+  2026-12-13 (same 2–4 GiB WASM ceiling, so big files still fail); (amended 2026-12-14, user decision) it
+  is now the FIRST route, with the OCP reader taking over only when it fails. See the amendment at the end.
 - The worker has 32 GB of memory.
 - At most 1,000 copies a month. Over the cap, files open the way they do today.
 - Older files get their copy the first time anyone opens them. Nothing is backfilled in bulk.
@@ -94,7 +95,10 @@ upload registered ─┐
                    ├─► POST /api/files/[id]/server-copy ─► claim row ─► worker start (Modal) ─► 200 {callId}
 first open, no copy┘                                                     │
                                                                          ▼
-                                          copy_job: download → read (OCP) → build GLB (Stiko's code) → PUT
+         copy_job: download → browser's converter (stepToGlb) → check → PUT
+                                │ only if it fails                ▲
+                                ▼ (amended 2026-12-14)            │
+                          read (OCP) → build GLB (Stiko's code) ──┘
                                                                          │
                                                                          ▼
                                       POST /api/conversions/copy-callback ─► converted_storage_key = copy
@@ -132,8 +136,8 @@ copied on first open by whoever opens them). Then:
 5. Only a 200 with a call id counts as started. Anything else releases the claim (only if it is still this
    claim, still processing and still has no copy) and answers 503 `retry`.
 
-Replies always carry `{ conversionStatus, convertedStorageKey, reason? }`, so the viewer and the uploader
-need no other call.
+Every 200 and 503 reply carries `{ conversionStatus, convertedStorageKey, reason? }`, so the viewer and the
+uploader need no other call. 401, 404 and 400 answer `{ error }` (amended 2026-12-14).
 
 ### 3. Callback route: `POST /api/conversions/copy-callback`
 
@@ -176,9 +180,9 @@ The live NVIDIA app `stiko-cad-worker` is not touched or redeployed.
   occt-import-js 0.0.23, and the fidelity gate below decides whether it is good enough.
 - **Two kinds of failure**, kept apart as in the CAD worker:
   - **Verdicts on the file**, reported with `ok: false` and final: too large, unreadable, no geometry,
-    timeout, output too large.
+    timeout, output too large, output not a GLB (`bad_glb`, amended 2026-12-14).
   - **Transient failures**, never reported: crash, out-of-memory kill, network. The claim goes stale and
-    the next open or upload retries, at most 3 attempts.
+    the next open retries, at most 3 attempts. (A re-upload is a new file.)
 
 ### 5. Uploader
 
@@ -196,8 +200,13 @@ In `ViewerContainer`, for a STEP / IGES / BREP file with no copy:
   the key as it does for CAD and drawings).
 - Once a model is on screen: stop polling and never swap.
 - If the browser fails and a copy is processing: show a preparer ("Preparing model…") instead of the
-  error, keep polling for up to 5 minutes, then show the copy. If the copy failed, the wait timed out, or
-  no copy is coming (capped, off, not configured): today's error message.
+  error, keep polling for up to 5 minutes, then show the copy. (Amended 2026-12-14, user decision; the
+  strings are in `components/viewers/ServerCopyWaiter.tsx`.)
+  - The wait timed out: NOT today's error, because the copy can still land (up to 25 minutes). Show
+    "Still preparing this model." with "Check back in a few minutes."
+  - The copy failed: the "could not be displayed" title, "This 3D file could not be displayed.", with the
+    detail "It may be too complex to prepare, or the file may not have uploaded correctly."
+  - No copy is coming (capped, off, not configured): today's error message.
 
 The browser-kept copy stops while server copies are on for the format:
 - `canSaveViewerCopy` is false for those files in `app/api/files/route.ts`.
@@ -217,9 +226,9 @@ The browser-kept copy stops while server copies are on for the format:
 
 | What happens | Kind | Result |
 |---|---|---|
-| Unreadable file, no geometry, too large, output too large, 12-min read limit | Verdict | Row `failed`; viewer behaves as today |
-| Worker crash, OOM kill, network or storage error | Transient | No callback; claim stale after 20 min; next open or upload retries; 3rd stale claim → `failed` |
-| Worker start endpoint down or slow | Transient | Claim released; next open or upload retries |
+| Unreadable file, no geometry, too large, output too large, output not a GLB (`bad_glb`), 12-min read limit | Verdict | Row `failed`; viewer behaves as today |
+| Worker crash, OOM kill, network or storage error | Transient | No callback; claim stale after 30 min (amended 2026-12-14); next open retries; 3rd stale claim → `failed` |
+| Worker start endpoint down or slow | Transient | Claim released; next open retries |
 | Monthly cap reached | — | No claim; today's behaviour |
 | Format switched off, or worker not configured | — | 503; today's behaviour |
 | Callback for an old claim, or a copy already attached | — | Ignored; any extra object deleted |
@@ -244,8 +253,16 @@ The browser-kept copy stops while server copies are on for the format:
 
 Measured on Modal (2026-12-13, 2 cores / 16 GiB, billed ≈ 1.15× list): the 600 MB synthetic STEP cost about
 $0.018. At 32 GiB the per-second price is about 1.6× that, ≈ $0.35 an hour. A typical STEP (a few MB, about
-30 s including container start) is ≈ $0.003; a 100 MB one ≈ $0.01. 1,000 copies a month ≈ $5–10 at most.
+30 s including container start) is ≈ $0.003; a 100 MB one ≈ $0.01. 1,000 copies a month typically cost
+≈ $5–10: the typical cost, not a ceiling (amended 2026-12-14).
 `max_containers=4` bounds a burst. Cold start time is unknown and is measured in the plan's worker task.
+
+The ceiling (amended 2026-12-14) is `COPY_MONTHLY_CAP` × 3 attempts × 25 min × ≈ $0.35 an hour: ≈ $440 a
+month at the default cap of 1000. The Modal workspace (`hello-63953`) is SHARED with the live CAD worker
+(`stiko-cad-worker`), whose runbook (`cad-worker/README.md`) sets a workspace spending limit of about $30. A
+runaway copy worker would hit that limit and stop production CAD conversions. So the workspace spending
+limit is chosen with both apps in mind, and `COPY_MONTHLY_CAP` starts low (for example 150) for the first
+days.
 
 ## Security and privacy
 
@@ -295,7 +312,10 @@ used only when that fails: too big for its memory, over its time limit, or any o
 - A copy of any file the browser can open is the browser's own result, by construction.
 - A rare missing face (the OpenCascade 8.0 difference above) can only appear in a copy of a file the browser
   could not open at all.
-- Verdicts come from the OCP route only. A failure of the browser's converter is never a verdict on the file.
+- Verdicts come from the OCP route and from the check of the result (`check_glb`), which also runs on a
+  copy the browser's converter made: such a copy over 400 MiB, or not a GLB, gives `too_large_output` or
+  `bad_glb`. A failure of the browser's converter itself is never a verdict on the file. (Reworded
+  2026-12-14.)
 
 New limits:
 - The browser's converter gets 180 s. The viewer gives up on its own conversion after 120 s.

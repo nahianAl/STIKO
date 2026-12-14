@@ -164,7 +164,8 @@ CREATE TABLE IF NOT EXISTS files (
   -- conversion_job_id: for a DWG/DXF, the claim of a running drawing->PDF conversion,
   -- 'drawing:<ISO time>' (lib/drawingConversion.ts). For a STEP file it may hold the id of a
   -- CloudConvert job: the old STEP->GLB trigger set it, and app/api/conversions/webhook still
-  -- finds files by it.
+  -- finds files by it. Native CAD->GLB conversions claim 'cad:<attempt>:<ISO time>' (lib/cadConversion.ts);
+  -- STEP/IGES/BREP server copies claim 'copy:<attempt>:<ISO time>' (lib/serverCopy.ts).
   conversion_job_id TEXT DEFAULT NULL,
   folder_path TEXT DEFAULT NULL,
   uploaded_by TEXT REFERENCES users(id) ON DELETE SET NULL,

@@ -18,7 +18,7 @@
 - Claims in `files.conversion_job_id`: `copy:<attempt>:<ISO time>`. Stale after 30 minutes (`1_800_000` ms; amended 2026-12-14 from 20, see Task 4b). At most 3 attempts. Anything that is not a `copy:` claim counts as "no copy attempted yet", whatever `conversion_status` says.
 - Monthly cap counts this UTC month's `copy:` claims: LIKE `copy:%:YYYY-MM-%`.
 - Copy key: `<storage_key>.glb`.
-- Start route: `POST /api/files/[id]/server-copy`. Replies are always `{ conversionStatus, convertedStorageKey, reason? }`, reason one of `disabled` (503), `not-configured` (503), `capped` (200), `retry` (503).
+- Start route: `POST /api/files/[id]/server-copy`. Every 200/503 reply is `{ conversionStatus, convertedStorageKey, reason? }` (401, 404 and 400 answer `{ error }`; amended 2026-12-14), reason one of `disabled` (503), `not-configured` (503), `capped` (200), `retry` (503).
 - Callback route: `POST /api/conversions/copy-callback`, public by EXACT match in `lib/routeAccess.ts`, HMAC token with `COPY_WORKER_SECRET` (`cadCallbackToken` / `verifyCadCallbackToken` reused as they are), claim id must be a `copy:` claim.
 - Attaching a copy NEVER deletes `part_colors` or `file_calibrations` rows.
 - Analytics: success `trackFileEvent('file_processed', id, { conversion: 'server-copy' })`; failure `trackFileEvent('file_upload_failed', id, { reason_code: 'conversion_failed', converter: 'copy' })`.
