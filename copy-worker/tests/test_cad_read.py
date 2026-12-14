@@ -47,7 +47,10 @@ def test_iges_reads(tmp_path):
 def test_brep_reads(tmp_path):
     p, meta = read(FILES / 'cax-if-brep' / 'as1_pe_203.brep', tmp_path)
     assert p.returncode == 0, p.stderr
-    assert len(meta['meshes']) >= 2
+    # occt-import-js 0.0.23 (importer-brep.cpp) gives this tree for this file: one root mesh node,
+    # no XCAF assembly layer, 18 meshes, all unnamed and uncoloured.
+    assert meta['root'] == {'name': '', 'meshes': list(range(18)), 'children': []}
+    assert all(m['name'] == '' and m['color'] is None for m in meta['meshes'])
 
 
 def test_a_curve_only_step_has_nothing_to_mesh(tmp_path):

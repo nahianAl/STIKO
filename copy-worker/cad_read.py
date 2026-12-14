@@ -1,7 +1,8 @@
 """Reads a STEP, IGES or BREP file the way Stiko's browser does, for the copy worker.
 
-A port of occt-import-js 0.0.23's reading (importer-xcaf.cpp, importer-utils.cpp and
-js-interface.cpp in node_modules/occt-import-js/occt-import-js/src) to Python OCP, without the
+A port of occt-import-js 0.0.23's reading (importer-xcaf.cpp for STEP and IGES, importer-brep.cpp
+for BREP, importer-utils.cpp and js-interface.cpp in node_modules/occt-import-js/occt-import-js/src)
+to Python OCP, without the
 browser's 2 GiB WASM heap. The part tree, part names, colours, millimetre coordinates and normals
 come out as the browser's do, and build_glb.mjs hands them to the app's own buildGlbDocument.
 Tessellation is the browser's (STEP_TESSELLATION in lib/model/stepToGlb.ts): 3% of the average
@@ -67,6 +68,15 @@ def triangulate(shape):
     return True
 
 
+def read_brep(path):
+    """ImporterBrep::LoadFile in importer-brep.cpp: BRepTools::Read, then the shape itself.
+    No XCAF document, so BREP files have no assembly layer and no part names or colours."""
+    shape = TopoDS_Shape()
+    if not BRepTools.Read_s(shape, path, BRep_Builder()) or shape.IsNull():
+        raise RuntimeError('BREP read failed')
+    return shape
+
+
 class Doc:
     def __init__(self, path):
         self.doc = TDocStd_Document(TCollection_ExtendedString('XmlXCAF'))
@@ -79,13 +89,8 @@ class Doc:
                 raise RuntimeError('read failed')
             if not r.Transfer(self.doc):
                 raise RuntimeError('transfer failed')
-        elif ext == 'brep':
-            shape = TopoDS_Shape()
-            if not BRepTools.Read_s(shape, path, BRep_Builder()):
-                raise RuntimeError('BREP read failed')
-            XCAFDoc_DocumentTool.ShapeTool_s(self.doc.Main()).AddShape(shape, False)
         else:
-            raise RuntimeError(f'not a STEP, IGES or BREP file: .{ext}')
+            raise RuntimeError(f'not a STEP or IGES file: .{ext}')
         self.st = XCAFDoc_DocumentTool.ShapeTool_s(self.doc.Main())
         self.ct = XCAFDoc_DocumentTool.ColorTool_s(self.doc.Main())
 
@@ -195,14 +200,15 @@ class Writer:
         self.meshes.append(rec)
         return len(self.meshes) - 1
 
-    def shape_meshes(self, shape):
-        """EnumerateShapeMeshes: solids, then shells outside solids, then loose faces as one mesh."""
+    def shape_meshes(self, shape, named=True):
+        """EnumerateShapeMeshes: solids, then shells outside solids, then loose faces as one mesh.
+        named=False (BREP, importer-brep.cpp) skips the XCAF lookup: every mesh is '' with no colour."""
         out = []
         for kind, avoid in ((TopAbs_SOLID, None), (TopAbs_SHELL, TopAbs_SOLID)):
             ex = TopExp_Explorer(shape, kind) if avoid is None else TopExp_Explorer(shape, kind, avoid)
             while ex.More():
                 s = ex.Current()
-                lab = self.d.shape_label(s)
+                lab = self.d.shape_label(s) if named else None
                 name = self.d.label_name(lab) if lab is not None else ''
                 color = self.d.label_color(lab) if lab is not None else None
                 out.append(self.faces_mesh(list_faces(s), name, color))
@@ -236,20 +242,30 @@ def main(argv):
         return EXIT_USAGE
     src, prefix = argv[1], argv[2]
     t0 = time.time()
+    is_brep = src.lower().endswith('.brep')
     try:
-        d = Doc(src)
+        if is_brep:
+            shape = read_brep(src)
+        else:
+            d = Doc(src)
     except Exception as e:  # noqa: BLE001 - any failure to read is a verdict on the file, as in the browser
         print(f'cad_read: unreadable: {e}', file=sys.stderr)
         return EXIT_UNREADABLE
     t1 = time.time()
-    w = Writer(d, prefix)
-    root = {'name': '', 'meshes': [], 'children': []}
-    for lab in d.children(d.st.Label()):
-        if not d.is_free(lab):
-            continue
-        if not triangulate(XCAFDoc_ShapeTool.GetShape_s(lab)):
-            continue
-        root['children'].append(w.node(lab))
+    if is_brep:
+        # ImporterBrep::LoadFile: triangulate the whole shape (result ignored), then one root mesh node.
+        w = Writer(None, prefix)
+        triangulate(shape)
+        root = {'name': '', 'meshes': w.shape_meshes(shape, named=False), 'children': []}
+    else:
+        w = Writer(d, prefix)
+        root = {'name': '', 'meshes': [], 'children': []}
+        for lab in d.children(d.st.Label()):
+            if not d.is_free(lab):
+                continue
+            if not triangulate(XCAFDoc_ShapeTool.GetShape_s(lab)):
+                continue
+            root['children'].append(w.node(lab))
     w.close()
     if not w.meshes:
         return EXIT_EMPTY
