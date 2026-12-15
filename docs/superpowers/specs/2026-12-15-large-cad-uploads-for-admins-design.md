@@ -66,17 +66,20 @@ Out, and why:
   derived from the bytes).
 - `parseLargeModelEmails(value: string | undefined): Set<string>`: comma-separated, trimmed, lower-cased,
   empty entries dropped. Unset or empty means nobody.
-- `UploadLimits`: `{ maxModelBytes: number; largeModelBytes: number | null; largeModelFormats: string[] }`.
-  `largeModelBytes` is null for everyone not on the list.
+- `UploadLimits`: `{ maxModelBytes: number; largeModelBytes: number | null; largeModelFormats:
+  ServerCopyFormat[] }`. `largeModelBytes` is null for everyone not on the list.
 - `uploadLimitsFor(email, emailsSetting, copyFormatsSetting): UploadLimits`: on the list (case-insensitive)
   → `largeModelBytes = LARGE_MODEL_BYTES` and `largeModelFormats` = the server-copy formats switched on
-  (`parseServerCopyFormats`, lib/serverCopy.ts), as file extensions (`step`, `stp`, `iges`, `igs`, `brep`).
-  If no format is switched on, `largeModelBytes` is null: a 500 MB file nothing could open is not
+  (`parseServerCopyFormats`, lib/serverCopy.ts), as format names (`step`, `iges`, `brep`, always in that
+  order). If no format is switched on, `largeModelBytes` is null: a 500 MB file nothing could open is not
   accepted. Off the list → `{ maxModelBytes: MAX_MODEL_BYTES, largeModelBytes: null, largeModelFormats: [] }`.
 - `modelLimitFor(filename, limits): number | null`: null for a non-3D file (no limit, as today);
-  `largeModelBytes` when the extension is in `largeModelFormats`; otherwise `maxModelBytes`.
-- `isModelTooLargeFor(filename, bytes, limits): boolean` and `tooLargeMessage(limits): string` (the two
-  messages above).
+  `largeModelBytes` when the file's format (`serverCopyFormatOf`, so `.stp` and `.igs` count) is in
+  `largeModelFormats`; otherwise `maxModelBytes`.
+- `isModelTooLargeFor(filename, bytes, limits): boolean` and `tooLargeMessage(limits): string`. Off the
+  list the message is the 413's sentence today, "3D files can be up to 100 MB."; the upload box adds
+  "Export a lighter file, then upload." as it does today. On the list it is the admin message above,
+  naming only the formats switched on ("STEP files can be up to 500 MB. …" with only `step`).
 - `isModelTooLarge` and `MAX_MODEL_BYTES` in lib/fileFormats.ts stay: `uploadLimitsFor` for someone off the
   list gives exactly today's rule.
 
@@ -88,8 +91,9 @@ Out, and why:
 - `POST /api/files/upload` (presign) and `POST /api/files/complete` (the re-check that deletes the object)
   use `isModelTooLargeFor` with the uploader's limits in place of `isModelTooLarge`. The limit is the
   uploader's (the signed-in person), not the project owner's.
-- `modelTooLargeResponse(limits)` keeps status 413 and code `file_too_large`; its message is
-  `tooLargeMessage(limits)`, and `maxBytes` is the limit that applied to this file.
+- `modelTooLargeResponse(filename, limits)` keeps status 413 and code `file_too_large`; its message is
+  `tooLargeMessage(limits)` (unchanged for everyone off the list), and `maxBytes` is the limit that
+  applied to this file.
 - New `GET /api/me/upload-limits` → `UploadLimits` for the signed-in person (401 otherwise). The list
   itself never leaves the server.
 
