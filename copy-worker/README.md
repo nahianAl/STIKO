@@ -18,14 +18,14 @@ one never touches it.
    2 GiB WASM memory, over 3 minutes, any error, or any part left with no points). `cad_read.py` reads
    the file with Python OCP the way occt-import-js does, using the browser's tessellation settings.
    `build_glb.mjs` then builds the GLB with the app's own `buildGlbDocument`; a STEP file with no
-   surfaces gets the browser's curve-only fallback instead. OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes
-   differently. Empty parts are running out of memory too: when meshing runs out, occt-import-js still
-   answers success, with parts that have no points, which a browser shows as nothing. A 26 MB BREP of
-   90 parts does it; the OCP reader makes the whole model.
-   On Modal on 2026-12-15, with synthetic grids of real parts, the browser's converter spent its full
-   3 minutes on a 281 MB STEP and left every part empty in 286 and 485 MB BREPs and a 284 MB IGES; the
-   OCP route read a 465 MB STEP in 170 s and built a 478 MB IGES in about 2 minutes. Hence the 100 MiB
-   rule.
+   surfaces gets the browser's curve-only fallback instead. OCP is a newer OpenCascade (8.0, the
+   browser's is 7.6.1): on rare surfaces it meshes differently. Empty parts are running out of memory
+   too: when meshing runs out, occt-import-js still answers success, with parts that have no points,
+   which a browser shows as nothing. A 26 MB BREP of 90 parts does it; the OCP reader makes the whole
+   model. On Modal on 2026-12-15, with synthetic grids of real parts, the browser's converter spent its
+   full 3 minutes on a 281 MB STEP and left every part empty in 286 and 485 MB BREPs and a 284 MB IGES;
+   the OCP route read a 465 MB STEP in 170 s and built a 478 MB IGES in about 2 minutes. Hence the
+   100 MiB rule.
 4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
@@ -36,10 +36,12 @@ How failures are handled:
   retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
 - **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build
   4, PUT 10), so a file that needs every phase's full limit is killed by Modal at 25 minutes and handled
-  like a crash above (nothing reported, the next open retries, given up after 3 attempts). Each conversion
-  phase ends in a final `timeout` verdict first, so only a save still running near the end can get
-  there; copies are at most about 50 MB, so that is a network fault, rightly retried. A whole-job
-  deadline was considered and dropped (spec `2026-12-15-large-cad-uploads-for-admins-design.md`).
+  like a crash above (nothing reported, the next open retries, given up after 3 attempts). The read and
+  build phases end in a final `timeout` verdict, and a browser attempt that runs out hands over to the
+  read, so converting takes at most 19 minutes (3 + 12 + 4): only a save still running near the end can
+  reach 25. Copies were about 50 MB in the 2026-12-15 tests (the cap is 400 MiB), so that is a network
+  fault, rightly retried. A whole-job deadline was considered and dropped (spec
+  `docs/superpowers/specs/2026-12-15-large-cad-uploads-for-admins-design.md`).
 
 ## Files
 

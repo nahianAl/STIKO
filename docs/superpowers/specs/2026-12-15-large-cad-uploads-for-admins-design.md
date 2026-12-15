@@ -51,9 +51,9 @@ Out, and why:
 - Eight upload parts at once: piece 3. Until then a 500 MB upload takes 10–17 minutes on the user's
   connection.
 - **A whole-job time limit in the worker, proposed in the design and dropped after checking the code.**
-  The conversion steps already end in a final `timeout` verdict (cad_read.py at 720 s, the build at 240 s,
-  the browser's converter at 180 s, all through `JobFailed('timeout')`), so a file that cannot be read is
-  reported once and never retried. The only way past Modal's 1500 s is a save (PUT) still running near the
+  The conversion steps already end in a final `timeout` verdict (cad_read.py at 720 s and the build at
+  240 s, through `JobFailed('timeout')`; the browser's converter at 180 s hands over to them), so a file
+  that cannot be read is reported once and never retried. The only way past Modal's 1500 s is a save (PUT) still running near the
   end; copies are at most about 50 MB, so that is a network fault, which is correctly transient.
 - Cleaning up copy objects left behind by a failed callback, the demo walkthrough's pre-made GLBs, the
   `copyPollStep` key-over-status change, the protocol helper refactor: unchanged backlog.
@@ -132,8 +132,9 @@ Out, and why:
 - A file over 100 MiB was never opened in a browser since the 100 MB limit (2026-12-01); older ones that
   were (uploaded before it) get the OCP route's copy, which differs from the browser's only on rare
   surfaces (OpenCascade 8.0 against 7.6.1; one face of `conical-surface.step` in the 2a gate).
-- README: the route rule, and the 2026-12-15 timings (465 MB STEP: 170 s read; 485 MB BREP and 478 MB
-  IGES: under 2 minutes once the browser's converter is skipped).
+- README: the route rule, and the 2026-12-15 timings (465 MB STEP: read in 170 s; 478 MB IGES: about
+  2 minutes once the browser's converter is skipped; the OCP route was not timed on the 485 MB BREP,
+  whose browser attempt left every part empty).
 - Redeploy the worker after the merge (`modal deploy copy-worker/app.py` from main).
 
 ### 6. What does not change
