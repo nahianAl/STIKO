@@ -9,6 +9,7 @@ import {
   type ClaimRules,
   type ConversionStatus,
 } from './cadConversion.ts';
+import { MAX_MODEL_BYTES } from './fileFormats.ts';
 
 /**
  * Server viewing copies: a STEP, IGES or BREP file gets a GLB made once by the copy worker
@@ -105,6 +106,18 @@ export function serverCopyKey(storageKey: string): string {
 export const COPY_POLL_INTERVAL_MS = 3000;
 /** How long the viewer waits for a copy once the browser's own conversion has failed. */
 export const COPY_WAIT_LIMIT_MS = 5 * 60_000;
+/** How long the viewer waits for the copy of a file the browser never tries (skipsBrowser). */
+export const LARGE_COPY_WAIT_LIMIT_MS = 15 * 60_000;
+
+/**
+ * A STEP / IGES / BREP file over MAX_MODEL_BYTES with no copy yet: the browser never tries it (only
+ * the admins can upload one; spec 2026-12-15-large-cad-uploads-for-admins-design.md), and the viewer
+ * waits for the server copy instead. By format alone, whether or not copies are switched on: the
+ * browser cannot read SERVER_COPY_FORMATS, and the start route says when no copy is coming.
+ */
+export function skipsBrowser(filename: string, fileSize: number, convertedStorageKey: string | null): boolean {
+  return isServerCopyFilename(filename) && !convertedStorageKey && fileSize > MAX_MODEL_BYTES;
+}
 
 /** What the start route and /api/files/[id]/conversion-status answer. */
 export interface CopyStatusBody {
@@ -129,20 +142,22 @@ export type CopyPollStep = 'swap' | 'stop' | 'show-failed' | 'show-slow' | 'wait
  *   swap         open the copy: the model is not on screen yet, or the browser failed
  *   stop         stop watching: the model is on screen, or no copy is coming while the browser still tries
  *   show-failed  the browser failed and no copy is coming
- *   show-slow    the browser failed and the copy has taken COPY_WAIT_LIMIT_MS since
+ *   show-slow    the browser failed and the copy has taken waitLimitMs since
  *   wait         check again
- * failedAt is when the browser's own conversion failed, or null while it has not.
+ * failedAt is when the browser's own conversion failed, or null while it has not. A file the browser
+ * never tries counts as failed from the start, with LARGE_COPY_WAIT_LIMIT_MS as its waitLimitMs.
  */
 export function copyPollStep(
   status: ConversionStatus,
   key: string | null,
   modelShown: boolean,
   failedAt: number | null,
-  now: number
+  now: number,
+  waitLimitMs: number = COPY_WAIT_LIMIT_MS
 ): CopyPollStep {
   if (failedAt === null && modelShown) return 'stop';
   if (status === 'completed' && key) return 'swap';
   if (status !== 'processing') return failedAt === null ? 'stop' : 'show-failed';
-  if (failedAt !== null && now - failedAt >= COPY_WAIT_LIMIT_MS) return 'show-slow';
+  if (failedAt !== null && now - failedAt >= waitLimitMs) return 'show-slow';
   return 'wait';
 }

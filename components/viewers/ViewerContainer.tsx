@@ -19,6 +19,7 @@ import VideoViewer from './VideoViewer';
 import CadPreparer from './CadPreparer';
 import ServerCopyWaiter from './ServerCopyWaiter';
 import { useServerCopy } from './useServerCopy';
+import { skipsBrowser } from '@/lib/serverCopy';
 import dynamic from 'next/dynamic';
 
 const PDFKonvaViewer = dynamic(() => import('./PDFKonvaViewer'), { ssr: false });
@@ -176,13 +177,16 @@ export default function ViewerContainer({
   const pendingCad = isPendingCad(file.filename, file.convertedStorageKey);
   // No `kind` value means 3D (images and video are 'other' too): the render below asks the same question.
   const isModel = opensAsModel(file.filename, file.convertedStorageKey);
+  // A STEP / IGES / BREP file over 100 MB with no copy yet: never fetched or converted in this tab.
+  // The viewer waits for the server copy instead (lib/serverCopy.ts, skipsBrowser).
+  const skipBrowser = skipsBrowser(file.filename, file.fileSize, file.convertedStorageKey);
 
   // Fetch presigned URL
   useEffect(() => {
     let cancelled = false;
     setUrl(null);
     setError(false);
-    if (kind === 'drawing' || pendingCad) return;
+    if (kind === 'drawing' || pendingCad || skipBrowser) return;
 
     fetch(`/api/files/url?key=${encodeURIComponent(viewerKey)}`)
       .then(res => {
@@ -202,7 +206,7 @@ export default function ViewerContainer({
     return () => {
       cancelled = true;
     };
-  }, [viewerKey, kind, pendingCad, isModel]);
+  }, [viewerKey, kind, pendingCad, isModel, skipBrowser]);
 
   // A STEP / IGES / BREP file with no stored copy is tessellated in this tab. If this person is the
   // one allowed to store it (the server's verdict), keep the first success, so no later open by
@@ -240,6 +244,7 @@ export default function ViewerContainer({
     convertedStorageKey: file.convertedStorageKey,
     modelShown: shownKey === viewerKey,
     browserFailed: failedKey === viewerKey,
+    skipBrowser,
     onCopy: (convertedKey) => onDrawingConverted(file.id, convertedKey),
   });
   const handleModelReady = useCallback(() => {
@@ -258,8 +263,8 @@ export default function ViewerContainer({
     opensAsModel(file.filename, file.convertedStorageKey) ||
     pendingCad;
   useEffect(() => {
-    if (error || !isViewable) onReady?.();
-  }, [error, isViewable, onReady]);
+    if (error || !isViewable || skipBrowser) onReady?.();
+  }, [error, isViewable, skipBrowser, onReady]);
 
   if (kind === 'drawing') {
     return (
@@ -282,6 +287,12 @@ export default function ViewerContainer({
         onReady={onReady}
       />
     );
+  }
+
+  // Too large for the browser to try: wait for the server's copy. When it lands, onCopy records it on
+  // the file, skipBrowser turns false, and the model opens from the copy like any other.
+  if (skipBrowser) {
+    return <ServerCopyWaiter view={copyView === 'idle' ? 'waiting' : copyView} large />;
   }
 
   if (error) {
