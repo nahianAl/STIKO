@@ -107,7 +107,9 @@ export function useServerCopy({
     };
 
     const start = async () => {
-      let expected = expectedByFile.get(fileId);
+      // A file the browser skips asks the start route on every open: nothing else re-claims a copy job
+      // that crashed, and the route is idempotent. Everything else keeps the per-tab answer.
+      let expected = skip.current ? undefined : expectedByFile.get(fileId);
       let first: CopyStatusBody | null = null;
       if (expected === undefined) {
         try {

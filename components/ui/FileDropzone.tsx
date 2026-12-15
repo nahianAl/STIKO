@@ -27,7 +27,10 @@ import { captureClient } from '@/lib/analytics/client';
  * new-package page and the add-submission drawer). A failed ask uses the 100 MB rule and is asked
  * again next time; the server enforces the real limit either way.
  */
-const loadUploadLimits = createUploadLimitsLoader(() => fetch('/api/me/upload-limits'));
+// Eight seconds at most: every drop waits for this answer, and a timeout falls back to the 100 MB rule.
+const loadUploadLimits = createUploadLimitsLoader(() =>
+  fetch('/api/me/upload-limits', { signal: AbortSignal.timeout(8_000) })
+);
 
 export interface FileWithPath {
   file: File;

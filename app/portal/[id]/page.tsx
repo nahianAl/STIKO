@@ -60,6 +60,7 @@ import { pointsPerStagePixel, type ImageSnapshotSpace } from '@/lib/measure/spac
 import { extensionOf } from '@/lib/fileFormats';
 import { viewerKindFor } from '@/lib/drawingConversion';
 import { cadPreparingLabel, isPendingCad, opensAsModel } from '@/lib/cadConversion';
+import { skipsBrowser } from '@/lib/serverCopy';
 import { onWalkthroughCommand, walkthroughSignal, type WalkthroughCommand } from '@/lib/walkthrough/signals';
 
 interface Project {
@@ -753,6 +754,11 @@ export default function PortalPage() {
   // A CAD file whose GLB does not exist yet (converting, deferred, failed, or switched off).
   const selectedIsPendingCad =
     !!selectedFile && isPendingCad(selectedFile.filename, selectedFile.convertedStorageKey);
+
+  // A STEP / IGES / BREP file over 100 MB with no copy yet: the viewer waits for the server's copy and
+  // shows a message, not a model, so there is nothing to mark up until the copy opens.
+  const selectedSkipsBrowser =
+    !!selectedFile && skipsBrowser(selectedFile.filename, selectedFile.fileSize, selectedFile.convertedStorageKey);
 
   /**
    * Positive, not exclusion: is the selected file one of the extensions the image viewer opens.
@@ -2682,7 +2688,7 @@ export default function PortalPage() {
             {/* Markup tools float over the top of the viewport rather than taking a row above
                 it. Hidden while an attachment is open there — there is nothing to mark up. */}
             {/* Not for a drawing with no PDF yet (markup would mis-anchor once it converts); an attachment session keeps its tools. */}
-            {!viewportBusy && !viewportImage && ((!selectedIsPendingDrawing && !selectedIsPendingCad) || annotatingFile !== null) && (
+            {!viewportBusy && !viewportImage && ((!selectedIsPendingDrawing && !selectedIsPendingCad && !selectedSkipsBrowser) || annotatingFile !== null) && (
               <DrawingTools
                 activeTool={activeTool}
                 onToolChange={handleToolChange}
