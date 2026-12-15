@@ -82,19 +82,41 @@ export async function buildWireframe(stepPath, out) {
  * memory), its tessellation and its curve-only fallback. So a copy of any file the browser can open is
  * exactly what the browser makes. copy_core saves the input as input.step / .iges / .brep, so the suffix
  * names the reader. False, and no file, when the converter fails for any reason: never a verdict.
+ *
+ * Also false when it leaves any part empty. When meshing runs out of its 2 GiB, occt-import-js still answers
+ * success, with parts that have no points: a copy that shows nothing (measured 2026-12-15 on a 26 MB BREP of
+ * 90 parts). The OCP reader has no such ceiling. `convert` is for tests.
  */
-export async function buildBrowser(input, out) {
+export async function buildBrowser(input, out, convert = stepToGlb) {
   const format = FORMAT_BY_SUFFIX[path.extname(input).toLowerCase()];
   if (!format) throw new Error(`not an input.step, .iges or .brep file: ${input}`);
   let glb;
   try {
-    glb = await stepToGlb(new Uint8Array(readFileSync(input)), { locateFile: (p) => path.join(OCCT_DIST, p), format });
+    glb = await convert(new Uint8Array(readFileSync(input)), { locateFile: (p) => path.join(OCCT_DIST, p), format });
   } catch (err) {
     console.error(`the browser converter failed: ${err?.message ?? err}`);
     return false;
   }
+  const { empty, total } = emptyParts(glb);
+  if (empty) {
+    console.error(`the browser converter left ${empty} of ${total} parts empty (most likely out of memory)`);
+    return false;
+  }
   writeFileSync(out, glb);
   return true;
+}
+
+/** How many of a GLB's meshes have no points in any primitive, read from its JSON chunk. */
+export function emptyParts(glb) {
+  const bytes = glb instanceof Uint8Array ? glb : new Uint8Array(glb);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const jsonLength = view.getUint32(12, true);
+  const doc = JSON.parse(new TextDecoder().decode(bytes.subarray(20, 20 + jsonLength)));
+  const accessors = doc.accessors ?? [];
+  const meshes = doc.meshes ?? [];
+  const points = (p) => accessors[p.attributes?.POSITION]?.count ?? 0;
+  const empty = meshes.filter((m) => m.primitives.every((p) => points(p) === 0)).length;
+  return { empty, total: meshes.length };
 }
 
 async function main([mode, input, out]) {

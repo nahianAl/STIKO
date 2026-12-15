@@ -13,11 +13,14 @@ one never touches it.
 2. `copy_job` downloads the file (at most 520 MiB) and runs `build_glb.mjs browser`: the browser's own
    converter (`stepToGlb`, occt-import-js 0.0.23 in Node), with its curve-only fallback. So the copy of
    any file a browser can open is exactly what that browser would have made.
-3. Only when that fails (too big for its 2 GiB WASM memory, over 3 minutes, or any error) does the job
-   run `cad_read.py`, which reads the file with Python OCP the way occt-import-js does, using the
-   browser's tessellation settings. `build_glb.mjs` then builds the GLB with the app's own
-   `buildGlbDocument`; a STEP file with no surfaces gets the browser's curve-only fallback instead.
-   OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes differently.
+3. Only when that fails (too big for its 2 GiB WASM memory, over 3 minutes, any error, or any part left
+   with no points) does the job run `cad_read.py`, which reads the file with Python OCP the way
+   occt-import-js does, using the browser's tessellation settings. `build_glb.mjs` then builds the GLB
+   with the app's own `buildGlbDocument`; a STEP file with no surfaces gets the browser's curve-only
+   fallback instead. OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes
+   differently. Empty parts are running out of memory too: when meshing runs out, occt-import-js still
+   answers success, with parts that have no points, which a browser shows as nothing. A 26 MB BREP of
+   90 parts does it; the OCP reader makes the whole model.
 4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
