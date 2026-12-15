@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { FileRecord } from '@/lib/types';
 import type { Comment } from '@/lib/types';
 import type { ObjectTransform } from '@/lib/objectTransform';
@@ -17,6 +17,8 @@ import { walkthroughSignal } from '@/lib/walkthrough/signals';
 import ImageViewer, { type ContentTransform } from './ImageViewer';
 import VideoViewer from './VideoViewer';
 import CadPreparer from './CadPreparer';
+import ServerCopyWaiter from './ServerCopyWaiter';
+import { useServerCopy } from './useServerCopy';
 import dynamic from 'next/dynamic';
 
 const PDFKonvaViewer = dynamic(() => import('./PDFKonvaViewer'), { ssr: false });
@@ -226,6 +228,25 @@ export default function ViewerContainer({
     });
   }, [url, canSaveViewerCopy, copyFileId, copyFilename]);
 
+  // A STEP / IGES / BREP file with no copy yet: ask the server to make one (lib/serverCopy.ts) and,
+  // if the browser's own conversion fails while a copy is coming, wait for the copy instead of
+  // showing the error. What reached the screen, or failed, is kept per viewerKey, so the copy's own
+  // load starts clean in the very render its key appears.
+  const [shownKey, setShownKey] = useState<string | null>(null);
+  const [failedKey, setFailedKey] = useState<string | null>(null);
+  const copyView = useServerCopy({
+    fileId: file.id,
+    filename: file.filename,
+    convertedStorageKey: file.convertedStorageKey,
+    modelShown: shownKey === viewerKey,
+    browserFailed: failedKey === viewerKey,
+    onCopy: (convertedKey) => onDrawingConverted(file.id, convertedKey),
+  });
+  const handleModelReady = useCallback(() => {
+    setShownKey(viewerKey);
+    onReady?.();
+  }, [viewerKey, onReady]);
+
   // Two dead ends that no viewer will ever report on: we could not get a URL,
   // or nothing here can open this format. Both are finished states, so release
   // the indicator — otherwise it covers the very message explaining why there
@@ -311,6 +332,10 @@ export default function ViewerContainer({
       />
     );
   }
+  if (failedKey === viewerKey && copyView !== 'idle') {
+    return <ServerCopyWaiter view={copyView} />;
+  }
+
   if (opensAsModel(file.filename, file.convertedStorageKey)) {
     return (
       // key={viewerKey}: forces a remount on file switch instead of relying on
@@ -325,6 +350,7 @@ export default function ViewerContainer({
         // file fails instantly on every reopen without trying. ModelViewerInner is already loaded
         // by the time anything inside it has failed, so this import resolves from cache.
         onFailed={() => {
+          setFailedKey(viewerKey);
           void import('./ModelViewerInner')
             .then((viewer) => viewer.forgetFailedModel(url))
             .catch(() => {});
@@ -345,7 +371,7 @@ export default function ViewerContainer({
           sectionSlots={sectionSlots}
           selectedPlane={selectedPlane}
           onSelectPlane={onSelectPlane}
-          onReady={onReady}
+          onReady={handleModelReady}
           partColors={partColors}
           hiddenParts={hiddenParts}
           highlightedPart={highlightedPart}

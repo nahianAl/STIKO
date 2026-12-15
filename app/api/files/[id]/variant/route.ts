@@ -7,6 +7,7 @@ import { getUploadPresignedUrl, headObjectSize } from '@/lib/s3';
 import { optimizedVariantKey, producesViewerVariant } from '@/lib/storageKeys';
 import { isAcceptableVariantSize } from '@/lib/model/variantSize';
 import { copyKeepsPartKeys } from '@/lib/model/viewerCopy';
+import { serverCopyEnabled } from '@/lib/serverCopy';
 
 /**
  * The copy of a 3D file that the viewer opens instead of the original: a GLB's lighter copy, made
@@ -56,6 +57,11 @@ async function load(fileId: string): Promise<{ file: Row } | { refusal: NextResp
   }
   if (!producesViewerVariant(file.filename)) {
     return { refusal: NextResponse.json({ error: 'This file has no lighter copy' }, { status: 400 }) };
+  }
+  // While the server makes this format's copies (lib/serverCopy.ts), the browser no longer keeps its
+  // own: a tab opened before that was switched on must not attach one either.
+  if (serverCopyEnabled(file.filename)) {
+    return { refusal: NextResponse.json({ error: 'The server makes this copy' }, { status: 403 }) };
   }
   return { file };
 }

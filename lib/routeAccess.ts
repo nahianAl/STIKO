@@ -68,6 +68,10 @@ export function routeDecision(pathname: string, isAuthenticated: boolean): Route
   // and refuses anything unsigned. Exact match for the same reason as above.
   if (pathname === '/api/billing/webhook') return 'pass';
 
+  // The copy worker's result (copy-worker/ on Modal) comes with no session; the handler checks an
+  // HMAC token bound to the file and its current claim. Exact match for the same prefix reason.
+  if (pathname === '/api/conversions/copy-callback') return 'pass';
+
   // Visitors compare plans before they have an account. Exact, for the same
   // prefix reason as above.
   if (pathname === '/pricing') return 'pass';

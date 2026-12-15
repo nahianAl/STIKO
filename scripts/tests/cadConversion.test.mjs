@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  isCadFilename, cadFormatEnabled, cadLabel, cadPreparingLabel, isPendingCad, opensAsModel, cadClaimId, parseCadClaim, claimDecision,
+  isCadFilename, cadFormatEnabled, cadLabel, cadPreparingLabel, isPendingCad, opensAsModel, cadClaimId, parseCadClaim, parseClaim, claimIdFor, CAD_CLAIMS, claimDecision,
   capLikePattern, firstOfNextMonth, monthlyCap, workerStartOutcome, parseCallbackBody,
   callbackOutcome, nextCadPollStep, CAD_CLAIM_STALE_MS, CAD_MAX_ATTEMPTS, CAD_POLL_LIMIT_MS,
 } from '../../lib/cadConversion.ts';
@@ -112,4 +112,31 @@ test('poll steps', () => {
   assert.equal(nextCadPollStep('failed', null, 0), 'failed');
   assert.equal(nextCadPollStep('processing', null, 1000), 'wait');
   assert.equal(nextCadPollStep('processing', null, CAD_POLL_LIMIT_MS), 'timeout');
+});
+
+test('claims are read by prefix, and a claim of another kind is not one', () => {
+  assert.deepEqual(parseClaim('copy:2:2026-12-13T10:00:00.000Z', 'copy:'), { attempt: 2, claimedAt: Date.parse('2026-12-13T10:00:00.000Z') });
+  assert.equal(parseClaim('cad:2:2026-12-13T10:00:00.000Z', 'copy:'), null);
+  assert.equal(parseClaim('copy:0:2026-12-13T10:00:00.000Z', 'copy:'), null);
+  assert.equal(parseClaim('copy:1:not-a-date', 'copy:'), null);
+  assert.equal(parseClaim(null, 'copy:'), null);
+  assert.equal(claimIdFor('copy:', 3, NOW), `copy:3:${NOW.toISOString()}`);
+  assert.equal(cadClaimId(3, NOW), claimIdFor('cad:', 3, NOW));
+});
+
+test('claimDecision takes other rules, and the CAD rules stay the default', () => {
+  const rules = { prefix: 'copy:', staleMs: 1000, maxAttempts: 2 };
+  assert.deepEqual(CAD_CLAIMS, { prefix: 'cad:', staleMs: CAD_CLAIM_STALE_MS, maxAttempts: CAD_MAX_ATTEMPTS });
+  assert.deepEqual(claimDecision('processing', claimIdFor('copy:', 1, ago(500)), NOW, rules), { kind: 'wait' });
+  assert.deepEqual(claimDecision('processing', claimIdFor('copy:', 1, ago(1001)), NOW, rules), { kind: 'claim', attempt: 2 });
+  assert.deepEqual(claimDecision('processing', claimIdFor('copy:', 2, ago(1001)), NOW, rules), { kind: 'give-up' });
+  // A CAD claim is not a copy claim under the copy rules: claim afresh.
+  assert.deepEqual(claimDecision('processing', cadClaimId(1, ago(500)), NOW, rules), { kind: 'claim', attempt: 1 });
+});
+
+test('the cap pattern and the cap take a prefix and a fallback', () => {
+  assert.equal(capLikePattern(NOW, 'copy:'), 'copy:%:2026-10-%');
+  assert.equal(monthlyCap(undefined, 1000), 1000);
+  assert.equal(monthlyCap('abc', 1000), 1000);
+  assert.equal(monthlyCap(' 7 ', 1000), 7);
 });

@@ -57,16 +57,43 @@ export const CAD_CLAIM_STALE_MS = 15 * 60_000;
 /** Stale claims are retried, but a file that kills the worker three times is marked failed. */
 export const CAD_MAX_ATTEMPTS = 3;
 
-export function cadClaimId(attempt: number, now: Date): string {
-  return `${CAD_CLAIM_PREFIX}${attempt}:${now.toISOString()}`;
+/**
+ * The claim columns' rules, shared by native CAD parts ('cad:') and server viewing copies
+ * ('copy:', lib/serverCopy.ts). A claim is '<prefix><attempt>:<ISO time>'.
+ */
+export interface ClaimRules {
+  prefix: string;
+  staleMs: number;
+  maxAttempts: number;
 }
 
-export function parseCadClaim(jobId: string | null): { attempt: number; claimedAt: number } | null {
-  const match = /^cad:([1-9]\d*):(.+)$/.exec(jobId ?? '');
+export const CAD_CLAIMS: ClaimRules = {
+  prefix: CAD_CLAIM_PREFIX,
+  staleMs: CAD_CLAIM_STALE_MS,
+  maxAttempts: CAD_MAX_ATTEMPTS,
+};
+
+export function claimIdFor(prefix: string, attempt: number, now: Date): string {
+  return `${prefix}${attempt}:${now.toISOString()}`;
+}
+
+export function cadClaimId(attempt: number, now: Date): string {
+  return claimIdFor(CAD_CLAIM_PREFIX, attempt, now);
+}
+
+/** A claim of this prefix, or null for anything else (another prefix, a CloudConvert job id, junk). */
+export function parseClaim(jobId: string | null, prefix: string): { attempt: number; claimedAt: number } | null {
+  const id = jobId ?? '';
+  if (!id.startsWith(prefix)) return null;
+  const match = /^([1-9]\d*):(.+)$/.exec(id.slice(prefix.length));
   if (!match) return null;
   const claimedAt = Date.parse(match[2]);
   if (Number.isNaN(claimedAt)) return null;
   return { attempt: Number(match[1]), claimedAt };
+}
+
+export function parseCadClaim(jobId: string | null): { attempt: number; claimedAt: number } | null {
+  return parseClaim(jobId, CAD_CLAIM_PREFIX);
 }
 
 export type ConversionStatus = 'pending' | 'processing' | 'completed' | 'failed' | null;
@@ -78,19 +105,24 @@ export type ClaimDecision =
   | { kind: 'final' };
 
 /** What the start route does with a row: claim it, wait for a live claim, give up, or leave it. */
-export function claimDecision(status: ConversionStatus, jobId: string | null, now: Date): ClaimDecision {
+export function claimDecision(
+  status: ConversionStatus,
+  jobId: string | null,
+  now: Date,
+  rules: ClaimRules = CAD_CLAIMS
+): ClaimDecision {
   if (status === 'completed' || status === 'failed') return { kind: 'final' };
   if (status !== 'processing') return { kind: 'claim', attempt: 1 };
-  const claim = parseCadClaim(jobId);
+  const claim = parseClaim(jobId, rules.prefix);
   if (!claim) return { kind: 'claim', attempt: 1 };
-  if (now.getTime() - claim.claimedAt <= CAD_CLAIM_STALE_MS) return { kind: 'wait' };
-  if (claim.attempt >= CAD_MAX_ATTEMPTS) return { kind: 'give-up' };
+  if (now.getTime() - claim.claimedAt <= rules.staleMs) return { kind: 'wait' };
+  if (claim.attempt >= rules.maxAttempts) return { kind: 'give-up' };
   return { kind: 'claim', attempt: claim.attempt + 1 };
 }
 
-/** LIKE pattern for this UTC month's claims. A reclaim overwrites the earlier one, so it can undercount slightly. */
-export function capLikePattern(now: Date): string {
-  return `${CAD_CLAIM_PREFIX}%:${now.toISOString().slice(0, 7)}-%`;
+/** LIKE pattern for this UTC month's claims of a prefix. A reclaim overwrites the earlier one, so it can undercount slightly. */
+export function capLikePattern(now: Date, prefix: string = CAD_CLAIM_PREFIX): string {
+  return `${prefix}%:${now.toISOString().slice(0, 7)}-%`;
 }
 
 /** The first day of next month (UTC), as YYYY-MM-DD, for "Preview available from …". */
@@ -100,10 +132,10 @@ export function firstOfNextMonth(now: Date): string {
 
 export const DEFAULT_MONTHLY_CAP = 300;
 
-/** SLDPRT_MONTHLY_CAP (shared by every converted format, despite its name) as a whole number of conversions; anything unreadable means the default. */
-export function monthlyCap(value: string | undefined): number {
+/** SLDPRT_MONTHLY_CAP (shared by every converted format, despite its name) as a whole number of conversions; anything unreadable means the fallback (the default). */
+export function monthlyCap(value: string | undefined, fallback: number = DEFAULT_MONTHLY_CAP): number {
   const trimmed = (value ?? '').trim();
-  if (!/^\d+$/.test(trimmed)) return DEFAULT_MONTHLY_CAP;
+  if (!/^\d+$/.test(trimmed)) return fallback;
   return Number(trimmed);
 }
 

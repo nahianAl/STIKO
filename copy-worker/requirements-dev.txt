@@ -1,0 +1,3 @@
+pytest==8.4.2
+numpy==2.5.5
+cadquery-ocp==8.0.1.1.0

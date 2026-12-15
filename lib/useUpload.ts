@@ -5,6 +5,7 @@ import type { UploadItem } from '@/components/ui/UploadProgress';
 import { prepareViewerVariant, shouldOptimize } from '@/lib/model/runOptimize';
 import { isDrawingFilename } from '@/lib/drawingConversion';
 import { cadFormatEnabled } from '@/lib/cadConversion';
+import { isServerCopyFilename } from '@/lib/serverCopy';
 import { openUpgradeDialog, readPlanLimit } from '@/lib/planLimitClient';
 import { REQUEST_TIMEOUT_MS } from '@/lib/uploadRetry';
 import { slots, sleep, waitForOnline } from '@/lib/browserTransfer';
@@ -29,6 +30,12 @@ function afterRegistered(fileId: string, filename: string) {
   // Native CAD (SolidWorks, Inventor, …): the same for its GLB.
   if (cadFormatEnabled(filename)) {
     fetch(`/api/files/${fileId}/convert-cad`, { method: 'POST', keepalive: true }).catch(() => {});
+  }
+  // STEP / IGES / BREP: start the server's viewing copy now (lib/serverCopy.ts), so it is usually
+  // ready before anyone opens the file. Nothing waits on it; the viewer asks again if this is lost,
+  // and the route answers 503 at once while the switch is off.
+  if (isServerCopyFilename(filename)) {
+    fetch(`/api/files/${fileId}/server-copy`, { method: 'POST', keepalive: true }).catch(() => {});
   }
 }
 

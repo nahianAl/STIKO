@@ -104,3 +104,9 @@ test('only the browser crash report is open; the app’s own reports need a sess
   assert.equal(routeDecision('/api/client-reports', false), 'login');
   assert.equal(routeDecision('/api/client-reports/crash/x', false), 'login');
 });
+
+test('the copy worker callback is public by exact path; its handler checks the token itself', () => {
+  assert.equal(routeDecision('/api/conversions/copy-callback', false), 'pass');
+  assert.equal(routeDecision('/api/conversions/copy-callback-other', false), 'login');
+  assert.equal(routeDecision('/api/conversions/copy-callback/x', false), 'login');
+});

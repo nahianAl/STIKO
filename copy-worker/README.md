@@ -1,0 +1,159 @@
+# Copy worker
+
+Makes the viewing copy (a GLB) of every STEP, IGES and BREP file, on CPUs, so no browser has to
+convert those files on every open. Spec: `docs/superpowers/specs/2026-12-13-step-server-copies-design.md`.
+
+The NVIDIA CAD worker (`cad-worker/`, Modal app `stiko-cad-worker`) is a different app. Deploying this
+one never touches it.
+
+## How a copy is made
+
+1. Stiko's start route (`app/api/files/[id]/server-copy/route.ts`) claims the file and calls `start` with
+   presigned URLs and an HMAC token.
+2. `copy_job` downloads the file (at most 520 MiB) and runs `build_glb.mjs browser`: the browser's own
+   converter (`stepToGlb`, occt-import-js 0.0.23 in Node), with its curve-only fallback. So the copy of
+   any file a browser can open is exactly what that browser would have made.
+3. Only when that fails (too big for its 2 GiB WASM memory, over 3 minutes, or any error) does the job
+   run `cad_read.py`, which reads the file with Python OCP the way occt-import-js does, using the
+   browser's tessellation settings. `build_glb.mjs` then builds the GLB with the app's own
+   `buildGlbDocument`; a STEP file with no surfaces gets the browser's curve-only fallback instead.
+   OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes differently.
+4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
+   `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
+
+How failures are handled:
+- **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large, not a valid
+  GLB) are reported and final.
+- **Crashes and network errors** are not reported. The claim goes stale after 30 minutes, the next open
+  retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
+- **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build
+  4, PUT 10), so a file that needs every phase's full limit is killed by Modal at 25 minutes and handled
+  like a crash above (nothing reported, the next open retries, given up after 3 attempts) until the
+  whole-job deadline planned for 2b.
+
+## Files
+
+| File | What |
+|---|---|
+| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the gate) |
+| `copy_core.py` | The job, free of Modal. Download, PUT and callback come from `cad-worker/worker_core.py` |
+| `cad_read.py` | OCP reader mirroring occt-import-js 0.0.23 |
+| `build_glb.mjs` | The browser's converter and the app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
+| `fidelity.mjs` | Compares copies with the browser's own conversion |
+
+The image copies `lib/model/stepToGlb.ts`, `stepWireframe.ts` and `partTree.ts` when the worker is
+deployed, and installs `occt-import-js@0.0.23`. **After changing any of them, or upgrading
+occt-import-js in package.json (change the pin in `app.py` to match), redeploy the worker**, or the
+copies will drift from what browsers make.
+
+## Tests (no Modal)
+
+```bash
+python3 -m venv /tmp/copyw-venv && /tmp/copyw-venv/bin/pip install -r copy-worker/requirements-dev.txt
+/tmp/copyw-venv/bin/python -m pytest -q cad-worker/tests/test_worker_core.py copy-worker/tests
+node --test scripts/tests/copyWorker.test.mjs
+```
+
+## Fidelity gate
+
+Run it before the first release, and again after changing the occt-import-js or OCP pin, `cad_read.py`
+or the app's builder. Also run it after ANY rebuild of the copy image, not only after a pin change: the
+image's `npm install` has no lockfile, so a rebuild can pull different versions of the packages under
+the pinned ones.
+
+1. Put sample STEP, IGES and BREP files flat in one folder. The occt-import-js test files plus the NIST
+   reference STEPs were used on 2026-12-13.
+2. From the repo root, run the normal route, then the OCP route on its own:
+
+   ```bash
+   modal run copy-worker/app.py::fidelity --samples DIR --out OUT
+   node copy-worker/fidelity.mjs DIR OUT
+   modal run copy-worker/app.py::fidelity --samples DIR --out OUT-OCP --ocp-only
+   node copy-worker/fidelity.mjs DIR OUT-OCP
+   ```
+
+The normal route must print `"ok":true` for every file, each made by `path: browser`. On the OCP route
+a different part tree blocks release. Bounding-box and triangle differences there are OpenCascade
+8.0 meshing some surfaces differently from the browser's 7.6.1: on 2026-12-13 only
+`conical-surface.step` differed (208 triangles against 286, one face unmeshed).
+
+## Secret and deploy
+
+- **Modal secret `stiko-copy-worker`.**
+  - `COPY_WORKER_SECRET`: the shared secret.
+  - `WORKER_STORAGE_HOSTS=.r2.cloudflarestorage.com`
+  - `WORKER_CALLBACK_HOSTS=app.stiko.design`
+- **Deploy** from the repo root: `modal deploy copy-worker/app.py`. The `start` URL is printed.
+- **Vercel** (Production, server-only, redeploy after changing):
+  - `COPY_WORKER_URL`: the `start` URL.
+  - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
+  - `SERVER_COPY_FORMATS=step,iges,brep`
+  - optional `COPY_MONTHLY_CAP` (default 1000). Start low, for example 150, for the first days (see Cost).
+- Set the Modal workspace spending limit with both apps in mind (see Cost).
+- **If the saved `COPY_WORKER_SECRET` value is gone** (the scratchpad file that held it was cleared), make
+  a new value (for example `openssl rand -hex 32`) and overwrite the Modal secret with it BEFORE setting
+  it on Vercel:
+
+  ```bash
+  modal secret create stiko-copy-worker --force COPY_WORKER_SECRET=<new value> WORKER_STORAGE_HOSTS=<storage hosts> WORKER_CALLBACK_HOSTS=<callback hosts>
+  ```
+
+  `<storage hosts>` and `<callback hosts>` are the values listed above.
+
+## Rollback
+
+Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. That is enough to stop
+new copies: they stop being started, and the browser goes back to keeping its own. Copies already
+attached keep opening: they are ordinary GLBs at `converted_storage_key`.
+
+After a full revert (`git revert` of the merge), also stop the Modal app:
+`modal app stop stiko-copy-worker`.
+
+## Reset files a broken worker marked failed
+
+A broken image (for example a converter that crashes on every file) produces transient failures:
+nothing is reported, each claim goes stale, and after 3 attempts the start route marks the file
+`failed`, which is final. It can also fail files by a verdict (for example `bad_glb`) on any attempt.
+After fixing and redeploying the worker, reset the files of that window so the next open retries. This
+is a manual step for the owner, run through the project's usual `DATABASE_URL` procedure. Replace
+`2026-12-2%` with the UTC days of the incident (the claim's ISO time). `copy:_:` matches every attempt:
+attempts are 1 to 3, a single digit, so `_` is safe.
+
+The SQL catches files given up after 3 crashed or timed-out attempts, and files failed by a verdict on
+any attempt. It also catches genuinely bad files, so run the SELECT first and judge the rows before the
+UPDATE.
+
+```sql
+SELECT id, filename, conversion_job_id
+FROM files
+WHERE conversion_job_id LIKE 'copy:_:2026-12-2%'
+  AND conversion_status = 'failed'
+  AND converted_storage_key IS NULL;
+
+UPDATE files SET conversion_status = NULL, conversion_job_id = NULL
+WHERE conversion_job_id LIKE 'copy:_:2026-12-2%'
+  AND conversion_status = 'failed'
+  AND converted_storage_key IS NULL;
+```
+
+A row with both columns empty counts as never attempted, so the next open of each file starts a
+fresh copy.
+
+## Cost
+
+Measured on Modal on 2026-12-13 (2 cores / 16 GiB): about $0.018 for the 600 MB synthetic STEP. At
+32 GiB a container costs about $0.35 an hour:
+- a typical STEP of a few MB is about $0.003;
+- a 100 MB STEP is about $0.01;
+- 1,000 copies a month typically cost $5–10. That is the typical cost, not a ceiling.
+
+The ceiling is `COPY_MONTHLY_CAP` × 3 attempts × 25 minutes × about $0.35 an hour: about $440 a month
+at the default cap of 1000 (about $66 at 150). It is reached only if every attempt runs to the
+25-minute limit, for example a worker that hangs on every file.
+
+The Modal workspace (`hello-63953`) is SHARED with the live CAD worker (`stiko-cad-worker`), and
+`cad-worker/README.md` sets a workspace spending limit of about $30 a month. A runaway copy worker would
+hit that limit and stop production CAD conversions too. So:
+- choose the workspace spending limit with both apps in mind;
+- start with a low `COPY_MONTHLY_CAP` (for example 150) for the first days. Even at 150 the ceiling
+  (about $66) is above a $30 limit, so the workspace spending limit stays the hard stop.

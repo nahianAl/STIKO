@@ -118,7 +118,10 @@ def _check_url(field, url, entries, allow_local_http):
     raise Refused(400, f'{field} is not an allowed https URL')
 
 
-def validate_job(body, storage_hosts, callback_hosts, allow_local_http=False):
+def validate_job(body, storage_hosts, callback_hosts, allow_local_http=False, accepts=None,
+                 refusal='not a convertible CAD file'):
+    """accepts(filename) decides which files this worker takes; the default is the CAD formats.
+    The copy worker (copy-worker/copy_core.py) passes its own rule and refusal."""
     if not isinstance(body, dict):
         raise Refused(400, 'body must be a JSON object')
     for field in JOB_FIELDS:
@@ -127,13 +130,15 @@ def validate_job(body, storage_hosts, callback_hosts, allow_local_http=False):
     _check_url('sourceUrl', body['sourceUrl'], storage_hosts, allow_local_http)
     _check_url('targetUrl', body['targetUrl'], storage_hosts, allow_local_http)
     _check_url('callbackUrl', body['callbackUrl'], callback_hosts, allow_local_http)
-    if input_suffix(body['filename']) is None:
-        raise Refused(422, 'not a convertible CAD file')
+    taken = accepts(body['filename']) if accepts else input_suffix(body['filename']) is not None
+    if not taken:
+        raise Refused(422, refusal)
     return {field: body[field] for field in JOB_FIELDS}
 
 
-def download(url, dest, timeout=60):
-    """Stream to dest. Over MAX_INPUT_BYTES is a verdict; any other problem is transient."""
+def download(url, dest, timeout=60, max_bytes=None):
+    """Stream to dest. Over the cap (max_bytes, else MAX_INPUT_BYTES) is a verdict; any other problem is transient."""
+    limit = MAX_INPUT_BYTES if max_bytes is None else max_bytes
     try:
         res = _opener.open(url, timeout=timeout)
     except urllib.error.HTTPError as e:
@@ -143,7 +148,7 @@ def download(url, dest, timeout=60):
         if res.status != 200:
             raise RuntimeError(f'source answered {res.status}')
         declared = res.headers.get('Content-Length')
-        if declared and int(declared) > MAX_INPUT_BYTES:
+        if declared and int(declared) > limit:
             raise JobFailed('too_large')
         total = 0
         with open(dest, 'wb') as out:
@@ -152,7 +157,7 @@ def download(url, dest, timeout=60):
                 if not chunk:
                     break
                 total += len(chunk)
-                if total > MAX_INPUT_BYTES:
+                if total > limit:
                     raise JobFailed('too_large')
                 out.write(chunk)
     # http.client returns EOF silently when the server cuts the connection early: that is a network
