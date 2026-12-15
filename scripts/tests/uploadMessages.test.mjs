@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   notUploadedMessage, refusalSentence, formatLargeSize, sizeRefusalText, unsupportedFormatText,
 } from '../../lib/uploadMessages.ts';
+import { uploadLimitsFor } from '../../lib/modelLimits.ts';
 
 test('a batch stopped by a full plan says storage is full and how to recover', () => {
   const msg = notUploadedMessage(true);
@@ -102,4 +103,14 @@ test('refusal copy never suggests compressing and never uses the retired words',
     assert.doesNotMatch(s, /compress|zip|draco/i);
     assert.doesNotMatch(s, /version|portal/i);
   }
+});
+
+test("an admin's size refusal names the large formats and gives no export advice", () => {
+  const admin = uploadLimitsFor('admin@example.com', 'admin@example.com', 'step,iges,brep');
+  assert.equal(
+    sizeRefusalText(600 * MIB, admin),
+    '600.0 MB. STEP, IGES and BREP files can be up to 500 MB. Other 3D files can be up to 100 MB.'
+  );
+  const person = uploadLimitsFor('someone@example.com', 'admin@example.com', 'step,iges,brep');
+  assert.equal(sizeRefusalText(150 * MIB, person), sizeRefusalText(150 * MIB));
 });
