@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { WebIO, Primitive } from '@gltf-transform/core';
 import { buildGlbDocument, stepToGlb } from '../../lib/model/stepToGlb.ts';
-import { EXIT_BROWSER_FAILED, EXIT_EMPTY, buildBrowser, buildMesh, buildWireframe, dumpToResult } from '../../copy-worker/build_glb.mjs';
+import { EXIT_BROWSER_FAILED, EXIT_EMPTY, buildBrowser, buildMesh, buildWireframe, dumpToResult, emptyParts } from '../../copy-worker/build_glb.mjs';
 import { compareOne, firstDifference } from '../../copy-worker/fidelity.mjs';
 
 const BUILD = path.join(process.cwd(), 'copy-worker/build_glb.mjs');
@@ -110,6 +110,41 @@ test("browser mode keeps the browser's curve-only fallback, and fails without wr
   writeFileSync(junk, 'not a step file');
   assert.equal(await buildBrowser(junk, path.join(dir, 'junk.glb')), false);
   assert.equal(existsSync(path.join(dir, 'junk.glb')), false);
+});
+
+/** An OcctResult part as occt-import-js returns it; with no points when `empty`, as after running out of memory. */
+function part(name, empty) {
+  return {
+    name,
+    attributes: { position: { array: new Float32Array(empty ? [] : [0, 0, 0, 1, 0, 0, 0, 1, 0]) } },
+    index: { array: new Uint32Array(empty ? [] : [0, 1, 2]) },
+    brep_faces: [],
+  };
+}
+const twoParts = (secondEmpty) => ({
+  success: true,
+  root: { name: '', meshes: [], children: [{ name: 'a', meshes: [0], children: [] }, { name: 'b', meshes: [1], children: [] }] },
+  meshes: [part('a', false), part('b', secondEmpty)],
+});
+
+test('emptyParts counts the parts with no points, in the GLB the browser converter builds', async () => {
+  assert.deepEqual(emptyParts(await buildGlbDocument(twoParts(true))), { empty: 1, total: 2 });
+  assert.deepEqual(emptyParts(await buildGlbDocument(twoParts(false))), { empty: 0, total: 2 });
+  assert.equal(emptyParts(await stepToGlb(new Uint8Array(readFileSync(CUBE)), { locateFile })).empty, 0);
+  const wire = await stepToGlb(new Uint8Array(readFileSync(WIRE)), { locateFile });
+  assert.equal(emptyParts(wire).empty, 0, 'the curve-only fallback draws lines: not empty');
+});
+
+test('browser mode fails, without writing a file, when the converter leaves any part empty', async () => {
+  // occt-import-js answers success with every part empty when meshing runs out of its 2 GiB of memory.
+  const dir = tmp();
+  const input = path.join(dir, 'input.brep');
+  writeFileSync(input, 'bytes the fake converter ignores');
+  const out = path.join(dir, 'out.glb');
+  assert.equal(await buildBrowser(input, out, async () => buildGlbDocument(twoParts(true))), false);
+  assert.equal(existsSync(out), false);
+  assert.equal(await buildBrowser(input, out, async () => buildGlbDocument(twoParts(false))), true);
+  assert.deepEqual(new Uint8Array(readFileSync(out)), await buildGlbDocument(twoParts(false)));
 });
 
 test('the browser-mode CLI answers 0, or 4 when the browser converter fails', () => {
