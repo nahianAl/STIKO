@@ -162,7 +162,7 @@ export default function ViewerContainer({
 }: ViewerContainerProps) {
   const ext = getExtension(file.filename);
   const [url, setUrl] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
 
   // The optimized copy is what the viewer wants whenever one exists; downloads elsewhere
   // still serve file.storageKey, so an uploader always gets their own file back untouched.
@@ -171,6 +171,9 @@ export default function ViewerContainer({
   // client-optimized GLB leaves conversion_status NULL, because that column means "a
   // CloudConvert job reached this state" and nothing else.
   const viewerKey = file.convertedStorageKey ?? file.storageKey;
+  // Kept per viewerKey, like shownKey and failedKey below: this component is not remounted per file, so a
+  // plain flag would carry one file's failure into the next file's first render.
+  const error = errorKey === viewerKey;
   // A DWG/DXF is shown through its converted PDF; until that exists it is 'drawing'.
   const kind = viewerKindFor(file.filename, file.convertedStorageKey);
   // A CAD file (SolidWorks, Inventor, …) is shown through its GLB; until that exists it is pending.
@@ -185,7 +188,7 @@ export default function ViewerContainer({
   useEffect(() => {
     let cancelled = false;
     setUrl(null);
-    setError(false);
+    setErrorKey(null);
     if (kind === 'drawing' || pendingCad || skipBrowser) return;
 
     fetch(`/api/files/url?key=${encodeURIComponent(viewerKey)}`)
@@ -198,7 +201,7 @@ export default function ViewerContainer({
       })
       .catch(() => {
         if (cancelled) return;
-        setError(true);
+        setErrorKey(viewerKey);
         // The walkthrough moves a 3D model that cannot load to the PDF, and skips a step whose PDF
         // cannot load either. Once per failure: here, never from render.
         walkthroughSignal({ name: 'viewer-load-failed', model: isModel });
@@ -219,7 +222,7 @@ export default function ViewerContainer({
   const copyFileId = file.id;
   const copyFilename = file.filename;
   useEffect(() => {
-    if (!url || !canSaveViewerCopy || keptCopies.has(copyFileId)) return;
+    if (!url || skipBrowser || !canSaveViewerCopy || keptCopies.has(copyFileId)) return;
     wantViewerCopy(url, (glb) => {
       void saveViewerCopy(copyFileId, glb).then((outcome) => {
         if (outcome === 'saved') {
@@ -230,7 +233,7 @@ export default function ViewerContainer({
         }
       });
     });
-  }, [url, canSaveViewerCopy, copyFileId, copyFilename]);
+  }, [url, skipBrowser, canSaveViewerCopy, copyFileId, copyFilename]);
 
   // A STEP / IGES / BREP file with no copy yet: ask the server to make one (lib/serverCopy.ts) and,
   // if the browser's own conversion fails while a copy is coming, wait for the copy instead of

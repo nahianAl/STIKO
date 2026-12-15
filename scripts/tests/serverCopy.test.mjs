@@ -103,6 +103,9 @@ test('a STEP, IGES or BREP file over 100 MB with no copy skips the browser, whet
     for (const name of ['d.glb', 'e.obj', 'f.pdf', 'g.sldprt']) {
       assert.equal(skipsBrowser(name, 300 * MIB, null), false, name);
     }
+    process.env.SERVER_COPY_FORMATS = 'step';
+    assert.equal(skipsBrowser('c.brep', 300 * MIB, null), true, 'brep with only step switched on');
+    assert.equal(skipsBrowser('a.step', 300 * MIB, null), true, 'step with step switched on');
   } finally {
     if (saved === undefined) delete process.env.SERVER_COPY_FORMATS;
     else process.env.SERVER_COPY_FORMATS = saved;
