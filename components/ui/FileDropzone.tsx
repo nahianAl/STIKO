@@ -1,14 +1,19 @@
 'use client';
 
-import React, { useRef, useState, useCallback } from 'react';
+import React, { useRef, useState, useCallback, useEffect, type Dispatch, type SetStateAction } from 'react';
 import { FileChip } from './Primitives';
 import {
   ACCEPT_ATTRIBUTE,
   adviceFor,
   extensionOf,
-  isModelTooLarge,
   partitionBySupport,
 } from '@/lib/fileFormats';
+import {
+  createUploadLimitsLoader,
+  DEFAULT_UPLOAD_LIMITS,
+  isModelTooLargeFor,
+  type UploadLimits,
+} from '@/lib/modelLimits';
 import {
   refusalSentence,
   sizeRefusalText,
@@ -17,6 +22,13 @@ import {
 } from '@/lib/uploadMessages';
 import { captureClient } from '@/lib/analytics/client';
 
+/**
+ * This person's 3D limits (lib/modelLimits.ts), asked once per tab and shared by every dropzone (the
+ * new-package page and the add-submission drawer). A failed ask uses the 100 MB rule and is asked
+ * again next time; the server enforces the real limit either way.
+ */
+const loadUploadLimits = createUploadLimitsLoader(() => fetch('/api/me/upload-limits'));
+
 export interface FileWithPath {
   file: File;
   path: string; // relative path including filename, e.g. "MyFolder/part1.glb" or "render.png"
@@ -24,7 +36,8 @@ export interface FileWithPath {
 
 interface FileDropzoneProps {
   files: FileWithPath[];
-  onFilesChange: (files: FileWithPath[]) => void;
+  /** A useState setter: files judged after the limits arrive are appended with the updater form. */
+  onFilesChange: Dispatch<SetStateAction<FileWithPath[]>>;
   title?: string;
   hint?: string;
   /** Compact padding for the version drawer (2e). */
@@ -104,16 +117,24 @@ export default function FileDropzone({
   // accepted (the notice must not say "Everything else was added." when nothing was). They are
   // set together so the two can never disagree. Drag-drop, the file picker and the folder
   // picker all funnel through addFiles, so this is the only gate the feature needs: an
-  // unsupported format, or a 3D file over MAX_MODEL_BYTES. A refused file never reaches
+  // unsupported format, or a 3D file over this person's limit (lib/modelLimits.ts). A refused file never reaches
   // onFilesChange, so nothing of it uploads and no storage is used.
-  const [notice, setNotice] = useState<{ refusals: Refusal[]; added: number }>({
+  const [notice, setNotice] = useState<{ refusals: Refusal[]; added: number; limits: UploadLimits }>({
     refusals: [],
     added: 0,
+    limits: DEFAULT_UPLOAD_LIMITS,
   });
-  const { refusals, added } = notice;
+  const { refusals, added, limits } = notice;
+
+  // Ask early, so the answer is usually in before the first file is dropped.
+  useEffect(() => {
+    void loadUploadLimits();
+  }, []);
 
   const addFiles = useCallback(
-    (newFiles: FileWithPath[]) => {
+    async (newFiles: FileWithPath[]) => {
+      // Awaited, so a file dropped before the answer arrives is still judged by this person's limit.
+      const limits = await loadUploadLimits();
       const { accepted: supported, rejected: unsupported } = partitionBySupport(
         newFiles,
         (f) => f.file.name
@@ -122,7 +143,7 @@ export default function FileDropzone({
       const accepted: FileWithPath[] = [];
       const tooLarge: FileWithPath[] = [];
       for (const f of supported) {
-        (isModelTooLarge(f.file.name, f.file.size) ? tooLarge : accepted).push(f);
+        (isModelTooLargeFor(f.file.name, f.file.size, limits) ? tooLarge : accepted).push(f);
       }
       // Oversized files first: the notice shows 5 rows, and a folder drop with many unsupported
       // files must not push the one model that needs re-exporting under "+N more".
@@ -132,6 +153,7 @@ export default function FileDropzone({
           ...unsupported.map((f) => ({ name: f.file.name, reason: 'format' as const, bytes: f.file.size })),
         ],
         added: accepted.length,
+        limits,
       });
       if (unsupported.length > 0) {
         // Demand data for formats stiko can't open: extensions only, never names. Nothing
@@ -146,7 +168,7 @@ export default function FileDropzone({
       }
       for (const f of tooLarge) {
         // How often the limit bites, by format and by how much: the evidence for raising it.
-        // Never the name. The extension is always a 3D format Stiko knows (isModelTooLarge
+        // Never the name. The extension is always a 3D format Stiko knows (isModelTooLargeFor
         // only matches MODEL_FORMATS), so it can't be a fragment of a file name.
         captureClient('file_upload_failed', {
           extension: extensionOf(f.file.name),
@@ -154,9 +176,10 @@ export default function FileDropzone({
           size_mb: Math.round(f.file.size / (1024 * 1024)),
         });
       }
-      if (accepted.length > 0) onFilesChange([...files, ...accepted]);
+      // The updater form: after the await, this render's `files` may be out of date.
+      if (accepted.length > 0) onFilesChange((current) => [...current, ...accepted]);
     },
-    [files, onFilesChange]
+    [onFilesChange]
   );
 
   const handleFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -165,7 +188,7 @@ export default function FileDropzone({
         file: f,
         path: f.name,
       }));
-      addFiles(newFiles);
+      void addFiles(newFiles);
       e.target.value = '';
     }
   };
@@ -178,7 +201,7 @@ export default function FileDropzone({
           file: f,
           path: f.webkitRelativePath || f.name,
         }));
-      addFiles(newFiles);
+      void addFiles(newFiles);
       e.target.value = '';
     }
   };
@@ -204,7 +227,7 @@ export default function FileDropzone({
         file: f,
         path: f.name,
       }));
-      addFiles(newFiles);
+      void addFiles(newFiles);
       return;
     }
 
@@ -229,7 +252,7 @@ export default function FileDropzone({
     }
 
     if (allFiles.length > 0) {
-      addFiles(allFiles);
+      void addFiles(allFiles);
     }
   };
 
@@ -342,7 +365,7 @@ export default function FileDropzone({
                     return (
                       <li key={`${r.name}-${i}`} className="font-medium [overflow-wrap:anywhere]">
                         {r.name}
-                        <span className="ml-1 font-normal">— {sizeRefusalText(r.bytes)}</span>
+                        <span className="ml-1 font-normal">— {sizeRefusalText(r.bytes, limits)}</span>
                       </li>
                     );
                   }
@@ -382,7 +405,7 @@ export default function FileDropzone({
               aria-label="Dismiss"
               onClick={(e) => {
                 e.stopPropagation();
-                setNotice({ refusals: [], added: 0 });
+                setNotice({ refusals: [], added: 0, limits });
               }}
               className="shrink-0 opacity-60 transition hover:opacity-100"
             >
