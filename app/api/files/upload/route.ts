@@ -8,8 +8,8 @@ import { auth } from '@/lib/auth';
 import { getPackageAccess } from '@/lib/access';
 import { planLimitResponse, storageLimitRefusal } from '@/lib/planGate';
 import { isDeclaredFileSize } from '@/lib/planLimits';
-import { isModelTooLarge } from '@/lib/fileFormats';
-import { modelTooLargeResponse } from '@/lib/modelSizeGate';
+import { isModelTooLargeFor } from '@/lib/modelLimits';
+import { modelTooLargeResponse, sessionUploadLimits } from '@/lib/modelSizeGate';
 import { track } from '@/lib/analytics/server';
 import { extensionOf } from '@/lib/analytics/events';
 import { walkthroughProjectResponse } from '@/lib/walkthrough/guard';
@@ -37,16 +37,18 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: 'fileSize must be a non-negative integer' }, { status: 400 });
   }
 
-  // 3D files over 100 MB are refused before anything is signed, on every plan: the limit is
-  // what the viewer opens well, not a plan limit, so this is a 413 and never the upgrade
-  // dialog's 402. It needs only the body, so it runs before the version lookup. The dropzone
-  // refuses these first; this is for tabs opened before the limit shipped, and for scripts.
-  if (isModelTooLarge(filename, fileSize)) {
+  // 3D files over the uploader's limit are refused before anything is signed, on every plan: 100 MB,
+  // or 500 MB for STEP / IGES / BREP when they are on LARGE_MODEL_EMAILS (lib/modelLimits.ts). It is
+  // what the viewer opens well, not a plan limit, so this is a 413 and never the upgrade dialog's
+  // 402. It needs only the body and the session, so it runs before the version lookup. The dropzone
+  // refuses these first; this is for old tabs, and for scripts.
+  const limits = sessionUploadLimits(session.user.email);
+  if (isModelTooLargeFor(filename, fileSize, limits)) {
     await track('file_upload_failed', {
       userId: session.user.id,
       properties: { extension: extensionOf(filename), reason_code: 'too_large' },
     });
-    return modelTooLargeResponse();
+    return modelTooLargeResponse(filename, limits);
   }
 
   // This route used to mint a presigned PUT for anyone who asked, so an
