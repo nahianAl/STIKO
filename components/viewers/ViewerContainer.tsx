@@ -262,9 +262,15 @@ export default function ViewerContainer({
     kind !== 'other' ||
     opensAsModel(file.filename, file.convertedStorageKey) ||
     pendingCad;
+  // Reported one tick late: the page resets its indicator for a newly selected file in an effect of
+  // its own, which React runs after this child's effect in the same commit and which would undo an
+  // immediate report. viewerKey re-reports when one such file follows another, since this component
+  // is not remounted per file.
   useEffect(() => {
-    if (error || !isViewable || skipBrowser) onReady?.();
-  }, [error, isViewable, skipBrowser, onReady]);
+    if (!(error || !isViewable || skipBrowser)) return;
+    const timer = setTimeout(() => onReady?.(), 0);
+    return () => clearTimeout(timer);
+  }, [error, isViewable, skipBrowser, viewerKey, onReady]);
 
   if (kind === 'drawing') {
     return (
