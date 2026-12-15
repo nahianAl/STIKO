@@ -88,6 +88,20 @@ def name_of(cmd):
     return cmd[1].rsplit('/', 1)[-1]
 
 
+@pytest.fixture(autouse=True)
+def inputs(tmp_path):
+    """convert() sizes its input before choosing a route, so the inputs the tests name exist (empty)."""
+    for suffix in ('.step', '.iges', '.brep'):
+        (tmp_path / ('input' + suffix)).touch()
+
+
+def sized(path, size):
+    """A sparse file of exactly `size` bytes: no disk used, and only its size is read."""
+    with open(path, 'wb') as f:
+        f.truncate(size)
+    return path
+
+
 # --- names and jobs ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('name,suffix', [
@@ -114,6 +128,7 @@ def test_the_caps_are_the_specs():
     assert copy_core.MAX_OUTPUT_BYTES == 419_430_400
     assert copy_core.READ_TIMEOUT_S == 720
     assert copy_core.BROWSER_TIMEOUT_S == 180
+    assert copy_core.BROWSER_MAX_BYTES == 104_857_600
 
 
 # --- the two subprocesses ---------------------------------------------------------------------
@@ -326,3 +341,21 @@ def test_the_ocp_route_can_be_forced_for_the_fidelity_gate(tmp_path):
     made = copy_core.convert(tmp_path / 'input.step', tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls), use_browser=False)
     assert made == 'ocp'
     assert name_of(calls[0]) == 'cad_read.py'
+
+
+def test_a_file_a_browser_could_be_given_tries_the_browser_converter_first(tmp_path):
+    src = sized(tmp_path / 'input.step', copy_core.BROWSER_MAX_BYTES)
+    calls = []
+    made = copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls))
+    assert made == 'browser'
+    assert [c[2] for c in calls] == ['browser']
+
+
+@pytest.mark.parametrize('suffix', ['.step', '.iges', '.brep'])
+def test_a_file_over_the_browser_limit_goes_straight_to_the_ocp_reader(tmp_path, suffix):
+    src = sized(tmp_path / ('input' + suffix), copy_core.BROWSER_MAX_BYTES + 1)
+    calls = []
+    made = copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=runner(browser_rc=0, calls=calls))
+    assert made == 'ocp'
+    assert [name_of(c) for c in calls] == ['cad_read.py', 'build_glb.mjs']
+    assert calls[1][2] == 'mesh'

@@ -10,17 +10,22 @@ one never touches it.
 
 1. Stiko's start route (`app/api/files/[id]/server-copy/route.ts`) claims the file and calls `start` with
    presigned URLs and an HMAC token.
-2. `copy_job` downloads the file (at most 520 MiB) and runs `build_glb.mjs browser`: the browser's own
-   converter (`stepToGlb`, occt-import-js 0.0.23 in Node), with its curve-only fallback. So the copy of
-   any file a browser can open is exactly what that browser would have made.
-3. Only when that fails (too big for its 2 GiB WASM memory, over 3 minutes, any error, or any part left
-   with no points) does the job run `cad_read.py`, which reads the file with Python OCP the way
-   occt-import-js does, using the browser's tessellation settings. `build_glb.mjs` then builds the GLB
-   with the app's own `buildGlbDocument`; a STEP file with no surfaces gets the browser's curve-only
-   fallback instead. OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes
+2. `copy_job` downloads the file (at most 520 MiB). A file of at most 100 MiB (`BROWSER_MAX_BYTES`, the
+   most a browser is ever given) goes to `build_glb.mjs browser`: the browser's own converter
+   (`stepToGlb`, occt-import-js 0.0.23 in Node), with its curve-only fallback. So the copy of any file a
+   browser can open is exactly what that browser would have made.
+3. A larger file goes straight to `cad_read.py`, and so does a file whose step 2 fails (too big for its
+   2 GiB WASM memory, over 3 minutes, any error, or any part left with no points). `cad_read.py` reads
+   the file with Python OCP the way occt-import-js does, using the browser's tessellation settings.
+   `build_glb.mjs` then builds the GLB with the app's own `buildGlbDocument`; a STEP file with no
+   surfaces gets the browser's curve-only fallback instead. OCP is a newer OpenCascade (8.0, the browser's is 7.6.1): on rare surfaces it meshes
    differently. Empty parts are running out of memory too: when meshing runs out, occt-import-js still
    answers success, with parts that have no points, which a browser shows as nothing. A 26 MB BREP of
    90 parts does it; the OCP reader makes the whole model.
+   On Modal on 2026-12-15, with synthetic grids of real parts, the browser's converter spent its full
+   3 minutes on a 281 MB STEP and left every part empty in 286 and 485 MB BREPs and a 284 MB IGES; the
+   OCP route read a 465 MB STEP in 170 s and built a 478 MB IGES in about 2 minutes. Hence the 100 MiB
+   rule.
 4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
@@ -31,8 +36,10 @@ How failures are handled:
   retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
 - **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build
   4, PUT 10), so a file that needs every phase's full limit is killed by Modal at 25 minutes and handled
-  like a crash above (nothing reported, the next open retries, given up after 3 attempts) until the
-  whole-job deadline planned for 2b.
+  like a crash above (nothing reported, the next open retries, given up after 3 attempts). Each conversion
+  phase ends in a final `timeout` verdict first, so only a save still running near the end can get
+  there; copies are at most about 50 MB, so that is a network fault, rightly retried. A whole-job
+  deadline was considered and dropped (spec `2026-12-15-large-cad-uploads-for-admins-design.md`).
 
 ## Files
 
@@ -66,6 +73,7 @@ the pinned ones.
 
 1. Put sample STEP, IGES and BREP files flat in one folder. The occt-import-js test files plus the NIST
    reference STEPs were used on 2026-12-13.
+   Keep them at most 100 MiB: larger files take the OCP route by design.
 2. From the repo root, run the normal route, then the OCP route on its own:
 
    ```bash
