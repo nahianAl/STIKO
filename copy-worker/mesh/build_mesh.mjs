@@ -3,10 +3,23 @@
 // exit 0: copy written, one JSON line of counts on stdout; 2: the loader rejected the file; 3: nothing to
 // draw; 64: usage. Any other exit (a crash, out of memory) is transient for the worker.
 // The output never holds a name, a path or file content: the loaders' own console output is silenced,
-// and errors are reported by class only.
+// and errors are reported by class only, including an error nothing here catches (below).
 import { writeFileSync } from 'node:fs';
 
 for (const key of ['log', 'info', 'warn', 'error', 'debug']) console[key] = () => {};
+// An error that escapes every try block (a callback, a timer, a promise nobody awaits) would make Node print
+// its message and stack, and a message can hold a texture name from the file. Only a fixed line with the
+// class goes out (anything that is not a plain identifier counts as Error), and the exit is 1: a crash,
+// transient for the worker.
+const errorClass = (error) => (typeof error?.name === 'string' && /^\w{1,64}$/.test(error.name) ? error.name : 'Error');
+process.on('uncaughtException', (error) => {
+  process.stderr.write(`uncaught exception: ${errorClass(error)}\n`);
+  process.exit(1);
+});
+process.on('unhandledRejection', (reason) => {
+  process.stderr.write(`unhandled rejection: ${errorClass(reason)}\n`);
+  process.exit(1);
+});
 const FORMATS = new Set(['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
 const [format, src, dst] = process.argv.slice(2);
 if (!FORMATS.has(format) || !src || !dst) {
