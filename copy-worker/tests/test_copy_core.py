@@ -107,6 +107,8 @@ def sized(path, size):
 @pytest.mark.parametrize('name,suffix', [
     ('Part.STEP', '.step'), ('a.stp', '.step'), ('b.IGS', '.iges'), ('c.iges', '.iges'), ('d.brep', '.brep'),
     ('dir/x.stp', '.step'), ('e.sldprt', None), ('f.glb', None), ('.step', None), ('noext', None), ('', None),
+    ('Scan.OBJ', '.obj'), ('g.fbx', '.fbx'), ('h.3mf', '.3mf'), ('i.stl', '.stl'), ('j.ply', '.ply'),
+    ('k.dae', '.dae'), ('l.3ds', '.3ds'), ('m.3dm', None), ('n.gltf', None),
 ])
 def test_input_suffix(name, suffix):
     assert copy_core.input_suffix(name) == suffix
@@ -120,7 +122,8 @@ def test_validate_job_takes_step_and_refuses_the_rest():
     assert copy_core.validate_job(body, storage, callback)['filename'] == 'x.stp'
     with pytest.raises(Refused) as e:
         copy_core.validate_job({**body, 'filename': 'x.sldprt'}, storage, callback)
-    assert e.value.status == 422 and e.value.reason == 'not a STEP, IGES or BREP file'
+    assert e.value.status == 422 and e.value.reason == 'not a 3D file this worker copies'
+    assert copy_core.validate_job({**body, 'filename': 'scan.obj'}, storage, callback)['filename'] == 'scan.obj'
 
 
 def test_the_caps_are_the_specs():
@@ -129,6 +132,8 @@ def test_the_caps_are_the_specs():
     assert copy_core.READ_TIMEOUT_S == 720
     assert copy_core.BROWSER_TIMEOUT_S == 180
     assert copy_core.BROWSER_MAX_BYTES == 104_857_600
+    assert copy_core.MESH_TIMEOUT_S == 720
+    assert copy_core.MESH_HEAP_MB == 24576
 
 
 # --- the two subprocesses ---------------------------------------------------------------------
@@ -359,3 +364,91 @@ def test_a_file_over_the_browser_limit_goes_straight_to_the_ocp_reader(tmp_path,
     assert made == 'ocp'
     assert [name_of(c) for c in calls] == ['cad_read.py', 'build_glb.mjs']
     assert calls[1][2] == 'mesh'
+
+
+# --- the mesh route ---------------------------------------------------------------------------
+
+MESH = ('.obj', '.fbx', '.3mf', '.stl', '.ply', '.dae', '.3ds')
+COUNTS = '{"mode":"exact","triangles":72,"objects":1,"materials":1,"textures":0,"morphed":0,"missingImages":0,"droppedAttributes":0,"glbBytes":4000,"seconds":0.5,"peakRssGiB":0.2}\n'
+
+
+def mesh_runner(rc=0, write_glb=GLB, calls=None, stdout=COUNTS):
+    """A fake subprocess.run for build_mesh.mjs: rc 0 writes the GLB and prints the counts line;
+    'timeout' raises."""
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append((cmd, kw))
+        if rc == 'timeout':
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw.get('timeout'))
+        r = R(rc)
+        if rc == 0:
+            if write_glb is not None:
+                Path(cmd[-1]).write_bytes(write_glb)
+            r.stdout = stdout
+        return r
+    return run
+
+
+@pytest.mark.parametrize('suffix', MESH)
+def test_a_mesh_file_goes_to_build_mesh_and_nothing_else(tmp_path, suffix):
+    calls = []
+    src, glb = tmp_path / ('input' + suffix), tmp_path / 'copy.glb'
+    assert copy_core.convert(src, tmp_path, glb, run=mesh_runner(calls=calls)) == 'mesh'
+    assert len(calls) == 1
+    cmd, kw = calls[0]
+    assert cmd == ['node', '--max-old-space-size=24576', str(copy_core.MESH_SCRIPT), suffix[1:], str(src), str(glb)]
+    assert kw['timeout'] == 720
+
+
+def test_a_big_mesh_file_is_never_given_to_the_browser_converter(tmp_path):
+    src = sized(tmp_path / 'input.obj', 300 * 1024 * 1024)
+    calls = []
+    copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=mesh_runner(calls=calls))
+    assert [c[0][2] for c in calls] == [str(copy_core.MESH_SCRIPT)]
+
+
+@pytest.mark.parametrize('rc,reason', [(2, 'unreadable'), (3, 'no displayable geometry'), ('timeout', 'timeout')])
+def test_mesh_verdicts(tmp_path, rc, reason):
+    with pytest.raises(JobFailed, match=reason):
+        copy_core.convert(tmp_path / 'input.fbx', tmp_path, tmp_path / 'copy.glb', run=mesh_runner(rc=rc))
+
+
+@pytest.mark.parametrize('rc', [1, -9, 64, 137])
+def test_a_mesh_build_that_crashes_is_transient(tmp_path, rc):
+    with pytest.raises(RuntimeError) as e:
+        copy_core.convert(tmp_path / 'input.stl', tmp_path, tmp_path / 'copy.glb', run=mesh_runner(rc=rc))
+    assert not isinstance(e.value, JobFailed)
+
+
+def test_a_mesh_copy_that_is_not_a_glb_is_a_verdict(tmp_path):
+    with pytest.raises(JobFailed, match='bad_glb'):
+        copy_core.convert(tmp_path / 'input.ply', tmp_path, tmp_path / 'copy.glb', run=mesh_runner(write_glb=b'nope'))
+
+
+def test_mesh_counts_keep_numbers_and_the_mode_only():
+    line = '{"mode":"merged","triangles":5,"name":"secret-part-name","seconds":1.5,"flag":true}\n'
+    assert copy_core.mesh_counts(line) == {'mode': 'merged', 'triangles': 5, 'seconds': 1.5}
+    assert copy_core.mesh_counts('noise\n' + line) == {'mode': 'merged', 'triangles': 5, 'seconds': 1.5}
+    assert copy_core.mesh_counts('{"mode":"secret"}') == {}
+    assert copy_core.mesh_counts('not json') == {}
+    assert copy_core.mesh_counts('') == {}
+
+
+def test_the_mesh_route_logs_counts_and_no_names(tmp_path, capsys):
+    secret = '{"mode":"exact","triangles":72,"name":"secret-part-name"}\n'
+    counts = copy_core.run_mesh(tmp_path / 'input.obj', tmp_path / 'copy.glb', run=mesh_runner(stdout=secret))
+    out = capsys.readouterr().out
+    assert counts == {'mode': 'exact', 'triangles': 72}
+    assert out == 'copy-worker: mesh copy {"mode": "exact", "triangles": 72}\n'
+
+
+def test_a_mesh_job_is_saved_under_its_suffix(server, tmp_path):
+    seen = []
+
+    def convert(src, workdir, glb):
+        seen.append(src.name)
+        glb.write_bytes(GLB)
+        return 'mesh'
+
+    payload = copy_core.process_job(job(server, filename='Scan.OBJ'), tmp_path, convert=convert, sleep=lambda s: None)
+    assert seen == ['input.obj'] and payload['ok'] is True

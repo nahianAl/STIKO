@@ -1,7 +1,8 @@
-"""Stiko copy worker on Modal: STEP / IGES / BREP files -> their viewing copy (GLB), on CPUs.
+"""Stiko copy worker on Modal: 3D files -> their viewing copy (GLB), on CPUs.
 
 Spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md. The NVIDIA CAD worker
 (cad-worker/, app stiko-cad-worker) is a separate app; nothing here touches it.
+Mesh files (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS): docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md.
 
 Deploy (from the repo root):    modal deploy copy-worker/app.py
 Fidelity gate (ephemeral app):  modal run copy-worker/app.py::fidelity --samples DIR --out DIR [--ocp-only]
@@ -42,12 +43,20 @@ copy_image = (
         f'curl -fsSL https://nodejs.org/dist/{NODE}/node-{NODE}-linux-x64.tar.xz | tar -xJ -C /opt',
         f'ln -s {NODE_DIR}/bin/node /usr/local/bin/node',
         f'mkdir -p {APP_DIR} && echo \'{{"type":"module","private":true}}\' > {APP_DIR}/package.json',
-        f'cd {APP_DIR} && {NODE_DIR}/bin/npm install --no-audit --no-fund @gltf-transform/core@4.4.2 three@0.169.0 occt-import-js@0.0.23',
+        f'cd {APP_DIR} && {NODE_DIR}/bin/npm install --no-audit --no-fund @gltf-transform/core@4.4.2 '
+        '@gltf-transform/extensions@4.4.2 @gltf-transform/functions@4.4.2 meshoptimizer@1.0.1 fflate@0.8.2 '
+        'linkedom@0.18.15 three@0.169.0 occt-import-js@0.0.23',
     )
     .uv_pip_install('cadquery-ocp==8.0.1.1.0', 'numpy==2.5.5')
     .add_local_file(REPO / 'lib' / 'model' / 'stepToGlb.ts', f'{APP_DIR}/lib/model/stepToGlb.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'stepWireframe.ts', f'{APP_DIR}/lib/model/stepWireframe.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'partTree.ts', f'{APP_DIR}/lib/model/partTree.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'meshCopy.ts', f'{APP_DIR}/lib/model/meshCopy.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'buildEdges.ts', f'{APP_DIR}/lib/model/buildEdges.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'upAxis.ts', f'{APP_DIR}/lib/model/upAxis.ts')
+    # The mesh route, without its tests, generators or local node_modules (the image installs its own).
+    .add_local_dir(HERE / 'mesh', f'{WORK}/mesh',
+                   ignore=lambda p: bool(p.parts) and p.parts[0] in ('tests', 'gen', 'node_modules'))
     .add_local_file(HERE / 'build_glb.mjs', f'{WORK}/build_glb.mjs')
     .add_local_file(HERE / 'cad_read.py', f'{WORK}/cad_read.py')
     .add_local_file(HERE / 'copy_core.py', f'{WORK}/copy_core.py')
@@ -76,6 +85,7 @@ def _core():
 # counting the download, so a file that needs every phase's full limit is killed by Modal at 1500 s.
 # That counts as transient: nothing is reported, the claim goes stale at 30 minutes (lib/serverCopy.ts),
 # the next open retries, and the file is given up after 3 attempts. A whole-job deadline is planned for 2b.
+# The mesh route has two phases: build_mesh.mjs (720 s) and the PUT (600 s), 1320 s plus the download.
 # Untrusted native parsing (OpenCascade): one container per job, so nothing is reused across customers,
 # and no access to the Modal workspace.
 @app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500, retries=0, max_containers=4,
@@ -126,11 +136,12 @@ async def start(request: 'fastapi.Request'):
               restrict_modal_access=True, single_use_containers=True)
 def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
     """The fidelity gate only: the same conversion as copy_job, on bytes, with no storage or callback.
-    use_browser=False forces the OCP route, so the gate can check it too. 'path' says which route made the copy."""
+    use_browser=False forces the OCP route, so the gate can check it too. A mesh file always takes the mesh
+    route. 'path' says which route made the copy."""
     copy_core = _core()
     suffix = copy_core.input_suffix(name)
     if suffix is None:
-        return {'name': name, 'error': 'not a STEP, IGES or BREP file'}
+        return {'name': name, 'error': 'not a 3D file this worker copies'}
     with tempfile.TemporaryDirectory() as d:
         src, glb = Path(d) / ('input' + suffix), Path(d) / 'copy.glb'
         src.write_bytes(data)
@@ -144,7 +155,7 @@ def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
 
 @app.local_entrypoint()
 def fidelity(samples: str, out: str, ocp_only: bool = False):
-    """Copies every STEP / IGES / BREP file directly in `samples` to out/<name>.glb, for copy-worker/fidelity.mjs.
+    """Copies every file the worker takes directly in `samples` to out/<name>.glb (STEP / IGES / BREP for copy-worker/fidelity.mjs, mesh files for copy-worker/mesh/compare_copy.mjs).
     --ocp-only skips the browser's converter, to check the OCP route on the same files."""
     sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
     import copy_core
