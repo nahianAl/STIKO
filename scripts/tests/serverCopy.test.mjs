@@ -2,22 +2,60 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   COPY_CLAIM_STALE_MS, COPY_MAX_ATTEMPTS, COPY_POLL_INTERVAL_MS, COPY_WAIT_LIMIT_MS, LARGE_COPY_WAIT_LIMIT_MS,
-  copyCapLikePattern, copyClaimDecision, copyClaimId, copyExpected, copyMonthlyCap, copyPollStep,
-  isCopyClaimId, isServerCopyFilename, parseServerCopyFormats, serverCopyEnabled, serverCopyFormatOf,
-  serverCopyKey, skipsBrowser,
+  MESH_COPY_FORMATS, SERVER_COPY_FORMAT_ORDER,
+  copyCapLikePattern, copyClaimDecision, copyClaimId, copyExpected, copyFamilyOf, copyMonthlyCap, copyPollStep,
+  isCopyClaimId, isServerCopyFilename, noCopyOutcome, parseServerCopyFormats, serverCopyEnabled, serverCopyFormatOf,
+  serverCopyKey, skipsBrowser, wantsServerCopy,
 } from '../../lib/serverCopy.ts';
 
 const NOW = new Date('2026-12-13T10:00:00.000Z');
 const ago = (ms) => new Date(NOW.getTime() - ms);
 
-test('the formats are STEP, IGES and BREP, by extension', () => {
+test('the formats are STEP, IGES, BREP and the eight mesh formats, by extension', () => {
   for (const [name, format] of [
     ['a.STEP', 'step'], ['a.stp', 'step'], ['b.igs', 'iges'], ['b.IGES', 'iges'], ['c.brep', 'brep'],
-    ['d.glb', null], ['e.sldprt', null], ['x.constructor', null], ['noext', null],
+    ['m.obj', 'obj'], ['m.FBX', 'fbx'], ['m.3mf', '3mf'], ['m.stl', 'stl'], ['m.ply', 'ply'],
+    ['m.dae', 'dae'], ['m.3DS', '3ds'], ['m.3dm', '3dm'],
+    ['d.glb', null], ['d.gltf', null], ['e.sldprt', null], ['x.constructor', null], ['noext', null], ['.obj', null],
   ]) {
     assert.equal(serverCopyFormatOf(name), format, name);
     assert.equal(isServerCopyFilename(name), format !== null, name);
   }
+  assert.deepEqual([...MESH_COPY_FORMATS], ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm']);
+  assert.deepEqual([...SERVER_COPY_FORMAT_ORDER], ['step', 'iges', 'brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm']);
+});
+
+test('families: STEP, IGES and BREP are cad; the eight are mesh', () => {
+  for (const f of ['step', 'iges', 'brep']) assert.equal(copyFamilyOf(f), 'cad', f);
+  for (const f of MESH_COPY_FORMATS) assert.equal(copyFamilyOf(f), 'mesh', f);
+});
+
+test('a cad file wants a copy at every size; a mesh file only over 100 MiB', () => {
+  const MIB = 1024 * 1024;
+  for (const name of ['a.step', 'b.igs', 'c.brep']) {
+    assert.equal(wantsServerCopy(name, 1), true, name);
+    assert.equal(wantsServerCopy(name, 300 * MIB), true, name);
+  }
+  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds', 'm.3dm']) {
+    assert.equal(wantsServerCopy(name, 100 * MIB), false, name);
+    assert.equal(wantsServerCopy(name, 100 * MIB + 1), true, name);
+  }
+  for (const name of ['d.glb', 'e.sldprt', 'f.pdf']) assert.equal(wantsServerCopy(name, 300 * MIB), false, name);
+});
+
+test('no copy coming: cad files fail; mesh files open in the browser unless their copy failed for good', () => {
+  const failed = { conversionStatus: 'failed', convertedStorageKey: null };
+  const capped = { conversionStatus: null, convertedStorageKey: null, reason: 'capped' };
+  const disabled = { conversionStatus: null, convertedStorageKey: null, reason: 'disabled' };
+  assert.equal(noCopyOutcome('a.step', true, failed), 'failed');
+  assert.equal(noCopyOutcome('a.step', false, disabled), 'failed');
+  assert.equal(noCopyOutcome('a.step', false, null), 'failed');
+  assert.equal(noCopyOutcome('m.obj', true, failed), 'failed');
+  assert.equal(noCopyOutcome('m.obj', true, capped), 'browser');
+  assert.equal(noCopyOutcome('m.obj', false, disabled), 'browser');
+  assert.equal(noCopyOutcome('m.obj', false, { conversionStatus: null, convertedStorageKey: null, reason: 'retry' }), 'browser');
+  assert.equal(noCopyOutcome('m.obj', false, null), 'browser');
+  assert.equal(noCopyOutcome('m.stl', false, failed), 'browser'); // not an answer from the route: no verdict
 });
 
 test('the switch is a lenient list of the canonical names; unset or empty is off', () => {
@@ -26,6 +64,8 @@ test('the switch is a lenient list of the canonical names; unset or empty is off
   assert.deepEqual(parseServerCopyFormats('step,iges,brep'), ['step', 'iges', 'brep']);
   assert.deepEqual(parseServerCopyFormats(' STEP ; brep | step '), ['step', 'brep']);
   assert.deepEqual(parseServerCopyFormats('stp,igs,catpart'), []);
+  assert.deepEqual(parseServerCopyFormats('obj, FBX;3mf|stl ply dae 3ds 3dm'), ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm']);
+  assert.deepEqual(parseServerCopyFormats('glb,gltf,rhino'), []);
   assert.equal(serverCopyEnabled('x.stp', 'step'), true);
   assert.equal(serverCopyEnabled('x.igs', 'step'), false);
   assert.equal(serverCopyEnabled('x.step', undefined), false);
@@ -100,8 +140,13 @@ test('a STEP, IGES or BREP file over 100 MB with no copy skips the browser, whet
       assert.equal(skipsBrowser(name, 100 * MIB, null), false, name);
       assert.equal(skipsBrowser(name, 300 * MIB, 'k.glb'), false, name);
     }
-    for (const name of ['d.glb', 'e.obj', 'f.pdf', 'g.sldprt']) {
+    for (const name of ['d.glb', 'f.pdf', 'g.sldprt']) {
       assert.equal(skipsBrowser(name, 300 * MIB, null), false, name);
+    }
+    for (const name of ['e.obj', 'e.stl', 'e.3mf', 'e.3dm']) {
+      assert.equal(skipsBrowser(name, 100 * MIB + 1, null), true, name);
+      assert.equal(skipsBrowser(name, 100 * MIB, null), false, name);
+      assert.equal(skipsBrowser(name, 300 * MIB, 'k.glb'), false, name);
     }
     process.env.SERVER_COPY_FORMATS = 'step';
     assert.equal(skipsBrowser('c.brep', 300 * MIB, null), true, 'brep with only step switched on');
