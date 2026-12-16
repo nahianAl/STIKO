@@ -44,8 +44,11 @@ Worker, Rhino), so Rhino files keep the 100 MB limit and open in the browser as 
   "Large files take a few minutes." (the 2b-A lines) and opens the copy when it lands; later opens load
   the stored copy.
 - **Over 100 MiB, no copy coming** (the format is switched off, the worker is not configured, or the
-  monthly cap is used up): the viewer opens the original in the browser, exactly as today. This is what
-  happens to files uploaded before the 100 MB limit (2026-12-01), such as a 217 MB Rhino file in
+  monthly cap is used up): the viewer opens the original in the browser, exactly as today, up to 210 MiB
+  (`BROWSER_FALLBACK_MAX_BYTES`, the "200 MB" rule: about 200 MiB opens in a browser, slowly; bigger files
+  freeze or crash the tab). Above 210 MiB it shows the failure view below. The exception: a format that is
+  switched off (the start route answers `disabled`) opens in the browser at any size, as today. This is
+  what happens to files uploaded before the 100 MB limit (2026-12-01), such as a 217 MB Rhino file in
   production, when their format is off.
 - **Over 100 MiB, copy failed:** the failure view, as for STEP: "This model is too large to open in the
   browser, and Stiko couldn't prepare a viewing copy." / "Try opening it again later, or download it."
@@ -110,10 +113,11 @@ Out:
 
 - **Which files wait.** `useServerCopy` starts only for files that `wantsServerCopy`. A mesh-family file
   over 100 MiB with no copy is skipped by the browser (the 2b-A path).
-- **No copy coming.** For a mesh-family file, an answer that no copy is coming (`disabled`,
-  `not-configured`, `capped`, or a start request that fails outright) opens the original in the browser
-  as today, instead of the failure view. A `failed` copy shows the failure view. STEP / IGES / BREP keep
-  2b-A's behaviour.
+- **No copy coming.** For a mesh-family file, `noCopyOutcome(filename, fileSize, ok, body)` decides. A
+  `disabled` answer opens the original in the browser at any size, as today. Any other answer that no copy
+  is coming (`not-configured`, `capped`, `retry`, or a start request that fails outright) opens it in the
+  browser only up to `BROWSER_FALLBACK_MAX_BYTES` (210 MiB) and shows the failure view above that. A
+  `failed` copy shows the failure view at any size. STEP / IGES / BREP keep 2b-A's behaviour.
 - **Opening a copy.** The copy is a GLB with `EXT_meshopt_compression`; `GLTFLoader` gets three's meshopt
   decoder. The copy describes itself in glTF extras, layout v1, read and written only through
   `lib/model/meshCopy.ts`:
