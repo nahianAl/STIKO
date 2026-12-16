@@ -73,6 +73,71 @@ test('both modes: a turned part under an unevenly scaled parent keeps its sheare
   }
 });
 
+// A part scaled to nothing, or flat along one axis, has a singular world matrix. flatten would split it into a
+// NaN rotation and join would write NaN positions, and the viewer's <Center precise> would then put the whole
+// model at NaN. Such a part is written in world space instead, where it draws as the original does.
+test('both modes: a part scaled to nothing or flat draws as the original does, and no position is NaN', async () => {
+  const cases = [
+    ['scaled to nothing', (part) => part.scale.set(0, 0, 0)],
+    ['flat', (part) => part.scale.set(1, 0, 1)],
+    ['flat and turned', (part) => { part.scale.set(1, 0, 1); part.rotation.set(0.3, 0.2, 0.1); }],
+  ];
+  for (const [name, flatten] of cases) {
+    for (const [maxExactTriangles, mode, tolerance] of [[undefined, 'exact', 1e-7], [0, 'merged', 1e-6]]) {
+      const root = new THREE.Group();
+      const material = new THREE.MeshStandardMaterial();
+      const whole = new THREE.Mesh(new THREE.BoxGeometry(), material);
+      const part = new THREE.Mesh(new THREE.BoxGeometry(), material);
+      part.position.set(5, 0, 0);
+      flatten(part);
+      root.add(whole, part);
+      const copy = await sceneToCopy(root, { of: 'fbx', maxExactTriangles });
+      assert.equal(copy.mode, mode, name);
+      const loaded = await loadCopy(copy.glb);
+      let numbers = 0;
+      let notNumbers = 0;
+      loaded.scene.traverse((o) => {
+        for (const attribute of Object.values(o.geometry?.attributes ?? {})) {
+          for (const x of attribute.array) Number.isFinite(x) ? numbers++ : notNumbers++;
+        }
+      });
+      assert.ok(numbers > 0, `${name}, ${mode}: the copy has geometry`);
+      assert.equal(notNumbers, 0, `${name}, ${mode}: no NaN or infinite value in any attribute`);
+      const box = new THREE.Box3().setFromObject(loaded.scene);
+      assert.ok(box.min.toArray().concat(box.max.toArray()).every(Number.isFinite), `${name}, ${mode}: a finite bounding box`);
+      const tol = tolerance * worldSize(root);
+      assert.deepEqual(await primitiveMismatches(root, loaded.scene, tol), { original: 0, copy: 0 }, `${name}, ${mode}`);
+    }
+  }
+});
+
+// Baking the whole world matrix into float32 positions rounds at the scale of the world coordinates: a model
+// 1e5 from the origin would lose about 0.01 per vertex. The part's own shape goes into its geometry; the
+// translation goes on its node.
+test('merged: a sheared part far from the origin keeps its shape to the gate’s tolerance', async () => {
+  for (const offset of [0, 1e3, 1e5]) {
+    const root = new THREE.Group();
+    const site = new THREE.Group();
+    site.position.set(offset, 0, offset);
+    const parent = new THREE.Group();
+    parent.scale.set(1, 1, 3); // the turned parts below are drawn sheared
+    const material = new THREE.MeshStandardMaterial();
+    for (let i = 0; i < 6; i++) {
+      const part = new THREE.Mesh(new THREE.TorusGeometry(1, 0.3, 8, 16), material);
+      part.position.set(i * 3, 0, 0);
+      part.rotation.set(0.4, 0.3 + i * 0.1, 0);
+      parent.add(part);
+    }
+    site.add(parent);
+    root.add(site);
+    const copy = await sceneToCopy(root, { of: 'fbx', maxExactTriangles: 0 });
+    assert.equal(copy.mode, 'merged');
+    const loaded = await loadCopy(copy.glb);
+    const tol = 1e-6 * worldSize(root);
+    assert.deepEqual(await primitiveMismatches(root, loaded.scene, tol), { original: 0, copy: 0 }, `offset ${offset}`);
+  }
+});
+
 test('the comparison sees a moved triangle and a missing one, and allows rounding', async () => {
   const make = (shift, drop = false, flip = false) => {
     const positions = [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0];

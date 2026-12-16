@@ -7,9 +7,10 @@
 //          then reorder.
 //          Line strips and loops are written as segments: joined strips would need primitive restart,
 //          which GLTFLoader refuses. Hidden flags travel on placeholder materials, as join merges nodes.
-//          A part drawn sheared (turned under an unevenly scaled parent) is written in world space on a
-//          node of its own: a glTF node holds only translation, rotation and scale, so flatten would
-//          drop the shear.
+//          A part drawn sheared (turned under an unevenly scaled parent) or flattened (a scale of 0) is
+//          written in world orientation and scale on a node of its own that holds its world translation:
+//          a glTF node holds only translation, rotation and scale, so flatten would drop the shear or
+//          make a NaN rotation. The translation stays on the node, so far-away parts keep their float32 precision.
 // Both are compressed losslessly: EXT_meshopt_compression on the original floats, no quantization.
 // Images are the original bytes. Names stay in the copy (it is the customer's own file); none are logged.
 import { Document, NodeIO, PropertyType } from '@gltf-transform/core';
@@ -136,11 +137,16 @@ function inTree(object, root) {
 // translation, rotation and scale would drop is then far under the copy's 1e-6 × size tolerance.
 const SHEAR_TOLERANCE = 1e-9;
 
-/** Can a glTF node's translation, rotation and scale hold this matrix: are its axes at right angles? */
+/**
+ * Can a glTF node's translation, rotation and scale hold this matrix: are its axes at right angles, and
+ * has each one a length? A flattened axis (a scale of 0) has no direction: flatten would decompose the
+ * matrix into a NaN rotation, so such a part is written in world space as well.
+ */
 function holdsAsTRS(matrix) {
   const e = matrix.elements;
   const axes = [[e[0], e[1], e[2]], [e[4], e[5], e[6]], [e[8], e[9], e[10]]];
   const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  if (axes.some((a) => dot(a, a) === 0)) return false;
   for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) {
     const limit = SHEAR_TOLERANCE * Math.sqrt(dot(axes[i], axes[i]) * dot(axes[j], axes[j]));
     if (Math.abs(dot(axes[i], axes[j])) > limit) return false;
@@ -148,14 +154,22 @@ function holdsAsTRS(matrix) {
   return true;
 }
 
+/** A drawable's world matrix without its translation: what goes into its geometry (the node carries the translation). */
+function worldShape(object) {
+  return object.matrixWorld.clone().setPosition(0, 0, 0);
+}
+
 /**
- * A copy of a drawable's geometry in world space, as three draws it: three's own applyMatrix4 (positions
- * through the world matrix, normals through its normal matrix, tangents as directions). Three turns a
- * mirrored mesh's front faces; here its triangles are wound the other way instead, as join does.
+ * A copy of a drawable's geometry in world orientation and scale, as three draws it: three's own
+ * applyMatrix4 (positions through the matrix, normals through its normal matrix, tangents as directions),
+ * with the world translation left out. Float32 positions round at the size of their own values, so a part
+ * kept around its own origin stays exact however far from the origin it sits; its node holds the
+ * translation. Three turns a mirrored mesh's front faces; here its triangles are wound the other way
+ * instead, as join does.
  */
 function worldGeometry(object) {
   const g = object.geometry.clone();
-  g.applyMatrix4(object.matrixWorld);
+  g.applyMatrix4(worldShape(object));
   if (object.isMesh && object.matrixWorld.determinant() < 0) {
     const count = g.index ? g.index.count : g.attributes.position.count;
     const index = new Uint32Array(count);
@@ -343,7 +357,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
   });
   const fresh = new Map(); // class → a new instance, for recordProps
   const freshOf = (Class) => fresh.get(Class) ?? fresh.set(Class, new Class()).get(Class);
-  const worldNodes = []; // merged copies: sheared parts, in world space, for the top of the scene
+  const worldNodes = []; // merged copies: sheared or flattened parts, in world orientation and scale, for the top of the scene
 
   function node(object, hiddenAbove) {
     const hidden = hiddenAbove || !object.visible;
@@ -375,10 +389,13 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
       const mesh = mergedMesh(object, object.geometry, kind, hidden);
       if (mesh) n.setMesh(mesh);
     } else if (kind) {
-      // Drawn sheared: flatten would set this node's world matrix as a translation, rotation and scale,
-      // dropping the shear. The part goes in world space on a node of its own; n still holds its children.
+      // Drawn sheared or flattened: flatten would set this node's world matrix as a translation, rotation
+      // and scale, dropping the shear or making a NaN rotation. The part goes in world orientation and scale
+      // on a node of its own, which holds the world translation; n still holds its children.
       const mesh = mergedMesh(object, worldGeometry(object), kind, hidden);
-      if (mesh) worldNodes.push(doc.createNode(object.name || '').setMesh(mesh));
+      if (mesh) {
+        worldNodes.push(doc.createNode(object.name || '').setTranslation(new THREE.Vector3().setFromMatrixPosition(object.matrixWorld).toArray()).setMesh(mesh));
+      }
     }
     if (Object.keys(extras).length) n.setExtras(extras);
     for (const child of object.children) n.addChild(node(child, hidden));
