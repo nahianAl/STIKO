@@ -6,7 +6,7 @@ const PNG_1X1 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8B
 export const pngBytes = () => Buffer.from(PNG_1X1, 'base64');
 export const pngDataUrl = () => `data:image/png;base64,${PNG_1X1}`;
 
-/** A twisted ring: 36 points, 72 triangles, every coordinate exact in float32. */
+/** A twisted ring: 36 points, 48 triangles, every coordinate exact in float32. */
 export function ring(n = 12) {
   const v = [];
   const f = [];

@@ -1,0 +1,129 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { THREE, withLocalNames } from '../three_env.mjs';
+import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
+import { sceneToCopy } from '../scene_to_glb.mjs';
+import { loadCopy } from '../load_copy.mjs';
+import { readMesh } from '../read_mesh.mjs';
+import { primitiveMismatches, sceneSummary, worldSize } from '../describe.mjs';
+import { meshCopyGeometry, meshCopyInfo } from '../../../lib/model/meshCopy.ts';
+import { Z_UP_TO_Y_UP_X_ROTATION } from '../../../lib/model/upAxis.ts';
+import { richScene } from './scene_fixture.mjs';
+import * as fixtures from './fixtures.mjs';
+
+console.warn = console.info = () => {};
+const dir = mkdtempSync(join(tmpdir(), 'mesh-write-'));
+const lightsAndCameras = (summary) => summary.filter((o) => o.props && !o.attributes);
+const glbJson = (glb) => {
+  const b = Buffer.from(glb.buffer, glb.byteOffset, glb.byteLength);
+  return JSON.parse(b.subarray(20, 20 + b.readUInt32LE(12)).toString('utf8'));
+};
+
+test('exact: the copy restores to the scene the loader built', async () => {
+  const root = richScene();
+  const copy = await sceneToCopy(root, { of: 'fbx' });
+  assert.equal(copy.mode, 'exact');
+  assert.equal(copy.missingImages, 0);
+  const loaded = await loadCopy(copy.glb);
+  assert.equal(meshCopyInfo(loaded.scene).of, 'fbx');
+  assert.deepEqual(await sceneSummary(loaded.scene.children[0]), await sceneSummary(root));
+});
+
+// A merged copy writes line strips and loops as plain segments (joining strips would need
+// KHR_mesh_primitive_restart, which GLTFLoader refuses); they draw the same, so the hashes treat them alike.
+test('merged: the same triangles, segments and points, materials and hidden flags; lights stay', async () => {
+  const root = richScene();
+  const copy = await sceneToCopy(root, { of: 'fbx', maxExactTriangles: 0 });
+  assert.equal(copy.mode, 'merged');
+  const loaded = await loadCopy(copy.glb);
+  const tol = 1e-6 * worldSize(root);
+  assert.deepEqual(await primitiveMismatches(root, loaded.scene, tol), { original: 0, copy: 0 });
+  assert.deepEqual(lightsAndCameras(await sceneSummary(loaded.scene)), lightsAndCameras(await sceneSummary(root)));
+});
+
+test('the comparison sees a moved triangle and a missing one, and allows rounding', async () => {
+  const make = (shift, drop = false, flip = false) => {
+    const positions = [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0];
+    positions[3] += shift;
+    const kept = drop ? positions.slice(0, 9) : positions;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(kept, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(kept.map((_, k) => (k % 3 === 2 ? (flip ? -1 : 1) : 0)), 3));
+    return new THREE.Mesh(g, new THREE.MeshBasicMaterial());
+  };
+  const tol = 1e-5;
+  assert.deepEqual(await primitiveMismatches(make(0), make(tol / 2), tol), { original: 0, copy: 0 });
+  assert.deepEqual(await primitiveMismatches(make(0), make(tol * 4), tol), { original: 1, copy: 1 });
+  assert.deepEqual(await primitiveMismatches(make(0), make(0, true), tol), { original: 1, copy: 0 });
+  // Normals: compared unless switched off (STL copies drop theirs on purpose).
+  assert.deepEqual(await primitiveMismatches(make(0), make(0, false, true), tol), { original: 2, copy: 2 });
+  assert.deepEqual(await primitiveMismatches(make(0), make(0, false, true), tol, { normals: false }), { original: 0, copy: 0 });
+});
+
+test('a skinned mesh is copied in the pose it is drawn in', async () => {
+  const root = richScene();
+  root.updateMatrixWorld(true);
+  const skin = root.getObjectByName('skinned');
+  const v = new THREE.Vector3();
+  const expected = [];
+  for (let i = 0; i < skin.geometry.attributes.position.count; i++) {
+    expected.push(...skin.applyBoneTransform(i, v.fromBufferAttribute(skin.geometry.attributes.position, i)).toArray().map(Math.fround));
+  }
+  const loaded = await loadCopy((await sceneToCopy(root, { of: 'fbx' })).glb);
+  const baked = loaded.scene.getObjectByName('skinned');
+  assert.equal(baked.isSkinnedMesh, undefined);
+  assert.equal(baked.geometry.getAttribute('skinIndex'), undefined);
+  assert.deepEqual(Array.from(baked.geometry.attributes.position.array), expected);
+});
+
+test('3MF: the copy carries the viewer’s upright turn', async () => {
+  const src = join(dir, 'a.3mf');
+  writeFileSync(src, fixtures.threeMf());
+  const read = await readMesh(src, '3mf');
+  const loaded = await loadCopy((await sceneToCopy(read.root, { of: '3mf', zUp: read.zUp })).glb);
+  const reference = withLocalNames(() => new ThreeMFLoader().parse(new Uint8Array(fixtures.threeMf()).buffer));
+  reference.rotation.x = Z_UP_TO_Y_UP_X_ROTATION; // what ModelViewerInner does to a 3MF original
+  // Under an identity parent, as the copy's root is under GLTFLoader's scene: multiplying by it turns the
+  // turn's -0 matrix entries into 0, which deepEqual tells apart.
+  new THREE.Group().add(reference);
+  // GLTFLoader rebuilds the angle from the stored quaternion, so it is equal only to rounding; the
+  // matrices compared below come from the same quaternion and are exact.
+  assert.ok(Math.abs(loaded.scene.children[0].rotation.x - Z_UP_TO_Y_UP_X_ROTATION) < 1e-12);
+  assert.deepEqual(await sceneSummary(loaded.scene.children[0]), await sceneSummary(reference));
+});
+
+test('STL and PLY copies hold one mesh and no material records', async () => {
+  for (const [format, data] of [['stl', fixtures.stlBinary()], ['ply', fixtures.plyBinary()]]) {
+    const src = join(dir, `a.${format}`);
+    writeFileSync(src, data);
+    const read = await readMesh(src, format);
+    const copy = await sceneToCopy(read.root, { of: format, defaultMaterial: read.defaultMaterial });
+    const loaded = await loadCopy(copy.glb);
+    const info = meshCopyInfo(loaded.scene);
+    assert.deepEqual([info.of, info.materials.length, info.textures.length], [format, 0, 0], format);
+    const geometry = meshCopyGeometry(loaded.scene);
+    assert.equal(geometry.hasAttribute('normal'), format === 'ply', format);
+    assert.deepEqual(Array.from(geometry.attributes.position.array), Array.from(read.root.geometry.attributes.position.array), format);
+  }
+});
+
+test('an image that never reached the loader is recorded as none, and counted', async () => {
+  const lost = new THREE.TextureLoader().load('next-to-the-file.png');
+  const root = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshPhongMaterial({ map: lost }));
+  const copy = await sceneToCopy(root, { of: 'obj' });
+  assert.equal(copy.missingImages, 1);
+  const info = meshCopyInfo((await loadCopy(copy.glb)).scene);
+  assert.deepEqual([info.textures[0].kind, info.textures[0].image], ['none', null]);
+});
+
+test('lossless meshopt compression, no quantization, one image per source', async () => {
+  const json = glbJson((await sceneToCopy(richScene(), { of: 'fbx' })).glb);
+  assert.ok(json.extensionsRequired.includes('EXT_meshopt_compression'));
+  assert.ok(!(json.extensionsUsed ?? []).includes('KHR_mesh_quantization'));
+  assert.equal(json.images.length, 2);
+  assert.equal(json.scenes[0].extras.stikoCopy.textures.length, 3);
+  assert.ok(!JSON.stringify(json.materials ?? []).includes('baseColorTexture'), 'no glTF material uses an image');
+});
