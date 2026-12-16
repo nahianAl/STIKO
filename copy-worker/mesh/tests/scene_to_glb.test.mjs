@@ -315,6 +315,102 @@ test('STL and PLY copies hold one mesh and no material records', async () => {
   }
 });
 
+// The viewer centres a model on the box of EVERY vertex (<Center precise> in ModelViewerInner: three's
+// Box3#setFromObject(…, true)), drawn or not, and stores pins, measurements and markup around that centre.
+// A merged copy's weld and join drop the vertices nothing draws, so the writer must keep that box.
+const centringBox = (object) => {
+  object.updateMatrixWorld(true);
+  return new THREE.Box3().setFromObject(object, true);
+};
+const boxOff = (a, b) => Math.max(...['x', 'y', 'z'].flatMap((k) => [Math.abs(a.min[k] - b.min[k]), Math.abs(a.max[k] - b.max[k])]));
+const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
+
+/**
+ * Turned and moved parts, each with vertices nothing draws, far off: a cube with an orphan; a part whose
+ * second group has no material (three draws nothing there); points with an orphan; and a hidden part.
+ */
+function undrawnScene() {
+  const root = new THREE.Group();
+  const parent = new THREE.Group();
+  parent.position.set(5, -2, 1);
+  parent.rotation.set(0.3, 0.5, 0.1);
+  root.add(parent);
+  const cube = new THREE.BufferGeometry();
+  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, [40, 3, -7]].flat(), 3));
+  cube.setIndex(CUBE_TRIANGLES);
+  parent.add(new THREE.Mesh(cube, new THREE.MeshStandardMaterial({ color: 0x3366cc })));
+  const slotted = new THREE.BufferGeometry();
+  slotted.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 2, 1, 0, 2, 0, 1, 2, -30, 0, 2, -30, 1, 2, -29, 0, 2], 3));
+  slotted.setIndex([0, 1, 2, 3, 4, 5]);
+  slotted.addGroup(0, 3, 0);
+  slotted.addGroup(3, 3, 1);
+  const part = new THREE.Mesh(slotted, [new THREE.MeshStandardMaterial({ color: 0x44aa44 }), undefined]);
+  part.rotation.set(0, 0.2, 0.7);
+  parent.add(part);
+  const dots = new THREE.BufferGeometry();
+  dots.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 3, 1, 0, 3, 0, 1, 3, 0, 25, 3], 3));
+  dots.setIndex([0, 1, 2]);
+  root.add(new THREE.Points(dots, new THREE.PointsMaterial({ size: 0.1 })));
+  const hidden = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+  hidden.position.set(0, -12, 0);
+  hidden.visible = false;
+  root.add(hidden);
+  return root;
+}
+
+test('both modes: the copy keeps the box the viewer centres on, vertices nothing draws included', async () => {
+  // A PLY cube and a vertex no face uses, at x = 50: the viewer draws the copy's one geometry (meshCopyGeometry).
+  const src = join(dir, 'orphan.ply');
+  const v = [...CUBE, [50, 0, 0]];
+  const faces = Array.from({ length: 12 }, (_, t) => `3 ${CUBE_TRIANGLES.slice(3 * t, 3 * t + 3).join(' ')}`);
+  writeFileSync(src, `ply\nformat ascii 1.0\nelement vertex ${v.length}\nproperty float x\nproperty float y\nproperty float z\nelement face 12\nproperty list uchar int vertex_indices\nend_header\n${v.map((p) => p.join(' ')).join('\n')}\n${faces.join('\n')}\n`);
+  for (const max of [undefined, 0]) {
+    const read = await readMesh(src, 'ply');
+    const original = centringBox(new THREE.Mesh(read.root.geometry));
+    const copy = await sceneToCopy(read.root, { of: 'ply', defaultMaterial: true, maxExactTriangles: max });
+    const box = centringBox(new THREE.Mesh(meshCopyGeometry((await loadCopy(copy.glb)).scene)));
+    assert.deepEqual(box.getCenter(new THREE.Vector3()).toArray(), [25, 0.5, 0.5], `${copy.mode}: the centre`);
+    assert.equal(boxOff(box, original), 0, copy.mode);
+  }
+  // Any other format: the whole scene, as GLTFLoader builds it, under turned and moved nodes; stood upright too.
+  for (const zUp of [false, true]) {
+    for (const max of [undefined, 0]) {
+      const original = undrawnScene();
+      if (zUp) original.rotation.x = Z_UP_TO_Y_UP_X_ROTATION;
+      const expected = centringBox(new THREE.Group().add(original));
+      const size = expected.getSize(new THREE.Vector3()).length();
+      const copy = await sceneToCopy(undrawnScene(), { of: zUp ? '3mf' : 'fbx', zUp, maxExactTriangles: max });
+      const loaded = await loadCopy(copy.glb);
+      const off = boxOff(centringBox(loaded.scene), expected);
+      assert.ok(off <= (copy.mode === 'merged' ? 1e-6 : 1e-7) * size, `${copy.mode}, zUp ${zUp}: off by ${off} of ${size}`);
+      // What the copy adds is drawn by nothing: the same triangles, segments and points.
+      assert.deepEqual(await primitiveMismatches(original, loaded.scene, 1e-6 * size), { original: 0, copy: 0 }, `${copy.mode}, zUp ${zUp}`);
+    }
+  }
+  // Unindexed points alone, whose second range no material draws: the merged copy leaves that range out, and
+  // its points (indexed by join) keep the corner as a vertex their index never names.
+  const points = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 30], 3));
+    g.addGroup(0, 3, 0);
+    g.addGroup(3, 1, 1);
+    const root = new THREE.Group();
+    root.add(new THREE.Points(g, [new THREE.PointsMaterial({ size: 0.1 }), undefined]));
+    return root;
+  };
+  // Points have no triangles, so only a budget under 0 makes their copy merged.
+  for (const [mode, max] of [['exact', undefined], ['merged', -1]]) {
+    const original = points();
+    const expected = centringBox(original);
+    const copy = await sceneToCopy(points(), { of: 'fbx', maxExactTriangles: max });
+    assert.equal(copy.mode, mode);
+    const loaded = await loadCopy(copy.glb);
+    assert.equal(boxOff(centringBox(loaded.scene), expected), 0, `points, ${mode}`);
+    assert.deepEqual(await primitiveMismatches(original, loaded.scene, 1e-6), { original: 0, copy: 0 }, `points, ${mode}`);
+  }
+});
+
 test('an image that never reached the loader is recorded as none, and counted', async () => {
   const lost = new THREE.TextureLoader().load('next-to-the-file.png');
   const root = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshPhongMaterial({ map: lost }));

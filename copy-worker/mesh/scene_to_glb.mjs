@@ -4,7 +4,8 @@
 //          reordered, so Stiko's crease edges and clicks see exactly what they see on the original.
 //   merged (above): one primitive per drawn group, then dedup, flatten, weld and join (the steps of
 //          optimizeGlb's unsegmented mode, kept linear by fastDedup, unshareAccessors and unshareMeshes),
-//          then reorder.
+//          then reorder; then the corners of the box the viewer centres on, where weld and join dropped
+//          the vertices that held it (keepCentringBox).
 //          Line strips and loops are written as segments: joined strips would need primitive restart,
 //          which GLTFLoader refuses. Hidden flags travel on placeholder materials, as join merges nodes.
 //          A part drawn sheared (turned under an unevenly scaled parent) or flattened (a scale of 0) is
@@ -207,6 +208,69 @@ function exactNodeTransforms(doc, json) {
   });
 }
 
+/**
+ * The viewer centres a model on the box of EVERY vertex, drawn or not, hidden or not: <Center precise> in
+ * ModelViewerInner is three's Box3#setFromObject(…, true). Pins, measurements and markup are stored around
+ * that centre. A merged copy's weld and join keep only the vertices something draws, so an orphan (real PLY,
+ * 3MF and 3DS files have them) or a range no material draws is dropped, and the box can shrink.
+ *
+ * This measures the copy's box as the viewer will (GLTFLoader's nodes, composed as three composes them; for
+ * STL and PLY only the one geometry it draws, meshCopyGeometry, untransformed), and where it falls short of
+ * `box`, the original's, appends the missing corner (box.min, box.max, or both) to one indexed primitive as
+ * a vertex its index never names, so nothing draws it. Its other attributes repeat the primitive's first
+ * vertex: valid values, used by nothing. Returns how many vertices it appended.
+ */
+function keepCentringBox(doc, box, single) {
+  if (box.isEmpty()) return 0;
+  const parts = []; // [primitive, world matrix], in the order GLTFLoader's scene holds them
+  const value = (v, unit) => (v.every(Number.isFinite) ? v : unit); // exactNodeTransforms leaves a NaN out
+  const visit = (node, parent) => {
+    const world = new THREE.Matrix4().compose(
+      new THREE.Vector3().fromArray(value(node.getTranslation(), [0, 0, 0])),
+      new THREE.Quaternion().fromArray(value(node.getRotation(), [0, 0, 0, 1])),
+      new THREE.Vector3().fromArray(value(node.getScale(), [1, 1, 1])),
+    ).premultiply(parent);
+    for (const primitive of node.getMesh()?.listPrimitives() ?? []) if (primitive.getAttribute('POSITION')) parts.push([primitive, world]);
+    for (const child of node.listChildren()) visit(child, world);
+  };
+  for (const node of doc.getRoot().getDefaultScene().listChildren()) visit(node, new THREE.Matrix4());
+  // GLTFLoader makes a Mesh of a TRIANGLES, TRIANGLE_STRIP or TRIANGLE_FAN primitive.
+  const measured = single ? parts.filter(([p]) => p.getMode() >= 4).slice(0, 1).map(([p]) => [p, new THREE.Matrix4()]) : parts;
+  const have = new THREE.Box3();
+  const point = new THREE.Vector3();
+  const element = [0, 0, 0];
+  for (const [primitive, world] of measured) {
+    const position = primitive.getAttribute('POSITION');
+    for (let i = 0, n = position.getCount(); i < n; i++) have.expandByPoint(point.fromArray(position.getElement(i, element)).applyMatrix4(world));
+  }
+  const axes = ['x', 'y', 'z'];
+  const corners = [];
+  if (axes.some((k) => have.min[k] > box.min[k])) corners.push(box.min);
+  if (axes.some((k) => have.max[k] < box.max[k])) corners.push(box.max);
+  // join compacts, and so indexes, every primitive, points too (compactPrimitive, glTF Transform 4.4.2).
+  const [primitive, world] = measured.find(([p, m]) => p.getIndices() && m.determinant() !== 0 && p.getAttribute('POSITION').getCount() > 0) ?? [];
+  if (!corners.length || !primitive) return 0;
+  const count = primitive.getAttribute('POSITION').getCount();
+  const local = world.clone().invert();
+  for (const semantic of primitive.listSemantics()) {
+    let accessor = primitive.getAttribute(semantic);
+    if (accessor.listParents().some((p) => p !== primitive && p.propertyType === PropertyType.PRIMITIVE)) {
+      accessor = accessor.clone();
+      primitive.setAttribute(semantic, accessor);
+    }
+    const size = accessor.getElementSize();
+    const first = accessor.getElement(0, new Array(size));
+    const old = accessor.getArray();
+    const array = new old.constructor(old.length + corners.length * size);
+    array.set(old);
+    accessor.setArray(array);
+    corners.forEach((corner, k) => {
+      accessor.setElement(count + k, semantic === 'POSITION' ? point.copy(corner).applyMatrix4(local).toArray() : first);
+    });
+  }
+  return corners.length;
+}
+
 /** The GLB of the writer's JSON and its one buffer, assembled as NodeIO.writeBinary assembles it. */
 function glbOf(json, resources) {
   const jsonData = BufferUtils.pad(BufferUtils.encodeText(JSON.stringify(json)), 0x20);
@@ -225,6 +289,10 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
   // What the viewer does before drawing, in its order: stand a Z-up original upright, then draw skins posed.
   if (zUp) root.rotation.x = Z_UP_TO_Y_UP_X_ROTATION;
   root.updateMatrixWorld(true);
+  // The box the viewer centres the original on (keepCentringBox), skins posed as drawn. It draws an STL or
+  // PLY as its one geometry, which the root is.
+  const single = of === 'stl' || of === 'ply';
+  const centring = single ? new THREE.Box3().setFromBufferAttribute(root.geometry.attributes.position) : new THREE.Box3().setFromObject(root, true);
   bakeSkinnedMeshes(root);
   root.updateMatrixWorld(true);
 
@@ -242,7 +310,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
 
   const doc = new Document();
   const buffer = doc.createBuffer();
-  const stats = { missingImages: 0, droppedAttributes: 0 };
+  const stats = { missingImages: 0, droppedAttributes: 0, centringVertices: 0 };
 
   // ---- Records: every material once, in traversal order, then its textures. ----
   const materials = [];
@@ -474,6 +542,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
       }),
       reorder({ encoder: MeshoptEncoder, target: 'size' }),
     );
+    stats.centringVertices = keepCentringBox(doc, centring, single);
   }
 
   // Image indexes are only final now.

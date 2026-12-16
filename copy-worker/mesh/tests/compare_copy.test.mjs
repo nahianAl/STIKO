@@ -250,7 +250,21 @@ const plyWith = (orphans) => {
     + v.map((p) => p.join(' ')).join('\n') + '\n' + f.map((t) => `3 ${t.join(' ')}`).join('\n') + '\n';
 };
 
-test('orphan vertices, which nothing draws, do not count toward the size: a PLY cube with one passes in both modes', async () => {
+/** Keeps only the vertices the index uses, as a weld or join does: what a merged copy once did to orphans. */
+function dropUndrawn(g) {
+  const used = [...new Set(g.index.array)].sort((x, y) => x - y);
+  const number = new Map(used.map((v, i) => [v, i]));
+  for (const [name, attribute] of Object.entries(g.attributes)) {
+    const array = new Float32Array(used.length * attribute.itemSize);
+    used.forEach((v, i) => { for (let c = 0; c < attribute.itemSize; c++) array[i * attribute.itemSize + c] = attribute.getComponent(v, c); });
+    g.setAttribute(name, new THREE.BufferAttribute(array, attribute.itemSize));
+  }
+  g.setIndex(Array.from(g.index.array, (v) => number.get(v)));
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+}
+
+test('orphan vertices, which nothing draws, do not count toward the size, and stay in the box the viewer centres on: a PLY cube with one passes in both modes', async () => {
   for (const [label, orphans] of [['none', []], ['far off', [STRAY[0]]], ['just outside', [STRAY[1]]], ['inside', [STRAY[2]]], ['three', STRAY]]) {
     const path = join(dir, 'orphan.ply');
     writeFileSync(path, plyWith(orphans));
@@ -261,6 +275,14 @@ test('orphan vertices, which nothing draws, do not count toward the size: a PLY 
       assert.equal(result.mode, mode);
       // The size, which the tolerances are fractions of, is the cube's, not the orphan's.
       assert.ok(Math.abs(result.size - Math.sqrt(3)) < 1e-6, `${label}, ${mode}: ${result.size}`);
+      // A copy that loses an orphan outside the cube moves <Center precise>'s centre, and with it every pin.
+      const read = await readMesh(path, 'ply');
+      const gltf = await loadCopy((await sceneToCopy(read.root, { of: 'ply', defaultMaterial: true, maxExactTriangles: max })).glb);
+      dropUndrawn(meshCopyGeometry(gltf.scene));
+      const lost = await compareCopy('ply', await referenceScene('ply', path), gltf, { maxExactTriangles: max });
+      const moves = orphans.some((p) => p !== STRAY[2]);
+      assert.equal(lost.ok, !moves, `orphans lost, ${label}, ${mode}: ${JSON.stringify(lost)}`);
+      if (moves) assert.deepEqual(lost.failed, ['copy size'], `orphans lost, ${label}, ${mode}`);
     }
   }
 });
@@ -338,7 +360,8 @@ test('the size still fails a copy that is bigger, or has stray geometry the orig
     'the copy twice the size': (g, gltf) => gltf.scene.scale.setScalar(2),
     // A vertex outside the cube is outside the original's vertices only if its orphan is not out there too.
     'a stray vertex just outside the cube': (g, gltf, orphans) => { if (orphans.length && orphans[0] !== STRAY[2]) return false; addVertex(g, [1.3, 0.5, 0.5]); return true; },
-    // The copy draws what the original keeps unused: the orphan (which, inside the cube, adds nothing to the size).
+    // The copy draws what the original keeps unused: the orphan (which, inside the cube, adds nothing to the
+    // size), or in a merged copy the corner the writer keeps in its place.
     'a triangle to the original’s orphan': (g, gltf, orphans) => { if (!orphans.length || orphans[0] === STRAY[2]) return false; drawTo(g, g.attributes.position.count > 8 ? 8 : addVertex(g, orphans[0])); return true; },
   };
   let tampered = 0;

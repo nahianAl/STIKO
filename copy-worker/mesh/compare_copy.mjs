@@ -14,15 +14,18 @@
 //   size       the original's bounding box diagonal, from the vertices it DRAWS, is a number over 0 (every
 //              tolerance is a fraction of it; with a NaN or Infinity every comparison would pass). An orphan,
 //              a vertex no triangle, segment or point uses (real PLY, 3DS and 3MF files have them), is not
-//              drawn, and a merged copy drops it, so it is not part of the size
+//              drawn, so it is not part of the size
 //   copy size  the copy's is a number, from its stored bounds (what the viewer frames and culls with) and
 //              from every vertex; its drawn vertices have the original's extent within the tolerance (an
 //              exact copy's through its nodes' stored boxes; a merged copy's as a box of vertices: its stored
 //              boxes can differ from the original's where a turned curved part is joined into another node's
-//              frame, which is why they are not compared with it); no vertex of the copy lies outside the
-//              original's vertices (an exact copy keeps the original's orphans, a merged one has none); and
-//              every stored box is the box of its own vertices (boundsOff counts those that are not), in
-//              world space within the same tolerance
+//              frame, which is why they are not compared with it); the box of EVERY vertex, orphans included,
+//              which the viewer's <Center precise> centres the model on (three's Box3#setFromObject(…, true),
+//              on what the viewer renders for each side), has the original's centre and size on each axis
+//              within the tolerance (allBoxOff, the largest difference): pins, measurements and markup are
+//              stored around that centre (a merged copy's weld and join drop orphans, and the writer puts
+//              their box back); and every stored box is the box of its own vertices (boundsOff counts those
+//              that are not), in world space within the same tolerance
 //   reference  three's own loader read the original, or the stand-in was forced or a size limit (above)
 //   counts     drawn triangles and materials equal; drawable objects too for an exact copy
 //   items      every triangle, segment and point: an exact copy in order within 1e-7 × size (a triangle's
@@ -373,6 +376,17 @@ export function vertexBoxes(root, precise) {
   return { all, drawn };
 }
 
+/**
+ * How far apart two boxes are where <Center> reads them: the largest difference, over the three axes, of
+ * their centres and of their sizes. NaN when either is empty.
+ */
+export function boxOff(a, b) {
+  return Math.max(...['x', 'y', 'z'].flatMap((k) => [
+    Math.abs((a.min[k] + a.max[k]) / 2 - (b.min[k] + b.max[k]) / 2),
+    Math.abs((a.max[k] - a.min[k]) - (b.max[k] - b.min[k])),
+  ]));
+}
+
 /** A number for the line: JSON has no NaN or Infinity, so those are written as text. */
 const shown = (x) => (Number.isFinite(x) ? x : String(x));
 
@@ -382,8 +396,8 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
   const b = copyScene(format, gltf);
   a.updateMatrixWorld(true);
   b.updateMatrixWorld(true);
-  // The original's box and size are of the vertices it draws (vertexBoxes): an orphan is in no triangle, and
-  // a merged copy drops it. The tolerances and the rays' aim come from this box.
+  // The original's box and size are of the vertices it draws (vertexBoxes): an orphan is in no triangle. The
+  // tolerances and the rays' aim come from this box.
   const original = vertexBoxes(a, false);
   const box = original.drawn;
   const diagonal = (x) => x.getSize(new THREE.Vector3()).length();
@@ -401,18 +415,20 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
   // nodes, so its boxes are the original's, each a mesh's box through its node's matrix (larger than the
   // vertices where a turned part is curved): the same size. A merged copy's `join` re-expresses the parts it
   // merges in one node's frame, where a turned curved part's box is another box (measured: 23.6 against
-  // 23.2), so what must agree is the box of the drawn vertices. And what is held: no vertex of the copy lies
-  // outside the box of the original's vertices, orphans included (an exact copy keeps them, a merged one
-  // drops them), so that a stray vertex, or a box bigger than the original's, cannot pass. Each stored box
-  // being the box of its own vertices is boundsOff, below, so the box the viewer frames is the true box of
-  // what is drawn, through the nodes' (checked) matrices.
-  let copySizeFits;
-  if (mode === 'merged') {
-    const precise = vertexBoxes(a, true);
-    copySizeFits = near(diagonal(copyBoxes.drawn), diagonal(precise.drawn), tol) && diagonal(copyVertices) <= diagonal(precise.all) + tol;
-  } else {
-    copySizeFits = near(diagonal(vertexBoxes(b, false).drawn), size, tol) && diagonal(copyVertices) <= diagonal(original.all) + tol;
-  }
+  // 23.2), so what must agree is the box of the drawn vertices. Each stored box being the box of its own
+  // vertices is boundsOff, below, so the box the viewer frames is the true box of what is drawn, through the
+  // nodes' (checked) matrices.
+  const precise = vertexBoxes(a, true);
+  const drawnFits = mode === 'merged'
+    ? near(diagonal(copyBoxes.drawn), diagonal(precise.drawn), tol)
+    : near(diagonal(vertexBoxes(b, false).drawn), size, tol);
+  // And what the viewer centres on: <Center precise> (ModelViewerInner) is three's Box3#setFromObject(…, true),
+  // the box of EVERY vertex, drawn or not, and pins, measurements and markup are stored around its centre. So
+  // that box's centre and size, on what the viewer renders for each side, agree on each axis within tol: a copy
+  // that loses an orphan outside what is drawn (a merged copy's weld and join drop them; the writer puts the
+  // box back) moves every pin, and one with a stray vertex out there does too.
+  const allBoxOff = boxOff(precise.all, copyVertices);
+  const copySizeFits = drawnFits && near(allBoxOff, 0, tol);
   const normals = format !== 'stl';
   const ia = await drawnItems(a, { normals });
   const ib = await drawnItems(b, { normals });
@@ -425,6 +441,7 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
     expected,
     size: shown(size),
     copySize: shown(copySize),
+    allBoxOff: shown(allBoxOff),
     boundsOff: storedBoundsOff(b, tol),
     triangles: [triangleCount(ia), triangleCount(ib)],
     materials: [ia.materials, ib.materials],

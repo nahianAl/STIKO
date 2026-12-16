@@ -182,6 +182,12 @@ Out:
     and accessors, keeping attributes, indices and extras), `reorder`. `cleanup: false` keeps lights and
     light targets, which are empty nodes with extras. Line strips and loops are written as segments,
     because joined strips need `KHR_mesh_primitive_restart`, which GLTFLoader refuses.
+  - After `reorder`, a merged copy gets back the box the viewer centres the model on. `<Center precise>`
+    measures EVERY vertex, drawn or not, and pins, measurements and markup are stored around its centre;
+    `weld` and `join` drop the vertices nothing draws (orphans, which real PLY, 3MF and 3DS files have, and
+    ranges no material draws). Where the copy's box, measured as the viewer will (for STL and PLY its one
+    geometry), falls short of the original's, the missing corner is added as a vertex no index names
+    (`keepCentringBox` in `scene_to_glb.mjs`). An exact copy keeps every vertex already.
   - `unshareMeshes` gives each node that draws a shared mesh a mesh of its own (its accessors share the
     typed arrays), so `join` stays linear when one part has many copies: it otherwise asks a shared mesh
     for its parents once per copy (10 s at 20k copies, 45 s at 40k). Every draw and the node order stay the
@@ -266,6 +272,8 @@ Out:
     0: every tolerance is a fraction of it;
   - the copy's drawn extent matches the original's within the tolerance, and each box the copy stores is
     the box of its own vertices;
+  - the box of every vertex, orphans included, which `<Center precise>` centres the model on, has the
+    original's centre and size on each axis within the tolerance (`allBoxOff`);
   - triangle, material and (exact copies) object counts;
   - triangle by triangle, and every segment and point:
     - world positions: an exact copy within 1e-7 of the model's size, item by item in order; a merged copy
