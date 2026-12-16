@@ -177,41 +177,25 @@ def fidelity(samples: str, out: str, ocp_only: bool = False):
               restrict_modal_access=True, single_use_containers=True)
 def mesh_gate(name: str, data: bytes) -> dict:
     """The worker's copy of one mesh file, then compare_copy.mjs against three's own loading of the
-    original. Returns the copy's counts and the comparison line; no file content comes back."""
-    import json
-    import subprocess
-
+    original (copy_core.gate_file). Returns the copy's counts and the comparison line, or this file's own
+    failed line (a verdict, or a crash naming its error class only); no file content comes back."""
     copy_core = _core()
-    suffix = copy_core.input_suffix(name)
-    if suffix not in copy_core.MESH_SUFFIXES:
-        return {'name': name, 'error': 'not a mesh file this worker copies'}
     with tempfile.TemporaryDirectory() as d:
-        src, glb = Path(d) / ('input' + suffix), Path(d) / 'copy.glb'
-        src.write_bytes(data)
-        t = time.time()
-        try:
-            counts = copy_core.run_mesh(src, glb)
-            copy_core.check_glb(glb)
-        except copy_core.JobFailed as e:
-            return {'name': name, 'error': str(e)}
-        seconds = round(time.time() - t, 1)
-        p = subprocess.run(['node', '--max-old-space-size=28672', f'{WORK}/mesh/compare_copy.mjs', suffix[1:], str(src), str(glb)],
-                           capture_output=True, text=True, timeout=1500)
-        lines = (p.stdout or '').strip().splitlines()
-        try:
-            compare = json.loads(lines[-1])
-        except (ValueError, IndexError):
-            compare = {'error': f'compare_copy.mjs exited {p.returncode}'}
-        return {'name': name, 'seconds': seconds, 'glbBytes': glb.stat().st_size, 'build': counts, 'compare': compare}
+        return copy_core.gate_file(name, data, Path(d))
 
 
 @app.local_entrypoint()
 def mesh_fidelity(samples: str):
     """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS file directly in `samples` is
-    copied and compared on Modal (mesh_gate). It passes when every line's compare has "ok": true."""
+    copied and compared on Modal (mesh_gate). One line per file; it passes when every line's compare has
+    "ok": true. A call that crashed (an out-of-memory kill, Modal's timeout) gets its own line,
+    {'name', 'error': 'crashed', 'class'}, and the other files' lines still come."""
     sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
     import copy_core
 
     files = sorted(p for p in Path(samples).iterdir() if p.is_file() and p.suffix.lower() in copy_core.MESH_SUFFIXES)
-    for r in mesh_gate.starmap((p.name, p.read_bytes()) for p in files):
-        print(r)
+    # return_exceptions: a call that raised comes back as its exception, in the files' order, instead of
+    # ending this loop and losing the remaining lines while their calls still run and are billed.
+    results = mesh_gate.starmap(((p.name, p.read_bytes()) for p in files), order_outputs=True, return_exceptions=True)
+    for line in copy_core.gate_lines([p.name for p in files], results):
+        print(line)

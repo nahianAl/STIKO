@@ -452,3 +452,89 @@ def test_a_mesh_job_is_saved_under_its_suffix(server, tmp_path):
 
     payload = copy_core.process_job(job(server, filename='Scan.OBJ'), tmp_path, convert=convert, sleep=lambda s: None)
     assert seen == ['input.obj'] and payload['ok'] is True
+
+
+# ---- The mesh fidelity gate (app.py's mesh_gate and mesh_fidelity): every file gets its own line. ----
+
+COMPARED = '{"format":"obj","mode":"exact","ok":true}\n'
+
+
+def gate_runner(build_rc=0, compare=COMPARED, calls=None):
+    """A fake subprocess.run for gate_file: build_mesh.mjs as mesh_runner fakes it; compare_copy.mjs prints
+    `compare`, or raises when it is an exception."""
+    build = mesh_runner(rc=build_rc)
+
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append((cmd, kw))
+        if cmd[2] == str(copy_core.MESH_SCRIPT):
+            return build(cmd, **kw)
+        if isinstance(compare, BaseException):
+            raise compare
+        r = R(0)
+        r.stdout = compare
+        return r
+    return run
+
+
+def test_a_gate_file_is_copied_then_compared(tmp_path):
+    calls = []
+    line = copy_core.gate_file('big.obj', b'v 0 0 0', tmp_path, run=gate_runner(calls=calls))
+    assert line['name'] == 'big.obj' and line['build']['mode'] == 'exact' and line['glbBytes'] == len(GLB)
+    assert line['compare'] == {'format': 'obj', 'mode': 'exact', 'ok': True}
+    cmd, kw = calls[1]
+    assert cmd == ['node', '--max-old-space-size=28672', str(copy_core.COMPARE_SCRIPT), 'obj',
+                   str(tmp_path / 'input.obj'), str(tmp_path / 'copy.glb')]
+    assert kw['timeout'] == 1500
+
+
+@pytest.mark.parametrize('rc', [1, -9, 137])
+def test_a_gate_build_that_crashes_is_its_own_failed_line(tmp_path, rc):
+    line = copy_core.gate_file('big.fbx', b'x', tmp_path, run=gate_runner(build_rc=rc))
+    # run_mesh's RuntimeError quotes build_mesh.mjs's stderr: only the class goes out.
+    assert line == {'name': 'big.fbx', 'error': 'crashed', 'class': 'RuntimeError'}
+
+
+def test_a_gate_build_verdict_is_its_own_failed_line(tmp_path):
+    assert copy_core.gate_file('big.ply', b'x', tmp_path, run=gate_runner(build_rc=2)) == {'name': 'big.ply', 'error': 'unreadable'}
+
+
+@pytest.mark.parametrize('error', [subprocess.TimeoutExpired(['node'], 1500), MemoryError(), OSError('/tmp/secret-part-name.obj')])
+def test_a_gate_compare_that_crashes_keeps_the_build_and_names_the_class_only(tmp_path, error):
+    line = copy_core.gate_file('big.stl', b'x', tmp_path, run=gate_runner(compare=error))
+    assert line['build']['mode'] == 'exact'
+    assert line['compare'] == {'error': 'crashed', 'class': type(error).__name__}
+    assert 'secret' not in json.dumps(line)
+
+
+def test_a_gate_compare_with_no_line_says_how_it_exited(tmp_path):
+    line = copy_core.gate_file('big.dae', b'x', tmp_path, run=gate_runner(compare='could not compare: Error\n'))
+    assert line['compare'] == {'error': 'compare_copy.mjs exited 0'}
+
+
+def test_the_gate_takes_mesh_files_only(tmp_path):
+    assert copy_core.gate_file('part.step', b'x', tmp_path, run=gate_runner()) == {'name': 'part.step', 'error': 'not a mesh file this worker copies'}
+
+
+def test_every_gate_file_gets_its_own_line_in_order():
+    class FunctionTimeoutError(Exception):  # what Modal raises for a call past its timeout
+        pass
+
+    passed = {'name': 'a.obj', 'compare': {'ok': True}}
+    verdict = {'name': 'd.stl', 'error': 'unreadable'}
+    results = iter([passed, MemoryError(), FunctionTimeoutError('/tmp/secret-part-name.3mf'), verdict])
+    lines = list(copy_core.gate_lines(['a.obj', 'b.fbx', 'c.3mf', 'd.stl'], results))
+    assert lines == [
+        passed,
+        {'name': 'b.fbx', 'error': 'crashed', 'class': 'MemoryError'},
+        {'name': 'c.3mf', 'error': 'crashed', 'class': 'FunctionTimeoutError'},
+        verdict,
+    ]
+    assert 'secret' not in json.dumps(lines)
+
+
+def test_gate_lines_refuse_a_count_of_results_that_differs():
+    lines = copy_core.gate_lines(['a.obj', 'b.fbx'], iter([{'name': 'a.obj'}]))
+    assert next(lines) == {'name': 'a.obj'}
+    with pytest.raises(ValueError):
+        next(lines)

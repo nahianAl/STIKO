@@ -49,6 +49,11 @@ MESH_UNREADABLE, MESH_EMPTY = 2, 3
 MESH_COUNT_KEYS = ('triangles', 'objects', 'materials', 'textures', 'morphed', 'missingImages',
                    'droppedAttributes', 'glbBytes', 'seconds', 'peakRssGiB')
 MESH_SUFFIXES = {'.obj', '.fbx', '.3mf', '.stl', '.ply', '.dae', '.3ds'}
+# The mesh fidelity gate's comparison (gate_file; app.py's mesh_gate). Its heap leaves the 32 GiB container
+# room for the typed arrays, as MESH_HEAP_MB does.
+COMPARE_SCRIPT = HERE / 'mesh' / 'compare_copy.mjs'
+COMPARE_HEAP_MB = 28672
+COMPARE_TIMEOUT_S = 1500
 
 # Which reader a file goes to. Keep in step with occtFormatOf in lib/storageKeys.ts and MESH_COPY_FORMATS
 # in lib/serverCopy.ts, which SERVER_COPY_FORMATS draws from. Rhino (3dm) is not taken until its own
@@ -148,6 +153,55 @@ def mesh_counts(stdout):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             out[key] = value
     return out
+
+
+def crash_report(error):
+    """The mesh fidelity gate's report of a step that crashed: an error, an out-of-memory kill, a timeout,
+    or a call Modal gave up on. Only the error's class is named: its message can quote the file's path,
+    a stack or the file's own text."""
+    return {'error': 'crashed', 'class': type(error).__name__}
+
+
+def gate_file(name, data, workdir, run=subprocess.run, node=NODE):
+    """The mesh fidelity gate for one file (app.py's mesh_gate): the worker's copy (run_mesh, check_glb),
+    then compare_copy.mjs against three's own loading of the original. Always this file's own line, and
+    never file content: a verdict ('error'), a crash in the build (crash_report), or the build's counts
+    with the comparison's line, or with crash_report when the comparison crashed or ran out of time."""
+    suffix = input_suffix(name)
+    if suffix not in MESH_SUFFIXES:
+        return {'name': name, 'error': 'not a mesh file this worker copies'}
+    workdir = Path(workdir)
+    src, glb = workdir / ('input' + suffix), workdir / 'copy.glb'
+    src.write_bytes(data)
+    t = time.time()
+    try:
+        counts = run_mesh(src, glb, run=run, node=node)
+        check_glb(glb)
+    except JobFailed as e:
+        return {'name': name, 'error': str(e)}
+    except Exception as e:  # noqa: BLE001 - a build crash or an out-of-memory kill fails this file's line only
+        return {'name': name, **crash_report(e)}
+    line = {'name': name, 'seconds': round(time.time() - t, 1), 'glbBytes': glb.stat().st_size, 'build': counts}
+    cmd = [node, f'--max-old-space-size={COMPARE_HEAP_MB}', str(COMPARE_SCRIPT), suffix[1:], str(src), str(glb)]
+    try:
+        p = run(cmd, capture_output=True, text=True, timeout=COMPARE_TIMEOUT_S)
+    except Exception as e:  # noqa: BLE001 - over COMPARE_TIMEOUT_S (TimeoutExpired), or it could not start
+        return {**line, 'compare': crash_report(e)}
+    lines = (p.stdout or '').strip().splitlines()
+    try:
+        compare = json.loads(lines[-1])
+    except (ValueError, IndexError):
+        compare = {'error': f'compare_copy.mjs exited {p.returncode}'}
+    return {**line, 'compare': compare}
+
+
+def gate_lines(names, results):
+    """mesh_fidelity's lines: one per file, in the files' order, whatever became of its call. Each result
+    is mesh_gate's line, or the exception its call ended in (starmap with return_exceptions=True: a crash,
+    an out-of-memory kill, Modal's timeout), which becomes a crash line for that file. A count of results
+    that differs from the files' raises ValueError, after the lines that pair up."""
+    for name, result in zip(names, results, strict=True):
+        yield {'name': name, **crash_report(result)} if isinstance(result, BaseException) else result
 
 
 def run_mesh(src, glb, run=subprocess.run, node=NODE):
