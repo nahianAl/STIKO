@@ -22,9 +22,7 @@ export function weldExact(geometry) {
   const firsts = new Uint32Array(count);
   let unique = 0;
   for (let i = 0; i < count; i++) {
-    let h = 0x811c9dc5;
-    for (let w = i * width, end = w + width; w < end; w++) h = Math.imul(h ^ bits[w], 0x01000193);
-    for (let slot = h & mask; ; slot = (slot + 1) & mask) {
+    for (let slot = rowHash(bits, i * width, width) & mask; ; slot = (slot + 1) & mask) {
       const j = table[slot];
       if (j < 0) {
         table[slot] = i;
@@ -51,6 +49,24 @@ export function weldExact(geometry) {
   welded.setIndex(new THREE.BufferAttribute(index, 1));
   for (const g of geometry.groups) welded.addGroup(g.start, g.count, g.materialIndex);
   return welded;
+}
+
+/**
+ * The hash of one corner's bits, bits[start] to bits[start + width - 1]: FNV-1a over the words, then
+ * murmur3's fmix32. weldExact keeps only the low bits, and FNV's low bits depend only on its inputs' low
+ * bits: a whole number's float ends in zero bits (16 of them below 256), so without the mix the corners of an
+ * integer or quantised model share a few slots and the probing turns quadratic (14 s, not 0.2 s, for 3.8M
+ * corners). The hash only picks where probing starts: which corners weld, and their order, never change.
+ */
+export function rowHash(bits, start, width) {
+  let h = 0x811c9dc5;
+  for (let w = start, end = start + width; w < end; w++) h = Math.imul(h ^ bits[w], 0x01000193);
+  h ^= h >>> 16;
+  h = Math.imul(h, 0x85ebca6b);
+  h ^= h >>> 13;
+  h = Math.imul(h, 0xc2b2ae35);
+  h ^= h >>> 16;
+  return h;
 }
 
 function sameRow(bits, i, j, width) {
