@@ -14,7 +14,9 @@ in the browser: the copy worker reads it with the browser's own three.js loaders
 Rhino reader), writes a GLB viewing copy, and the viewer opens that copy so it looks and measures like the
 original. Files under 100 MB open in the browser exactly as today. The click index stops copying a whole
 mesh's points for every chunk. Each format has its own switch; with a format switched off, its files open
-as today (a big one after one extra request that answers "no copy coming").
+as today (a big one after one extra request that answers "no copy coming"). As built, this release copies
+the seven formats other than Rhino: the Rhino reader was probed and waits for the user's decision (see
+Worker, Rhino), so Rhino files keep the 100 MB limit and open in the browser as today.
 
 ## Decisions (user, 2026-12-15)
 
@@ -23,7 +25,8 @@ as today (a big one after one extra request that answers "no copy coming").
    decision. Native CAD formats (SolidWorks, Inventor, CATIA, NX, Creo, Parasolid, JT, ACIS) stay at
    100 MB.
 2. Rhino is in 2b-B, built as the last task. If matching the browser's look turns out much harder than
-   expected, the build stops and asks before going further.
+   expected, the build stops and asks before going further. It was built as a probe (plan Task 11), which
+   stopped and asked: Rhino stays out of this release until the user decides.
 3. Approved as presented: copies only for files over 100 MB; an old big file with no copy coming opens
    in the browser as today; one switch per format; a fidelity gate before release.
 4. Standing decisions carried over: fidelity is a hard requirement (2026-12-13); compression is lossless;
@@ -57,7 +60,8 @@ In:
 - The rules: the eight formats become server-copy formats, copied only over 100 MiB.
 - The start route accepts them; the upload limits follow automatically through 2b-A's rules.
 - The viewer: waiting for, falling back from, and opening copies of these formats.
-- The copy worker: a mesh route (seven formats) and a Rhino route.
+- The copy worker: a mesh route (seven formats). The Rhino route is designed below but is not in this
+  release.
 - The click-index memory fix (T2-x1).
 - The fidelity gate, local and on Modal.
 
@@ -76,7 +80,8 @@ Out:
 
 - `ServerCopyFormat` gains `obj`, `fbx`, `3mf`, `stl`, `ply`, `dae`, `3ds`, `3dm`, each named by its own
   extension (STEP / IGES keep their aliases `stp`, `igs`). `SERVER_COPY_FORMATS` accepts the new names with
-  the same lenient parsing.
+  the same lenient parsing. The rules know `3dm`, but the worker does not take it in this release: it must
+  not be added to `SERVER_COPY_FORMATS` until the Rhino route is built and passes its own gate.
 - A format belongs to one of two families:
   - `cad` (step, iges, brep): copied at every size, as in 2a;
   - `mesh` (the eight): copied only when the file is over `MAX_MODEL_BYTES` (100 MiB).
@@ -108,10 +113,17 @@ Out:
   as today, instead of the failure view. A `failed` copy shows the failure view. STEP / IGES / BREP keep
   2b-A's behaviour.
 - **Opening a copy.** The copy is a GLB with `EXT_meshopt_compression`; `GLTFLoader` gets three's meshopt
-  decoder. The copy describes itself in glTF extras:
-  - `stikoCopyOf` (the source format) on the scene;
-  - `stikoMaterial` (`{type, params}`, the material the original loader built) on each material;
-  - `stikoHidden` on nodes the original showed hidden.
+  decoder. The copy describes itself in glTF extras, layout v1, read and written only through
+  `lib/model/meshCopy.ts`:
+  - on the scene, `stikoCopy` = `{version: 1, of, mode, materials, textures}`: the source format, exact or
+    merged (read only by the fidelity gate), and each material record (`{type, props, maps}`, the
+    material the original loader built) and texture record, once;
+  - on each mesh of an exact copy, `stikoMaterials` (its material records, slot by slot),
+    `stikoMaterialArray` and `stikoGroups` (`[start, count, materialIndex]`): one glTF primitive per object
+    keeps the loader's groups;
+  - on nodes, `stikoHidden` (the original showed it hidden), `stikoProps` (castShadow, renderOrder, … where
+    not the default), `stikoObject` (a light or camera) and `stikoId` (what a light points at);
+  - on a merged copy's placeholder materials, `stikoMaterial` (+ `stikoHidden`).
 
   The viewer rebuilds each source material once (the loaders share material instances, and per-mesh
   rebuilding made copies slower in the tests), before its usual material steps (exporter-default repair,
@@ -121,7 +133,7 @@ Out:
   Worker), so it gets the flat-shaded variant of that material.
 - **Upright.** The copy holds the -90° turn about X that the viewer gives 3MF and Rhino originals. The
   viewer decides that turn from the loaded file's extension, so it never turns a `.glb` copy a second
-  time. A test places a pin on a 3MF original and its copy and expects the same point.
+  time. The browser checks place a pin on a 3MF original and its copy and expect the same point.
 - **No part markers** in copies, so no batching and no Parts panel, as for the originals.
 
 ### 4. Click index (T2-x1): `lib/model/clickIndex.ts`
@@ -133,36 +145,65 @@ Out:
   Triangle order is unchanged, so the BVH's triangle numbers, `chunkView` and the probe re-test are
   unchanged, and clicks hit exactly what three's own raycast hits (the existing same-hits tests, plus a new
   test that compacted and uncompacted builds propose the same triangles).
-- Measured before and after on a 500 MB-class STL copy: the worker's peak memory, the main thread's memory
-  per chunk, index build time, click times.
+- Measured. In Node, on a 10M-triangle grid, each chunk's message to the worker went from 68.7 MiB to
+  17.2 MiB; the main thread now spends 264 ms on ten chunks instead of 90 ms, renumbering. In the browser,
+  on a 500 MB-class STL copy (10.5M triangles), clicks take 0–1 ms once the index is built, within about
+  15 s of the copy showing, with the page's heap at about 360 MiB.
 
 ### 5. Worker: `copy-worker/`
 
-- `copy_core.py` accepts `.obj .fbx .3mf .stl .ply .dae .3ds .3dm` and routes by family. `cad` is
-  unchanged. Mesh formats run `node build_mesh.mjs <src> <glb>`. Rhino runs a Python reader and then
-  `build_mesh.mjs` on its output.
+- `copy_core.py` accepts `.obj .fbx .3mf .stl .ply .dae .3ds` and routes by family. `cad` is unchanged.
+  Mesh formats run `node build_mesh.mjs <format> <src> <glb>`. `.3dm` is refused until the Rhino route
+  (below) is built; there, Rhino runs a Python reader and then `build_mesh.mjs` on its output.
 - **`build_mesh.mjs` (seven formats)** uses three's loaders at the app's version (0.169.0, already in the
   worker image).
   - Where the browser's loader cannot hold a 520 MiB file, a streaming version is used instead:
-    - OBJ, DAE and 3MF text past V8's ~512 MiB string limit;
+    - OBJ, DAE and uncoloured 3MF text past V8's ~512 MiB string limit;
     - a PLY scan past the length of a plain JS array.
 
-    Each streaming version is derived mechanically from three's own loader by a script kept with the
-    worker, and must give identical results on files both can read.
+    The OBJ, DAE and PLY streaming loaders are derived mechanically from three's own loaders by scripts
+    kept with the worker (`mesh/gen/`); the 3MF stream reader is hand-written, and declines anything three
+    would colour or texture, which three's own loader then reads. Each must give identical results on
+    files both can read. A coloured or textured 3MF whose model XML is past the string limit is refused,
+    as the browser refuses it.
+  - A 3MF's XML is read with element prefixes stripped, as Chrome matches `<m:colorgroup>` by its local
+    name and linkedom does not (`withLocalNames` in `three_env.mjs`). The gate's reference reads it the
+    same way.
   - PLY gets the same `computeVertexNormals()` the viewer runs.
   - STL drops its per-face normals and welds its positions (identical positions; a third of the bytes).
+  - A skinned mesh is baked into a plain mesh, in the pose the viewer draws it in.
 - **Writing the copy.**
-  - Up to 1.5M triangles, the loader's structure is kept as built. Stiko's crease edges are read from it,
-    and are only drawn up to `EDGE_MAX_TRIANGLES`.
+  - Up to 1.5M visible triangles (counted as the edge budget counts them), the loader's structure is kept
+    as built. Stiko's crease edges are read from it, and are only drawn up to `EDGE_MAX_TRIANGLES`.
   - Above that, pieces are deduplicated, flattened, welded and joined: the same steps as `optimizeGlb`'s
     unsegmented mode, with the linear `fastDedup` and `unshareAccessors` from the spike in place of the
-    quadratic steps.
+    quadratic steps. In order: `fastDedup`, `flatten({cleanup: false})`, `fastDedup`, `unshareAccessors`,
+    `weld`, `unshareMeshes`, `join({keepNamed: false, cleanup: false})`, `prune` (nodes, meshes, primitives
+    and accessors, keeping attributes, indices and extras), `reorder`. `cleanup: false` keeps lights and
+    light targets, which are empty nodes with extras. Line strips and loops are written as segments,
+    because joined strips need `KHR_mesh_primitive_restart`, which GLTFLoader refuses.
+  - `unshareMeshes` gives each node that draws a shared mesh a mesh of its own (its accessors share the
+    typed arrays), so `join` stays linear when one part has many copies: it otherwise asks a shared mesh
+    for its parents once per copy (10 s at 20k copies, 45 s at 40k). Every draw and the node order stay the
+    same; the order of the meshes in the GLB can change.
+  - In a merged copy, a part drawn sheared (turned under an unevenly scaled parent), or with a world scale
+    of zero on an axis, is written in world orientation and scale on a node of its own: a node's
+    translation, rotation and scale cannot hold a shear, and a flattened axis has no rotation (flatten would
+    make it NaN). Its geometry is baked without the translation, which the node carries, so a part far from
+    the origin keeps its float32 precision.
+  - Every node's translation, rotation and scale are written exactly. glTF Transform 4.4.2's writer drops a
+    value within 1e-5 of the default (a Blender FBX turns its models by about 3.8e-8 rad), so the worker
+    writes the JSON, puts those values back, and assembles the GLB itself. A value with a NaN is left out:
+    glTF has no NaN.
   - Compression is lossless: meshopt reorder plus `EXT_meshopt_compression` on the original floats, with
     no quantization.
-  - Embedded images are carried as their original bytes.
-- **Rhino.** Python `rhino3dm` reads every object (three's bundled `rhino3dm.js` silently dropped 86% of
-  the objects of a 300 MB test file). For every object type three's `3DMLoader` shows, the worker produces
-  the same scene `3DMLoader` would build, reusing `3DMLoader`'s own object-building code where it can.
+  - Embedded images are carried as their original bytes, and the same bytes are stored once, however many
+    textures use them.
+- **Rhino (not in this release).** The probe (plan Task 11) checked the reader below and stopped to ask;
+  the worker refuses `.3dm` until the user decides and the route is built. Python `rhino3dm` reads every
+  object (three's bundled `rhino3dm.js` silently dropped 86% of the objects of a 300 MB test file). For
+  every object type three's `3DMLoader` shows, the worker produces the same scene `3DMLoader` would build,
+  reusing `3DMLoader`'s own object-building code where it can.
   - Types: meshes; Brep, Extrusion and SubD render meshes; materials; layer visibility; curves; points and
     point sets; text dots; lights; blocks.
   - A file with no render meshes fails with the same reason the browser gives.
@@ -176,8 +217,10 @@ Out:
   - a step that runs out of time gets `timeout`.
 
   A crash (out of memory, a signal) is not a verdict on the file: it is retried, up to 3 attempts.
-- **Image.** Adds `meshoptimizer`, `@gltf-transform/functions` and `@gltf-transform/extensions` at the
-  app's versions, and Python `rhino3dm`. Node runs with a heap limit that fits the 32 GB container.
+- **Image.** Adds `meshoptimizer` 1.0.1, `@gltf-transform/core`, `/functions` and `/extensions` 4.4.2,
+  `fflate` 0.8.2, `linkedom` 0.18.15 and three 0.169.0, pinned to the app's versions; Python `rhino3dm`
+  comes with the Rhino route. A mesh copy runs with 24 GiB of Node heap in the 32 GB container, and has
+  12 minutes.
 - **Unchanged:**
   - 520 MiB in, 400 MiB out;
   - 25 minutes and 32 GB per job;
@@ -198,30 +241,52 @@ Out:
   each other, the other one can show: scattered single pixels, measured at 0.30–0.98% of model pixels for
   these formats earlier. No geometry changes.
 - **Normals** can differ by 32-bit rounding where pieces are flattened.
-- **Rhino copies show every object**, where the browser silently dropped objects on big files.
+- **Skinned meshes** are drawn in the same pose, but the copy gets crease edges, which the viewer skips on
+  a skinned original, and their triangles count toward the edge budget. Matching that is deferred: it
+  needs a marker in the copy layout. None of the gate's files has a skin.
+- **Rhino copies (once built) show every object**, where the browser silently dropped objects on big
+  files.
 
 ## Fidelity gate
 
-- **Test files:**
-  - generated by the tools in `~/Desktop/stiko-large-samples/tools`, plus public samples; never customer
-    files;
-  - for each format, small files the browser can read, and one file of about 300 MB;
-  - for Rhino, files that cover each object type above.
-- **Each copy is compared with what the browser's own loader builds:**
-  - triangle by triangle:
-    - world positions exact (hashed on a grid of 1e-7 of the model's size);
+- **Test files:** 12 synthetic files, written by `copy-worker/mesh/gen/` (`make_big.mjs`; FBX through
+  Blender's `blender_fbx.py`, grown by `fbx_tile.py`); never customer files. `copy-worker/README.md`
+  ("Mesh files") has the commands.
+  - Exact copies: `exact.obj`; `exact.fbx`, a Blender export, for its node transforms; `textured.fbx`,
+    `exact.obj` exported by Blender with three embedded images, one of them used by two materials;
+    `exact.dae`, with lines, two lights, mirrored and turned nodes, groups, and RGB and RGBA vertex colours.
+  - Merged copies: `colour.3mf`, coloured and textured under the `m:` prefix, with a component object and
+    mirrored and turned build items; and one big file of each of the seven formats (150–300 MB).
+  - Rhino's files come with the Rhino route: files that cover each object type above.
+- **Each copy is compared with what the browser's own loader builds** (`compare_copy.mjs`, which
+  documents each check). A line is `ok` only when three's own loader read the original. The worker's
+  streaming reader may stand in only where three's loader hits V8's string-length limit, which a browser
+  hits too, or when forced.
+  - the model's size, from the vertices it draws (orphan vertices are left out), is a finite number over
+    0: every tolerance is a fraction of it;
+  - the copy's drawn extent matches the original's within the tolerance, and each box the copy stores is
+    the box of its own vertices;
+  - triangle, material and (exact copies) object counts;
+  - triangle by triangle, and every segment and point:
+    - world positions: an exact copy within 1e-7 of the model's size, item by item in order; a merged copy
+      matched one to one within 1e-6 of the model's size on each axis, with nothing left over on either
+      side (a hash grid gave false mismatches where `join` rounds a part into another node's frame);
     - winding;
     - material and texture identity;
-    - normals within 32-bit rounding;
-    - UVs;
-    - object count;
+    - normals within 32-bit rounding (1e-6 on each axis of the unit normal; not for STL, whose copies
+      drop their normals on purpose);
+    - every UV set, and vertex colours with their alpha, bit for bit;
     - hidden flags;
+  - STL copies have no normals, so the viewer draws them flat, as it draws the original;
+  - lights (and cameras), in order: type, props, name and visible exactly; world positions and targets
+    within the size tolerance; the unit axes within min(that tolerance, 1e-6);
   - crease-edge segments identical up to 1.5M triangles;
-  - for 3MF and Rhino, a pin placed on the original maps to the same point on the copy.
-- **Exact-view screenshots** of a few copies against their originals, with the pixel difference
-  reported.
-- **Where it runs:** first locally, then the same gate on Modal in an ephemeral app (test files only, a
-  few cents; asked for first).
+  - 64 fixed rays, both sides without three's sphere culling: both miss, or both hit within the tolerance.
+- **The run** prints one line per file, even when one crashes, then an overall PASS or FAIL line.
+- **Browser checks** (Testing): exact-view screenshots of copies against their originals, with the pixel
+  difference reported, and a pin placed on a 3MF original lands at the same point on its copy.
+- **Where it runs:** first locally (`compare_copy.mjs`), then the same gate on Modal
+  (`copy-worker/app.py::mesh_fidelity`, test files only, about $1.50–4; asked for first).
 
 ## Switch, rollout and rollback
 
@@ -230,14 +295,16 @@ Out:
    model…" while the start route answers `disabled`, then opens in the browser. The browser cannot read
    the switch, so it has to ask. The click-index fix only changes what memory a chunk takes.
 2. Deploy the worker on Modal from main; the start endpoint still refuses requests without the secret.
-3. Add `obj,fbx,3mf,stl,ply,dae,3ds` to `SERVER_COPY_FORMATS` and redeploy. Add `3dm` once Rhino's gate
-   passes.
+3. Once the gate passes on Modal, add `obj,fbx,3mf,stl,ply,dae,3ds` to `SERVER_COPY_FORMATS`, keeping the
+   STEP formats already there, and redeploy. A format whose gate line failed stays off. `3dm` stays out
+   until the Rhino route is built and passes its own gate.
 4. Production check: an admin uploads a ~300 MB test STL or OBJ, waits for the copy, places a pin, and
    checks the refusal message on a 600 MB test file.
 
 Rollback for one format: remove it from `SERVER_COPY_FORMATS` and redeploy. Its big files then open in the
-browser as today, and the admins' limit for it returns to 100 MB. Full rollback: revert the merge, push,
-and redeploy the worker from main.
+browser as today, and the admins' limit for it returns to 100 MB. Full rollback: first detach the mesh
+copies (the SQL in `copy-worker/README.md`, "Rollback"), because only this viewer can open them; then
+revert the merge, push, and redeploy the worker from main.
 
 ## Cost
 
@@ -247,8 +314,8 @@ the existing cap (`COPY_MONTHLY_CAP=150`) and Modal's spending limit with STEP c
 
 ## Security and privacy
 
-- Untrusted files are parsed by three's loaders in Node and by native `rhino3dm`. Both run inside the
-  existing single-use containers with `restrict_modal_access`, as STEP copies do.
+- Untrusted files are parsed by three's loaders in Node (and, with the Rhino route, by native
+  `rhino3dm`), inside the existing single-use containers with `restrict_modal_access`, as STEP copies are.
 - The worker only fetches presigned URLs on the storage host and calls back to the app's host (2a's
   checks).
 - Only generated or public test files go to Modal during the build and the gate.
@@ -267,11 +334,13 @@ the existing cap (`COPY_MONTHLY_CAP=150`) and Modal's spending limit with STEP c
   - routing by suffix;
   - verdicts;
   - `build_mesh.mjs` on small files of every format.
+- **Worker JS tests** (`node --test copy-worker/mesh/tests/*.test.mjs`): the readers against three's own
+  loaders, the writer, the copy's restore, and the gate's checks against tampered copies.
 - **Fidelity gate:** above.
 - **Browser checks on a local production build, every format:**
   - small files unchanged;
   - big files wait, then open;
-  - pins and measurements land the same;
+  - pins land the same (measurements use the same surface hits as clicks, which the gate's rays compare);
   - the fallback when no copy is coming;
   - no console errors;
   - click times and memory on a 500 MB-class STL copy.
