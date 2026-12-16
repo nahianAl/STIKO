@@ -186,6 +186,20 @@ def mesh_gate(name: str, data: bytes) -> dict:
         return copy_core.gate_file(name, data, Path(d))
 
 
+def _retrying(step, attempts=4):
+    """step(), and again after 30, 60 and 90 s while it fails on the network (OSError, which covers the
+    connection resets, DNS failures and timeouts seen on 2026-12-16). Only the gate uses it: its uploads and
+    result fetches run over the caller's own connection. Fetching a result again is safe; a retried upload
+    whose first try reached Modal runs that file twice, and only one result is read."""
+    for attempt in range(attempts):
+        try:
+            return step()
+        except OSError:
+            if attempt == attempts - 1:
+                raise
+            time.sleep(30 * (attempt + 1))
+
+
 @app.local_entrypoint()
 def mesh_fidelity(samples: str):
     """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS file directly in `samples` is
@@ -198,9 +212,25 @@ def mesh_fidelity(samples: str):
     import copy_core
 
     files = sorted(p for p in Path(samples).iterdir() if p.is_file() and p.suffix.lower() in copy_core.MESH_SUFFIXES)
-    # return_exceptions: a call that raised comes back as its exception, in the files' order, instead of
-    # ending this loop and losing the remaining lines while their calls still run and are billed.
-    results = mesh_gate.starmap(((p.name, p.read_bytes()) for p in files), order_outputs=True, return_exceptions=True)
+    # One upload at a time. starmap sent every file's bytes at once (2.47 GB for the gate set), and on
+    # 2026-12-16 the connection dropped mid-upload twice, each time ending the whole run with no line. spawn
+    # returns once its file is uploaded, so the files go up one after another while the ones already sent
+    # are being copied. A call that raised (an out-of-memory kill, Modal's timeout), or a file whose upload
+    # still failed after _retrying, becomes its exception, in the files' order, so it gets its own crash line
+    # and the other files' lines still come.
+    calls = []
+    for i, p in enumerate(files, 1):
+        try:
+            calls.append(_retrying(lambda p=p: mesh_gate.spawn(p.name, p.read_bytes())))
+            print(f'sent {p.name} ({i}/{len(files)})')
+        except Exception as exc:
+            calls.append(exc)
+    results = []
+    for call in calls:
+        try:
+            results.append(call if isinstance(call, BaseException) else _retrying(call.get))
+        except Exception as exc:
+            results.append(exc)
     lines = []
     for line in copy_core.gate_lines([p.name for p in files], results):
         print(line)
