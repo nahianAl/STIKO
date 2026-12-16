@@ -27,8 +27,9 @@ const LARGE_LINES: Record<Exclude<Shown, 'slow'>, [string, string]> = {
  * IGES or BREP file but the server is making its copy (lib/serverCopy.ts), and for every file too
  * large for the browser to try (`large`: a STEP / IGES / BREP file, or a mesh-family file, over
  * 100 MiB). ViewerContainer opens the copy the moment it exists; this covers the wait and its two other
- * endings. A mesh-family file shows the failure only when its copy failed: with no copy coming, it
- * opens in the browser instead.
+ * endings. A mesh-family file with no copy coming opens in the browser instead when it is up to
+ * BROWSER_FALLBACK_MAX_BYTES or its format's copies are switched off (noCopyOutcome); bigger, or with
+ * its copy failed, it shows the failure.
  */
 export default function ServerCopyWaiter({ view, large = false }: { view: Shown; large?: boolean }) {
   const [title, detail] = large && view !== 'slow' ? LARGE_LINES[view] : LINES[view];

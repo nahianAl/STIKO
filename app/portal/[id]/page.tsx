@@ -756,7 +756,9 @@ export default function PortalPage() {
     !!selectedFile && isPendingCad(selectedFile.filename, selectedFile.convertedStorageKey);
 
   // Big mesh-family files (OBJ, FBX, … over 100 MB) whose copy is not coming: they open in the browser
-  // after all (lib/serverCopy.ts, noCopyOutcome). Kept for this visit only.
+  // after all (lib/serverCopy.ts, noCopyOutcome) when they are up to BROWSER_FALLBACK_MAX_BYTES (the
+  // "200 MB" rule) or their format's copies are switched off; bigger ones show the failure view.
+  // Kept for this visit only.
   const [browserFallbackIds, setBrowserFallbackIds] = useState<ReadonlySet<string>>(() => new Set());
 
   // A file over 100 MB with no copy yet (STEP / IGES / BREP, or a mesh-family file not falling back to
@@ -1059,9 +1061,9 @@ export default function PortalPage() {
     if (fileId === currentFileIdRef.current) setViewerReady(false);
   }, []);
 
-  // A big mesh-family file's copy is not coming: its original opens in the browser instead. The
-  // waiting view already released the page indicator; the original still has to load, so it returns,
-  // only for the file on screen (as in handleDrawingConverted).
+  // A big mesh-family file's copy is not coming and noCopyOutcome allows it: its original opens in the
+  // browser instead. The waiting view already released the page indicator; the original still has to
+  // load, so it returns, only for the file on screen (as in handleDrawingConverted).
   const handleBrowserFallback = useCallback((fileId: string) => {
     setBrowserFallbackIds((prev) => (prev.has(fileId) ? prev : new Set(prev).add(fileId)));
     if (fileId === currentFileIdRef.current) setViewerReady(false);

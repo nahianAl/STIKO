@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  COPY_CLAIM_STALE_MS, COPY_MAX_ATTEMPTS, COPY_POLL_INTERVAL_MS, COPY_WAIT_LIMIT_MS, LARGE_COPY_WAIT_LIMIT_MS,
+  BROWSER_FALLBACK_MAX_BYTES, COPY_CLAIM_STALE_MS, COPY_MAX_ATTEMPTS, COPY_POLL_INTERVAL_MS, COPY_WAIT_LIMIT_MS, LARGE_COPY_WAIT_LIMIT_MS,
   MESH_COPY_FORMATS, SERVER_COPY_FORMAT_ORDER,
   copyCapLikePattern, copyClaimDecision, copyClaimId, copyExpected, copyFamilyOf, copyMonthlyCap, copyPollStep,
   isCopyClaimId, isServerCopyFilename, noCopyOutcome, parseServerCopyFormats, serverCopyEnabled, serverCopyFormatOf,
@@ -44,18 +44,78 @@ test('a cad file wants a copy at every size; a mesh file only over 100 MiB', () 
 });
 
 test('no copy coming: cad files fail; mesh files open in the browser unless their copy failed for good', () => {
+  const MIB = 1024 * 1024;
+  const size = 150 * MIB; // under the browser ceiling: these assertions are about the answer, not the size
   const failed = { conversionStatus: 'failed', convertedStorageKey: null };
   const capped = { conversionStatus: null, convertedStorageKey: null, reason: 'capped' };
   const disabled = { conversionStatus: null, convertedStorageKey: null, reason: 'disabled' };
-  assert.equal(noCopyOutcome('a.step', true, failed), 'failed');
-  assert.equal(noCopyOutcome('a.step', false, disabled), 'failed');
-  assert.equal(noCopyOutcome('a.step', false, null), 'failed');
-  assert.equal(noCopyOutcome('m.obj', true, failed), 'failed');
-  assert.equal(noCopyOutcome('m.obj', true, capped), 'browser');
-  assert.equal(noCopyOutcome('m.obj', false, disabled), 'browser');
-  assert.equal(noCopyOutcome('m.obj', false, { conversionStatus: null, convertedStorageKey: null, reason: 'retry' }), 'browser');
-  assert.equal(noCopyOutcome('m.obj', false, null), 'browser');
-  assert.equal(noCopyOutcome('m.stl', false, failed), 'browser'); // not an answer from the route: no verdict
+  assert.equal(noCopyOutcome('a.step', size, true, failed), 'failed');
+  assert.equal(noCopyOutcome('a.step', size, false, disabled), 'failed');
+  assert.equal(noCopyOutcome('a.step', size, false, null), 'failed');
+  assert.equal(noCopyOutcome('m.obj', size, true, failed), 'failed');
+  assert.equal(noCopyOutcome('m.obj', size, true, capped), 'browser');
+  assert.equal(noCopyOutcome('m.obj', size, false, disabled), 'browser');
+  assert.equal(noCopyOutcome('m.obj', size, false, { conversionStatus: null, convertedStorageKey: null, reason: 'retry' }), 'browser');
+  assert.equal(noCopyOutcome('m.obj', size, false, null), 'browser');
+  assert.equal(noCopyOutcome('m.stl', size, false, failed), 'browser'); // not an answer from the route: no verdict
+});
+
+test('the browser ceiling is 210 MiB: the 200 MB promise plus the tiers\' hidden buffer', () => {
+  assert.equal(BROWSER_FALLBACK_MAX_BYTES, 210 * 1024 * 1024);
+});
+
+test('a mesh file with no copy coming opens in the browser up to the ceiling, and fails above it', () => {
+  const MIB = 1024 * 1024;
+  const at = BROWSER_FALLBACK_MAX_BYTES;
+  const answers = {
+    capped: [true, { conversionStatus: null, convertedStorageKey: null, reason: 'capped' }],
+    retry: [false, { conversionStatus: null, convertedStorageKey: null, reason: 'retry' }],
+    'not-configured': [false, { conversionStatus: null, convertedStorageKey: null, reason: 'not-configured' }],
+    'not ok, no reason': [false, { conversionStatus: null, convertedStorageKey: null }],
+    'not ok, failed status': [false, { conversionStatus: 'failed', convertedStorageKey: null }],
+    'no answer': [false, null],
+  };
+  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds']) {
+    for (const [label, [ok, body]] of Object.entries(answers)) {
+      assert.equal(noCopyOutcome(name, at, ok, body), 'browser', `${name} at the ceiling, ${label}`);
+      assert.equal(noCopyOutcome(name, at + 1, ok, body), 'failed', `${name} one byte over, ${label}`);
+      assert.equal(noCopyOutcome(name, 520 * MIB, ok, body), 'failed', `${name} at 520 MiB, ${label}`);
+    }
+  }
+});
+
+test('copies switched off (503 disabled) opens a mesh file in the browser at any size', () => {
+  const MIB = 1024 * 1024;
+  const disabled = { conversionStatus: null, convertedStorageKey: null, reason: 'disabled' };
+  for (const size of [BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB, 2048 * MIB]) {
+    assert.equal(noCopyOutcome('m.obj', size, false, disabled), 'browser', String(size));
+    assert.equal(noCopyOutcome('m.stl', size, true, disabled), 'browser', String(size)); // whatever the status
+  }
+});
+
+test('a mesh file whose copy failed for good fails at any size', () => {
+  const MIB = 1024 * 1024;
+  const failed = { conversionStatus: 'failed', convertedStorageKey: null };
+  for (const size of [1, 100 * MIB + 1, BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
+    assert.equal(noCopyOutcome('m.obj', size, true, failed), 'failed', String(size));
+  }
+});
+
+test('a cad file with no copy coming fails at every size and for every answer', () => {
+  const MIB = 1024 * 1024;
+  const bodies = [
+    null,
+    { conversionStatus: 'failed', convertedStorageKey: null },
+    { conversionStatus: null, convertedStorageKey: null, reason: 'disabled' },
+    { conversionStatus: null, convertedStorageKey: null, reason: 'capped' },
+  ];
+  for (const name of ['a.step', 'b.igs', 'c.brep']) {
+    for (const size of [1, BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
+      for (const body of bodies) {
+        for (const ok of [true, false]) assert.equal(noCopyOutcome(name, size, ok, body), 'failed', `${name} ${size} ${ok}`);
+      }
+    }
+  }
 });
 
 test('the switch is a lenient list of the canonical names; unset or empty is off', () => {

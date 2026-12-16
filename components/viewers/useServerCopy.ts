@@ -35,14 +35,16 @@ interface Options {
    * The browser never tries this file (skipsBrowser in lib/serverCopy.ts). It counts as failed from
    * the start: a coming copy is waited for (LARGE_COPY_WAIT_LIMIT_MS before "still preparing"). When no
    * copy is coming, a STEP / IGES / BREP file shows the failure at once, since nothing else will open
-   * it; a mesh-family file goes back to the browser through onNoCopy (noCopyOutcome), unless its copy
-   * failed for good.
+   * it; a mesh-family file goes back to the browser through onNoCopy (noCopyOutcome) when it is at most
+   * BROWSER_FALLBACK_MAX_BYTES (the "200 MB" rule) or its format's copies are switched off, and shows
+   * the failure above that or when its copy failed for good.
    */
   skipBrowser?: boolean;
   /**
    * No copy is coming for a file the browser skips, and its original may open in the browser after all
-   * (noCopyOutcome: a mesh-family file). The parent stops skipping the browser for it. Without this, such
-   * a file shows the failure view.
+   * (noCopyOutcome: a mesh-family file up to BROWSER_FALLBACK_MAX_BYTES, or of a format whose copies are
+   * switched off). The parent stops skipping the browser for it. Without this, such a file shows the
+   * failure view.
    */
   onNoCopy?: () => void;
   /** The copy exists: the parent records it on the file, and the viewer reopens on it. */
@@ -75,7 +77,11 @@ export function useServerCopy({
   const skip = useRef(skipBrowser);
   const copied = useRef(onCopy);
   const noCopy = useRef(onNoCopy);
+  // Fixed per file, but kept in a ref like the rest so the start effect still runs once per file: a
+  // refreshed file list that restated the size must not restart the copy request.
+  const size = useRef(fileSize);
   useEffect(() => {
+    size.current = fileSize;
     shown.current = modelShown;
     failed.current = browserFailed || skipBrowser;
     skip.current = skipBrowser;
@@ -142,9 +148,10 @@ export function useServerCopy({
       if (cancelled) return;
       if (!expected) {
         // No copy is coming. The browser may still be trying. For a file it skips, a mesh-family file
-        // opens in the browser after all (noCopyOutcome); anything else shows the failure.
+        // opens in the browser after all when noCopyOutcome allows it (up to BROWSER_FALLBACK_MAX_BYTES,
+        // or its format's copies are switched off); anything else shows the failure.
         if (skip.current) {
-          if (noCopyOutcome(filename, ok, first) === 'browser' && noCopy.current) noCopy.current();
+          if (noCopyOutcome(filename, size.current, ok, first) === 'browser' && noCopy.current) noCopy.current();
           else show('failed');
         }
         return;

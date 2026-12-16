@@ -170,18 +170,40 @@ export function copyExpected(ok: boolean, body: CopyStatusBody | null): boolean 
 }
 
 /**
+ * The biggest mesh-family file (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS) the viewer opens in the browser
+ * when no server copy is coming: the "200 MB" rule. Counted the way LARGE_MODEL_BYTES counts its
+ * "500 MB" (lib/modelLimits.ts): the promised size plus the tiers' hidden buffer. The planned tiers
+ * accept 100 / 210 / 520 MiB and advertise 100 / 200 / 500 MB, so any file the Standard tier accepts
+ * still falls back to the browser. Measured earlier: about 200 MiB opens in the browser, slowly;
+ * bigger files freeze or crash the tab. It lives here, not in modelLimits.ts, because modelLimits.ts
+ * imports this file (a second import the other way would be a cycle) and only noCopyOutcome uses it.
+ */
+export const BROWSER_FALLBACK_MAX_BYTES = 210 * 1024 * 1024;
+
+/**
  * For a file the browser skips, when the start route says no copy is coming. 'failed' shows the
  * failure view. 'browser' opens the original in the browser, as before copies existed.
  *
  * A STEP / IGES / BREP file always fails: the browser cannot convert it at this size. A mesh-format
- * file fails only when the route answered that its copy failed for good (200, status 'failed', no
- * reason). Switched off, not configured, over the cap, a worker that could not start, or no answer
- * at all opens the original, which is what happened to it before copies existed.
+ * file is decided by what the route said:
+ *   - its copy failed for good (200, status 'failed', no reason): 'failed', at any size;
+ *   - copies switched off for its format (reason 'disabled', the route's 503): 'browser', at any size,
+ *     which is what happened to it before copies existed;
+ *   - any other no-copy answer (reason 'not-configured', 'capped' or 'retry', a refusal without one of
+ *     those, or no answer at all): 'browser' while the file is at most BROWSER_FALLBACK_MAX_BYTES,
+ *     'failed' above it, where the browser would freeze or crash.
  */
-export function noCopyOutcome(filename: string, ok: boolean, body: CopyStatusBody | null): 'failed' | 'browser' {
+export function noCopyOutcome(
+  filename: string,
+  fileSize: number,
+  ok: boolean,
+  body: CopyStatusBody | null
+): 'failed' | 'browser' {
   const format = serverCopyFormatOf(filename);
   if (!format || copyFamilyOf(format) === 'cad') return 'failed';
-  return ok && body?.conversionStatus === 'failed' && !body.reason ? 'failed' : 'browser';
+  if (ok && body?.conversionStatus === 'failed' && !body.reason) return 'failed';
+  if (body?.reason === 'disabled') return 'browser';
+  return fileSize <= BROWSER_FALLBACK_MAX_BYTES ? 'browser' : 'failed';
 }
 
 export type CopyPollStep = 'swap' | 'stop' | 'show-failed' | 'show-slow' | 'wait';
