@@ -226,6 +226,29 @@ test('merged: a near-default transform on a light, its target, joined copies of 
   }
 });
 
+// flatten splits a world matrix scaled to nothing into NaN. JSON has no NaN: the writer leaves such a value
+// out, and writing node transforms exactly must too, or the copy would hold nulls where glTF needs numbers.
+test('both modes: a node under a parent scaled to nothing gets no null in its transform', async () => {
+  for (const maxExactTriangles of [undefined, 0]) {
+    const root = new THREE.Group();
+    const gone = new THREE.Group();
+    gone.scale.set(0, 0, 0);
+    gone.position.set(1, 0, 0);
+    const sun = new THREE.DirectionalLight();
+    sun.position.set(0, 2, 0);
+    const empty = new THREE.Group();
+    empty.rotation.set(0.3, 0, 0);
+    gone.add(sun, empty);
+    root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial()), gone);
+    const copy = await sceneToCopy(root, { of: 'fbx', maxExactTriangles });
+    for (const node of glbJson(copy.glb).nodes) {
+      for (const key of ['translation', 'rotation', 'scale']) {
+        assert.ok((node[key] ?? []).every(Number.isFinite), `${copy.mode}: ${key} ${JSON.stringify(node[key])}`);
+      }
+    }
+  }
+});
+
 test('the comparison sees a moved triangle and a missing one, and allows rounding', async () => {
   const make = (shift, drop = false, flip = false) => {
     const positions = [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0];

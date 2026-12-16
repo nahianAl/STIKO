@@ -188,8 +188,10 @@ const DEFAULT_TRS = [['translation', 'getTranslation', [0, 0, 0]], ['rotation', 
  * within 1e-5 of the default (MathUtils.eq's tolerance, @gltf-transform/core 4.4.2). A Blender FBX carries
  * a turn of about 3.8e-8 rad on its models, and a small model can be moved by less than 1e-5: dropped,
  * they move what is drawn, and grazing ray hits by more than the gate allows. So every value that is not
- * exactly the default goes back into the written JSON. The writer lists the nodes in root.listNodes()
- * order (GLTFWriter: json.nodes = root.listNodes().map(...)); a different count or name stops the copy.
+ * exactly the default goes back into the written JSON. A value with a NaN (flatten's split of a node under
+ * a parent scaled to nothing) stays as the writer left it, left out: JSON has no NaN, only null, which
+ * glTF forbids. The writer lists the nodes in root.listNodes() order (GLTFWriter: json.nodes =
+ * root.listNodes().map(...)); a different count or name stops the copy.
  */
 function exactNodeTransforms(doc, json) {
   const nodes = doc.getRoot().listNodes();
@@ -199,7 +201,7 @@ function exactNodeTransforms(doc, json) {
     if ((defs[i].name ?? '') !== node.getName()) throw new Error('copy nodes out of step with the writer');
     for (const [key, get, unit] of DEFAULT_TRS) {
       const value = node[get]();
-      if (value.some((x, k) => x !== unit[k])) defs[i][key] = Array.from(value);
+      if (value.every(Number.isFinite) && value.some((x, k) => x !== unit[k])) defs[i][key] = Array.from(value);
     }
   });
 }
