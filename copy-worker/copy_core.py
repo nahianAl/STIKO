@@ -48,6 +48,14 @@ BROWSER_FAILED = 4
 # The viewer gives up on its own conversion after 120 s; here the same converter gets 3 minutes before the
 # OCP reader takes over. Spec amendment 2026-12-14.
 BROWSER_TIMEOUT_S = 180
+# The browser's converter only gets what a browser can be given: MAX_MODEL_BYTES (lib/fileFormats.ts).
+# Larger files go straight to the OCP reader. On Modal, 2026-12-15, the browser's converter spent its
+# full 3 minutes on a 281 MB STEP, and left every part empty in 286 and 485 MB BREPs and a 284 MB IGES.
+BROWSER_MAX_BYTES = 100 * 1024 * 1024
+
+
+def browser_can_open(src):
+    return Path(src).stat().st_size <= BROWSER_MAX_BYTES
 
 
 def input_suffix(filename):
@@ -123,11 +131,12 @@ def run_browser(src, glb, run=subprocess.run, node=NODE):
 
 
 def convert(src, workdir, glb, run=subprocess.run, use_browser=True):
-    """src → glb. First the browser's own converter (run_browser). When it cannot, the OCP reader, the way the
-    browser's STEPLoader would (stepToGlb in lib/model/stepToGlb.ts): the surfaces if there are any; for a STEP
-    file without them, its curves; otherwise a verdict. Returns which route made the copy: 'browser' or 'ocp'.
+    """src → glb. First the browser's own converter (run_browser), for a file a browser could be given
+    (BROWSER_MAX_BYTES). When it cannot, or the file is larger, the OCP reader, the way the browser's
+    STEPLoader would (stepToGlb in lib/model/stepToGlb.ts): the surfaces if there are any; for a STEP file
+    without them, its curves; otherwise a verdict. Returns which route made the copy: 'browser' or 'ocp'.
     use_browser=False forces the OCP route, for the fidelity gate only."""
-    if use_browser and run_browser(src, glb, run=run):
+    if use_browser and browser_can_open(src) and run_browser(src, glb, run=run):
         check_glb(glb)
         return 'browser'
     prefix = Path(workdir) / 'dump'

@@ -1,4 +1,4 @@
-import { MAX_MODEL_LABEL } from './fileFormats.ts';
+import { DEFAULT_UPLOAD_LIMITS, tooLargeMessage, type UploadLimits } from './modelLimits.ts';
 /**
  * Copy for the two places the upload screens tell someone a file didn't go in:
  *
@@ -7,7 +7,7 @@ import { MAX_MODEL_LABEL } from './fileFormats.ts';
  * - the red notice under the dropzone when it turns files away before upload
  *   (`refusalSentence`, `sizeRefusalText`, `unsupportedFormatText`, `formatLargeSize`).
  *
- * Pure (its one import, lib/fileFormats.ts, is pure too, and imports stay relative `.ts` ones)
+ * Pure (lib/modelLimits.ts and what it imports are pure too, and imports stay relative `.ts` ones)
  * so it can be unit tested under plain `node --test` (lib/useUpload.ts is a React hook, and
  * components/ui/FileDropzone.tsx a component) and shared by the new-package page and the
  * add-submission drawer rather than copied between them.
@@ -83,10 +83,13 @@ export function formatLargeSize(bytes: number): string {
 
 /**
  * What follows a too-large file's name. Never suggests compressing: Draco- and meshopt-compressed
- * GLBs don't open (the viewer has no decoders) and archives aren't accepted.
+ * GLBs don't open (the viewer has no decoders) and archives aren't accepted. `limits` are the
+ * person's (lib/modelLimits.ts); the default gives the line everyone off the admin list has always
+ * seen. The admins' line names their two limits instead of advising a lighter export.
  */
-export function sizeRefusalText(bytes: number): string {
-  return `${formatLargeSize(bytes)}. 3D files can be up to ${MAX_MODEL_LABEL}. Export a lighter file, then upload.`;
+export function sizeRefusalText(bytes: number, limits: UploadLimits = DEFAULT_UPLOAD_LIMITS): string {
+  const advice = limits.largeModelBytes === null ? ' Export a lighter file, then upload.' : '';
+  return `${formatLargeSize(bytes)}. ${tooLargeMessage(limits)}${advice}`;
 }
 
 /** What follows an unsupported file's name when the notice's sentence no longer says why. */

@@ -13,13 +13,23 @@ const LINES: Record<Shown, [string, string]> = {
   slow: ['Still preparing this model.', 'Check back in a few minutes.'],
 };
 
+/** For a file the browser never tries (skipsBrowser in lib/serverCopy.ts). "slow" is shared. */
+const LARGE_LINES: Record<Exclude<Shown, 'slow'>, [string, string]> = {
+  waiting: ['Preparing model…', 'Large files take a few minutes.'],
+  failed: [
+    "This model is too large to open in the browser, and Stiko couldn't prepare a viewing copy.",
+    'Try opening it again later, or download it.',
+  ],
+};
+
 /**
  * Shown instead of "This 3D file could not be displayed." when the browser could not open a STEP,
- * IGES or BREP file but the server is making its copy (lib/serverCopy.ts). ViewerContainer opens the
- * copy the moment it exists; this covers the wait and its two other endings.
+ * IGES or BREP file but the server is making its copy (lib/serverCopy.ts), and for every file too
+ * large for the browser to try (`large`). ViewerContainer opens the copy the moment it exists; this
+ * covers the wait and its two other endings.
  */
-export default function ServerCopyWaiter({ view }: { view: Shown }) {
-  const [title, detail] = LINES[view];
+export default function ServerCopyWaiter({ view, large = false }: { view: Shown; large?: boolean }) {
+  const [title, detail] = large && view !== 'slow' ? LARGE_LINES[view] : LINES[view];
   return (
     <div role="status" aria-live="polite" className="flex h-full w-full items-center justify-center p-8">
       <div className="max-w-sm text-center">

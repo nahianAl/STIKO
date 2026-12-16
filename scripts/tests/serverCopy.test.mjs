@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  COPY_CLAIM_STALE_MS, COPY_MAX_ATTEMPTS, COPY_POLL_INTERVAL_MS, COPY_WAIT_LIMIT_MS,
+  COPY_CLAIM_STALE_MS, COPY_MAX_ATTEMPTS, COPY_POLL_INTERVAL_MS, COPY_WAIT_LIMIT_MS, LARGE_COPY_WAIT_LIMIT_MS,
   copyCapLikePattern, copyClaimDecision, copyClaimId, copyExpected, copyMonthlyCap, copyPollStep,
   isCopyClaimId, isServerCopyFilename, parseServerCopyFormats, serverCopyEnabled, serverCopyFormatOf,
-  serverCopyKey,
+  serverCopyKey, skipsBrowser,
 } from '../../lib/serverCopy.ts';
 
 const NOW = new Date('2026-12-13T10:00:00.000Z');
@@ -88,4 +88,38 @@ test('while a copy is expected: swap before the model shows or after the browser
   assert.equal(copyPollStep('processing', null, false, null, t + 10 * COPY_WAIT_LIMIT_MS), 'wait');
   assert.equal(copyPollStep('processing', null, false, t, t + COPY_WAIT_LIMIT_MS - 1), 'wait');
   assert.equal(copyPollStep('processing', null, false, t, t + COPY_WAIT_LIMIT_MS), 'show-slow');
+});
+
+test('a STEP, IGES or BREP file over 100 MB with no copy skips the browser, whether or not copies are on', () => {
+  const MIB = 1024 * 1024;
+  const saved = process.env.SERVER_COPY_FORMATS;
+  delete process.env.SERVER_COPY_FORMATS;
+  try {
+    for (const name of ['a.step', 'a.STP', 'b.igs', 'b.iges', 'c.brep']) {
+      assert.equal(skipsBrowser(name, 100 * MIB + 1, null), true, name);
+      assert.equal(skipsBrowser(name, 100 * MIB, null), false, name);
+      assert.equal(skipsBrowser(name, 300 * MIB, 'k.glb'), false, name);
+    }
+    for (const name of ['d.glb', 'e.obj', 'f.pdf', 'g.sldprt']) {
+      assert.equal(skipsBrowser(name, 300 * MIB, null), false, name);
+    }
+    process.env.SERVER_COPY_FORMATS = 'step';
+    assert.equal(skipsBrowser('c.brep', 300 * MIB, null), true, 'brep with only step switched on');
+    assert.equal(skipsBrowser('a.step', 300 * MIB, null), true, 'step with step switched on');
+  } finally {
+    if (saved === undefined) delete process.env.SERVER_COPY_FORMATS;
+    else process.env.SERVER_COPY_FORMATS = saved;
+  }
+});
+
+test('a file that skipped the browser waits 15 minutes before "still preparing"', () => {
+  const t = NOW.getTime();
+  const L = LARGE_COPY_WAIT_LIMIT_MS;
+  assert.equal(L, 900_000);
+  assert.equal(copyPollStep('processing', null, false, t, t + COPY_WAIT_LIMIT_MS, L), 'wait');
+  assert.equal(copyPollStep('processing', null, false, t, t + L - 1, L), 'wait');
+  assert.equal(copyPollStep('processing', null, false, t, t + L, L), 'show-slow');
+  assert.equal(copyPollStep('completed', 'k.glb', false, t, t + 1, L), 'swap');
+  assert.equal(copyPollStep('failed', null, false, t, t + 1, L), 'show-failed');
+  assert.equal(copyPollStep(null, null, false, t, t + 1, L), 'show-failed');
 });

@@ -19,6 +19,7 @@ import VideoViewer from './VideoViewer';
 import CadPreparer from './CadPreparer';
 import ServerCopyWaiter from './ServerCopyWaiter';
 import { useServerCopy } from './useServerCopy';
+import { skipsBrowser } from '@/lib/serverCopy';
 import dynamic from 'next/dynamic';
 
 const PDFKonvaViewer = dynamic(() => import('./PDFKonvaViewer'), { ssr: false });
@@ -161,7 +162,7 @@ export default function ViewerContainer({
 }: ViewerContainerProps) {
   const ext = getExtension(file.filename);
   const [url, setUrl] = useState<string | null>(null);
-  const [error, setError] = useState(false);
+  const [errorKey, setErrorKey] = useState<string | null>(null);
 
   // The optimized copy is what the viewer wants whenever one exists; downloads elsewhere
   // still serve file.storageKey, so an uploader always gets their own file back untouched.
@@ -170,19 +171,25 @@ export default function ViewerContainer({
   // client-optimized GLB leaves conversion_status NULL, because that column means "a
   // CloudConvert job reached this state" and nothing else.
   const viewerKey = file.convertedStorageKey ?? file.storageKey;
+  // Kept per viewerKey, like shownKey and failedKey below: this component is not remounted per file, so a
+  // plain flag would carry one file's failure into the next file's first render.
+  const error = errorKey === viewerKey;
   // A DWG/DXF is shown through its converted PDF; until that exists it is 'drawing'.
   const kind = viewerKindFor(file.filename, file.convertedStorageKey);
   // A CAD file (SolidWorks, Inventor, …) is shown through its GLB; until that exists it is pending.
   const pendingCad = isPendingCad(file.filename, file.convertedStorageKey);
   // No `kind` value means 3D (images and video are 'other' too): the render below asks the same question.
   const isModel = opensAsModel(file.filename, file.convertedStorageKey);
+  // A STEP / IGES / BREP file over 100 MB with no copy yet: never fetched or converted in this tab.
+  // The viewer waits for the server copy instead (lib/serverCopy.ts, skipsBrowser).
+  const skipBrowser = skipsBrowser(file.filename, file.fileSize, file.convertedStorageKey);
 
   // Fetch presigned URL
   useEffect(() => {
     let cancelled = false;
     setUrl(null);
-    setError(false);
-    if (kind === 'drawing' || pendingCad) return;
+    setErrorKey(null);
+    if (kind === 'drawing' || pendingCad || skipBrowser) return;
 
     fetch(`/api/files/url?key=${encodeURIComponent(viewerKey)}`)
       .then(res => {
@@ -194,7 +201,7 @@ export default function ViewerContainer({
       })
       .catch(() => {
         if (cancelled) return;
-        setError(true);
+        setErrorKey(viewerKey);
         // The walkthrough moves a 3D model that cannot load to the PDF, and skips a step whose PDF
         // cannot load either. Once per failure: here, never from render.
         walkthroughSignal({ name: 'viewer-load-failed', model: isModel });
@@ -202,7 +209,7 @@ export default function ViewerContainer({
     return () => {
       cancelled = true;
     };
-  }, [viewerKey, kind, pendingCad, isModel]);
+  }, [viewerKey, kind, pendingCad, isModel, skipBrowser]);
 
   // A STEP / IGES / BREP file with no stored copy is tessellated in this tab. If this person is the
   // one allowed to store it (the server's verdict), keep the first success, so no later open by
@@ -215,7 +222,7 @@ export default function ViewerContainer({
   const copyFileId = file.id;
   const copyFilename = file.filename;
   useEffect(() => {
-    if (!url || !canSaveViewerCopy || keptCopies.has(copyFileId)) return;
+    if (!url || skipBrowser || !canSaveViewerCopy || keptCopies.has(copyFileId)) return;
     wantViewerCopy(url, (glb) => {
       void saveViewerCopy(copyFileId, glb).then((outcome) => {
         if (outcome === 'saved') {
@@ -226,7 +233,7 @@ export default function ViewerContainer({
         }
       });
     });
-  }, [url, canSaveViewerCopy, copyFileId, copyFilename]);
+  }, [url, skipBrowser, canSaveViewerCopy, copyFileId, copyFilename]);
 
   // A STEP / IGES / BREP file with no copy yet: ask the server to make one (lib/serverCopy.ts) and,
   // if the browser's own conversion fails while a copy is coming, wait for the copy instead of
@@ -240,6 +247,7 @@ export default function ViewerContainer({
     convertedStorageKey: file.convertedStorageKey,
     modelShown: shownKey === viewerKey,
     browserFailed: failedKey === viewerKey,
+    skipBrowser,
     onCopy: (convertedKey) => onDrawingConverted(file.id, convertedKey),
   });
   const handleModelReady = useCallback(() => {
@@ -257,9 +265,15 @@ export default function ViewerContainer({
     kind !== 'other' ||
     opensAsModel(file.filename, file.convertedStorageKey) ||
     pendingCad;
+  // Reported one tick late: the page resets its indicator for a newly selected file in an effect of
+  // its own, which React runs after this child's effect in the same commit and which would undo an
+  // immediate report. viewerKey re-reports when one such file follows another, since this component
+  // is not remounted per file.
   useEffect(() => {
-    if (error || !isViewable) onReady?.();
-  }, [error, isViewable, onReady]);
+    if (!(error || !isViewable || skipBrowser)) return;
+    const timer = setTimeout(() => onReady?.(), 0);
+    return () => clearTimeout(timer);
+  }, [error, isViewable, skipBrowser, viewerKey, onReady]);
 
   if (kind === 'drawing') {
     return (
@@ -282,6 +296,12 @@ export default function ViewerContainer({
         onReady={onReady}
       />
     );
+  }
+
+  // Too large for the browser to try: wait for the server's copy. When it lands, onCopy records it on
+  // the file, skipBrowser turns false, and the model opens from the copy like any other.
+  if (skipBrowser) {
+    return <ServerCopyWaiter view={copyView === 'idle' ? 'waiting' : copyView} large />;
   }
 
   if (error) {

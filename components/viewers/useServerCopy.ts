@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   COPY_POLL_INTERVAL_MS,
+  COPY_WAIT_LIMIT_MS,
+  LARGE_COPY_WAIT_LIMIT_MS,
   copyExpected,
   copyPollStep,
   isServerCopyFilename,
@@ -26,6 +28,12 @@ interface Options {
   modelShown: boolean;
   /** The browser's own conversion of this file failed. */
   browserFailed: boolean;
+  /**
+   * The browser never tries this file (skipsBrowser in lib/serverCopy.ts). It counts as failed from
+   * the start: a coming copy is waited for (LARGE_COPY_WAIT_LIMIT_MS before "still preparing"), and
+   * no copy coming shows the failure at once, since nothing else will open it.
+   */
+  skipBrowser?: boolean;
   /** The copy exists: the parent records it on the file, and the viewer reopens on it. */
   onCopy: (convertedStorageKey: string) => void;
 }
@@ -43,16 +51,19 @@ export function useServerCopy({
   convertedStorageKey,
   modelShown,
   browserFailed,
+  skipBrowser = false,
   onCopy,
 }: Options): ServerCopyView {
   const [state, setState] = useState<{ fileId: string; view: ServerCopyView }>({ fileId, view: 'idle' });
   // Read by the timers, so they always see the latest render's values.
   const shown = useRef(modelShown);
-  const failed = useRef(browserFailed);
+  const failed = useRef(browserFailed || skipBrowser);
+  const skip = useRef(skipBrowser);
   const copied = useRef(onCopy);
   useEffect(() => {
     shown.current = modelShown;
-    failed.current = browserFailed;
+    failed.current = browserFailed || skipBrowser;
+    skip.current = skipBrowser;
     copied.current = onCopy;
   });
 
@@ -71,7 +82,8 @@ export function useServerCopy({
       // An unanswered check is not a verdict: it counts as still processing, under the same time limit.
       const status = body ? body.conversionStatus : 'processing';
       const key = body?.convertedStorageKey ?? null;
-      const step = copyPollStep(status, key, shown.current, failedAt, Date.now());
+      const limit = skip.current ? LARGE_COPY_WAIT_LIMIT_MS : COPY_WAIT_LIMIT_MS;
+      const step = copyPollStep(status, key, shown.current, failedAt, Date.now(), limit);
       if (step === 'wait') {
         show('waiting');
         return false;
@@ -95,7 +107,9 @@ export function useServerCopy({
     };
 
     const start = async () => {
-      let expected = expectedByFile.get(fileId);
+      // A file the browser skips asks the start route on every open: nothing else re-claims a copy job
+      // that crashed, and the route is idempotent. Everything else keeps the per-tab answer.
+      let expected = skip.current ? undefined : expectedByFile.get(fileId);
       let first: CopyStatusBody | null = null;
       if (expected === undefined) {
         try {
@@ -107,7 +121,12 @@ export function useServerCopy({
           expected = false;
         }
       }
-      if (cancelled || !expected) return;
+      if (cancelled) return;
+      if (!expected) {
+        // No copy is coming. The browser may still be trying; for a file it skips, nothing is.
+        if (skip.current) show('failed');
+        return;
+      }
       if (first && settle(first)) return;
       timer = setTimeout(poll, first ? COPY_POLL_INTERVAL_MS : 0);
     };
