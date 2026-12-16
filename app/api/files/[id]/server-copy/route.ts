@@ -16,6 +16,7 @@ import {
   isServerCopyFilename,
   serverCopyEnabled,
   serverCopyKey,
+  wantsServerCopy,
 } from '@/lib/serverCopy';
 
 export const maxDuration = 30;
@@ -26,6 +27,7 @@ const URL_TTL_S = 3600;
 
 type Row = {
   filename: string;
+  fileSize: string | number;
   storageKey: string;
   conversionStatus: ConversionStatus;
   convertedStorageKey: string | null;
@@ -63,14 +65,20 @@ export async function POST(_request: NextRequest, { params }: { params: { id: st
   if (!access) return NextResponse.json({ error: 'Not found' }, { status: 404 });
 
   const rows = (await sql`
-    SELECT filename, storage_key AS "storageKey", conversion_status AS "conversionStatus",
-           converted_storage_key AS "convertedStorageKey", conversion_job_id AS "conversionJobId"
+    SELECT filename, file_size AS "fileSize", storage_key AS "storageKey",
+           conversion_status AS "conversionStatus", converted_storage_key AS "convertedStorageKey",
+           conversion_job_id AS "conversionJobId"
     FROM files WHERE id = ${params.id}
   `) as Row[];
   const file = rows[0];
   if (!file) return NextResponse.json({ error: 'Not found' }, { status: 404 });
   if (!isServerCopyFilename(file.filename)) {
-    return NextResponse.json({ error: 'Not a STEP, IGES or BREP file' }, { status: 400 });
+    return NextResponse.json({ error: 'Not a format Stiko makes viewing copies of' }, { status: 400 });
+  }
+  // OBJ, FBX, 3MF, STL, PLY, DAE, 3DS and Rhino files are copied only over 100 MB: smaller ones open
+  // in the browser. The viewer never asks for one; refusing protects the monthly cap.
+  if (!wantsServerCopy(file.filename, Number(file.fileSize))) {
+    return NextResponse.json({ error: 'Only files over 100 MB of this format get a viewing copy' }, { status: 400 });
   }
   if (file.convertedStorageKey) return reply(file.conversionStatus, file.convertedStorageKey);
   if (!serverCopyEnabled(file.filename)) return reply(null, null, 'disabled', 503);

@@ -52,7 +52,7 @@ export interface EngineEnv extends TransferEnv {
   readPlanLimit: (res: Response) => Promise<PlanLimitPayload | null>;
   openUpgradeDialog: (payload: PlanLimitPayload) => void;
   /** Called after a file is registered, for the conversions the server starts. */
-  afterRegistered: (fileId: string, filename: string) => void;
+  afterRegistered: (fileId: string, filename: string, bytes: number) => void;
   /** Operational report, never awaited and never able to fail an upload. */
   report: (r: UploadReport) => void;
   /** What the batch is doing, whenever it changes: drives the leave-page warning and the crash note. */
@@ -326,7 +326,7 @@ export function createUploadEngine(env: EngineEnv, onChange: (items: UploadItem[
       resumable.delete(entry.path);
       if (!mine()) return;
 
-      env.afterRegistered(p.fileId, entry.file.name);
+      env.afterRegistered(p.fileId, entry.file.name, size);
       patch(entry.path, { state: 'done', progress: 100, error: undefined, reconnecting: false });
       if (env.shouldPrepareVariant(entry.file.name, size)) {
         variantQueue.push({ path: entry.path, file: entry.file, fileId: p.fileId });
