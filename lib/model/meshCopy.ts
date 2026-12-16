@@ -156,6 +156,14 @@ const NULLABLE: Readonly<Record<string, 'number' | 'string'>> = {
   precision: 'string', internalFormat: 'string',
 };
 
+/**
+ * The keys the writer records that a fresh instance lacks, and their kind: FBXLoader's numeric ID on objects
+ * and textures, and OBJLoader's flatShading on line and point materials, which have none of their own. Any
+ * other key a fresh instance lacks (geometry or material on a Group, boundingSphere, skeleton or
+ * morphTargetInfluences on a Mesh, …) is structure three reads, and a record never sets it.
+ */
+const ABSENT: Readonly<Record<string, 'number' | 'boolean'>> = { ID: 'number', flatShading: 'boolean' };
+
 /** How many numbers a Vector2, 3 or 4 holds; 0 for anything else. */
 function vectorSize(value: unknown): number {
   const v = value as { isVector2?: boolean; isVector3?: boolean; isVector4?: boolean } | null | undefined;
@@ -170,9 +178,9 @@ const finiteNumbers = (a: unknown, n: number): a is number[] =>
  * nothing else: never a key of `skip` (the writer's), a type flag (isMesh, …) or a prototype key; a colour
  * or vector only into the Color or Vector the target already holds there, with as many finite numbers; a
  * number, boolean or string only where the target holds the same kind, or a null that takes that kind
- * (NULLABLE); and a number or boolean, never a string, under a key the target lacks (FBXLoader's numeric ID
- * on objects and textures; OBJLoader's flatShading on line and point materials). So never into a method, an
- * object, a callback slot or the parent, and never shader code.
+ * (NULLABLE); and under a key the target lacks, only the two the writer records there, each of its kind
+ * (ABSENT). So never into a method, an object, a callback slot, the parent or a key three reads as
+ * structure, and never shader code.
  */
 export function applyProps(target: object, props: RecordProps, skip: ReadonlySet<string>): void {
   if (!props || typeof props !== 'object') return;
@@ -193,17 +201,26 @@ export function applyProps(target: object, props: RecordProps, skip: ReadonlySet
     if (kind !== 'number' && kind !== 'boolean' && kind !== 'string') continue;
     const fits = typeof current === kind
       || (current === null && Object.hasOwn(NULLABLE, key) && NULLABLE[key] === kind)
-      || (current === undefined && kind !== 'string' && !(key in t));
+      || (current === undefined && !(key in t) && Object.hasOwn(ABSENT, key) && ABSENT[key] === kind);
     if (fits) t[key] = value;
   }
 }
+
+/**
+ * A material's texture slots, as three r169 names them: map, matcap and every key ending in Map (normalMap,
+ * envMap, …). The writer records a texture only under one (recordMaterial), and buildMaterial sets one only
+ * there. Every other null on a fresh material takes no texture: clippingPlanes (an array of planes, which the
+ * viewer clips with), precision, blendSrcAlpha, blendDstAlpha, blendEquationAlpha and shadowSide.
+ */
+export const isTextureSlot = (key: string): boolean => key === 'map' || key === 'matcap' || key.endsWith('Map');
 
 export function recordMaterial(material: THREE.Material, textureIndex: (texture: THREE.Texture) => number): MaterialRecord {
   const Known = Object.hasOwn(MATERIAL_TYPES, material.type) ? MATERIAL_TYPES[material.type] : undefined;
   const fresh = Known ? new Known() : new (material.constructor as Ctor<THREE.Material>)();
   const maps: Record<string, number> = {};
   for (const [key, value] of Object.entries(material)) {
-    if ((value as THREE.Texture | null)?.isTexture) maps[key.startsWith('_') ? key.slice(1) : key] = textureIndex(value as THREE.Texture);
+    const name = key.startsWith('_') ? key.slice(1) : key;
+    if ((value as THREE.Texture | null)?.isTexture && isTextureSlot(name)) maps[name] = textureIndex(value as THREE.Texture);
   }
   return { type: material.type, props: recordProps(material, fresh, MATERIAL_SKIP), maps };
 }
@@ -212,7 +229,10 @@ export function recordMaterial(material: THREE.Material, textureIndex: (texture:
 const inRange = (index: unknown, list: readonly unknown[]): index is number =>
   Number.isInteger(index) && (index as number) >= 0 && (index as number) < list.length;
 
-/** A map goes only into a slot that holds a texture, or the null of an empty one, and only from an index of `textures`. */
+/**
+ * A map goes only into a texture slot (isTextureSlot, the writer's rule) that holds a texture, or the null of
+ * an empty one, and only from an index of `textures`.
+ */
 export function buildMaterial(record: MaterialRecord, textures: readonly THREE.Texture[]): THREE.Material {
   const Known = Object.hasOwn(MATERIAL_TYPES, record.type) ? MATERIAL_TYPES[record.type] : THREE.MeshStandardMaterial;
   const material = new Known();
@@ -220,7 +240,7 @@ export function buildMaterial(record: MaterialRecord, textures: readonly THREE.T
   const m = material as unknown as Record<string, unknown>;
   const maps = record.maps && typeof record.maps === 'object' ? record.maps : {};
   for (const [key, index] of Object.entries(maps)) {
-    if (UNSAFE_KEYS.has(key)) continue;
+    if (UNSAFE_KEYS.has(key) || !isTextureSlot(key)) continue;
     const slot = m[key] as THREE.Texture | null | undefined;
     if ((slot === null || slot?.isTexture === true) && inRange(index, textures)) m[key] = textures[index];
   }

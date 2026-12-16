@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  MATERIAL_SKIP, MESH_COPY_SOURCES, MESH_COPY_VERSION, OBJECT_SKIP, TEXTURE_SKIP, applyProps, buildMaterial, encodeGroups, meshCopyGeometry, meshCopyInfo,
+  MATERIAL_SKIP, MESH_COPY_SOURCES, MESH_COPY_VERSION, OBJECT_SKIP, TEXTURE_SKIP, applyProps, buildMaterial, encodeGroups, isTextureSlot, meshCopyGeometry, meshCopyInfo,
   meshCopyPlugin, meshCopySource, recordMaterial, recordObject, recordProps, recordTexture, restoreMeshCopy,
 } from '../../lib/model/meshCopy.ts';
 import { browserTexture } from '../../lib/model/meshCopyTextures.ts';
@@ -317,6 +317,27 @@ test('a map is set only into a texture slot, from an index in range', () => {
   assert.equal(m.onBeforeCompile, THREE.Material.prototype.onBeforeCompile);
   assert.deepEqual(m.defines, new THREE.MeshPhongMaterial().defines);
   assert.equal(Object.hasOwn(m, 'ghostMap'), false);
+  // Six props three leaves null hold no texture: a Texture in clippingPlanes throws where the viewer clips
+  // (localClippingEnabled), and the others take a string or a number. Only the texture slots the writer
+  // records (isTextureSlot) take one, on the writer's side and here.
+  const NOT_SLOTS = ['clippingPlanes', 'precision', 'blendSrcAlpha', 'blendDstAlpha', 'blendEquationAlpha', 'shadowSide'];
+  for (const type of ['MeshStandardMaterial', 'MeshPhongMaterial', 'LineBasicMaterial', 'PointsMaterial']) {
+    const built = buildMaterial({ type, props: {}, maps: Object.fromEntries(NOT_SLOTS.map((key) => [key, 0])) }, textures);
+    for (const key of NOT_SLOTS) assert.equal(built[key], null, `${type} ${key}`);
+  }
+  for (const key of NOT_SLOTS) assert.equal(isTextureSlot(key), false, key);
+  // Every other null on a fresh material is a texture slot, which takes a map.
+  for (const type of ['MeshPhysicalMaterial', 'MeshToonMaterial', 'MeshMatcapMaterial', 'MeshLambertMaterial', 'SpriteMaterial']) {
+    const fresh = new THREE[type]();
+    const slots = Object.keys(fresh).filter((key) => fresh[key] === null && !NOT_SLOTS.includes(key));
+    assert.ok(slots.length && slots.every(isTextureSlot), `${type}: ${slots}`);
+    const built = buildMaterial({ type, props: {}, maps: Object.fromEntries(slots.map((key) => [key, 0])) }, textures);
+    for (const key of slots) assert.equal(built[key], textures[0], `${type} ${key}`);
+  }
+  // The writer records a texture only under a slot: one left under another key is not a map.
+  const stray = new THREE.MeshStandardMaterial({ map: textures[0] });
+  stray.clippingPlanes = textures[1];
+  assert.deepEqual(recordMaterial(stray, (t) => textures.indexOf(t)).maps, { map: 0 });
 });
 
 test('material indices are used only as integers in range; anything else leaves the loader’s material, and never throws', () => {
@@ -366,6 +387,35 @@ test('crafted node props set nothing three reads as structure or code', () => {
   assert.deepEqual(node.children, []);
   assert.equal(node.renderOrder, 4);
   assert.equal(odd.castShadow, false);
+  // Keys a Group or a plain Mesh lacks, which three reads as structure wherever they are set: <Center>'s box
+  // (Box3#setFromObject(…, true)) reads geometry, the frustum cull reads boundingSphere, the clipping planes
+  // read material. Of the keys a fresh instance lacks, only the two the writer records are set, each of its
+  // own kind: FBXLoader's numeric ID and OBJLoader's boolean flatShading.
+  const structure = {
+    geometry: 1, material: 2, boundingBox: 3, boundingSphere: 1, skeleton: 4,
+    morphTargetInfluences: 5, morphTargetDictionary: 6, count: 7, bindMatrix: true,
+  };
+  const group = new THREE.Group();
+  group.userData.stikoProps = { ...structure, ID: 7, flatShading: true };
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
+  mesh.userData.stikoProps = { ...structure, ID: 'seven', flatShading: 1 };
+  const before = { geometry: mesh.geometry, material: mesh.material };
+  const crafted = new THREE.Group();
+  crafted.userData.stikoCopy = { version: 1, of: 'fbx', materials: [], textures: [] };
+  crafted.add(group, mesh);
+  restoreMeshCopy(crafted, []);
+  for (const key of Object.keys(structure)) {
+    assert.equal(Object.hasOwn(group, key), false, `Group ${key}`);
+    if (!(key in before)) assert.equal(Object.hasOwn(mesh, key), false, `Mesh ${key}`);
+  }
+  assert.deepEqual([mesh.geometry, mesh.material], [before.geometry, before.material]);
+  assert.deepEqual([group.ID, group.flatShading], [7, true]);
+  assert.deepEqual([Object.hasOwn(mesh, 'ID'), Object.hasOwn(mesh, 'flatShading')], [false, false]);
+  crafted.updateMatrixWorld(true);
+  assert.doesNotThrow(() => new THREE.Box3().setFromObject(crafted, true));
+  assert.doesNotThrow(() => new THREE.Box3().setFromObject(crafted));
+  const frustum = new THREE.Frustum().setFromProjectionMatrix(new THREE.PerspectiveCamera().projectionMatrix);
+  assert.doesNotThrow(() => frustum.intersectsObject(mesh));
 });
 
 test('a copy whose materials or textures are not arrays is not a copy', () => {
