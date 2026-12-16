@@ -8,10 +8,11 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { sceneToCopy } from '../scene_to_glb.mjs';
 import { loadCopy } from '../load_copy.mjs';
 import { readMesh } from '../read_mesh.mjs';
+import { boxOff, compareCopy } from '../compare_copy.mjs';
 import { primitiveMismatches, sceneSummary, worldSize } from '../describe.mjs';
 import { meshCopyGeometry, meshCopyInfo } from '../../../lib/model/meshCopy.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../../lib/model/upAxis.ts';
-import { richScene } from './scene_fixture.mjs';
+import { FAR_ORPHANS, farOrphanScene, richScene } from './scene_fixture.mjs';
 import * as fixtures from './fixtures.mjs';
 
 console.warn = console.info = () => {};
@@ -317,12 +318,12 @@ test('STL and PLY copies hold one mesh and no material records', async () => {
 
 // The viewer centres a model on the box of EVERY vertex (<Center precise> in ModelViewerInner: three's
 // Box3#setFromObject(…, true)), drawn or not, and stores pins, measurements and markup around that centre.
-// A merged copy's weld and join drop the vertices nothing draws, so the writer must keep that box.
+// A merged copy's weld and join drop the vertices nothing draws, so the writer must keep that box. It is
+// measured as the gate measures it: boxOff (centre and size on each axis), and the gate's own check.
 const centringBox = (object) => {
   object.updateMatrixWorld(true);
   return new THREE.Box3().setFromObject(object, true);
 };
-const boxOff = (a, b) => Math.max(...['x', 'y', 'z'].flatMap((k) => [Math.abs(a.min[k] - b.min[k]), Math.abs(a.max[k] - b.max[k])]));
 const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
 const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
 
@@ -330,14 +331,14 @@ const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2,
  * Turned and moved parts, each with vertices nothing draws, far off: a cube with an orphan; a part whose
  * second group has no material (three draws nothing there); points with an orphan; and a hidden part.
  */
-function undrawnScene() {
+function undrawnScene(far = [40, 3, -7]) {
   const root = new THREE.Group();
   const parent = new THREE.Group();
   parent.position.set(5, -2, 1);
   parent.rotation.set(0.3, 0.5, 0.1);
   root.add(parent);
   const cube = new THREE.BufferGeometry();
-  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, [40, 3, -7]].flat(), 3));
+  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, far].flat(), 3));
   cube.setIndex(CUBE_TRIANGLES);
   parent.add(new THREE.Mesh(cube, new THREE.MeshStandardMaterial({ color: 0x3366cc })));
   const slotted = new THREE.BufferGeometry();
@@ -373,19 +374,24 @@ test('both modes: the copy keeps the box the viewer centres on, vertices nothing
     assert.deepEqual(box.getCenter(new THREE.Vector3()).toArray(), [25, 0.5, 0.5], `${copy.mode}: the centre`);
     assert.equal(boxOff(box, original), 0, copy.mode);
   }
-  // Any other format: the whole scene, as GLTFLoader builds it, under turned and moved nodes; stood upright too.
-  for (const zUp of [false, true]) {
+  // Any other format: the whole scene, as GLTFLoader builds it, under turned and moved nodes; stood upright
+  // too; with the orphan near, and far off in a turned frame, where a merged copy stores its corner as float32
+  // at the orphan's distance (the gate allows that, and no more: centringAllowance). The gate passes every
+  // copy, so what the copy adds is drawn by nothing (items) and the box is kept (copy size).
+  const scenes = [
+    ...FAR_ORPHANS.flatMap((far) => [false, true].map((zUp) => [`undrawn ${far}, zUp ${zUp}`, () => undrawnScene(far), zUp])),
+    ...FAR_ORPHANS.map((far) => [`far orphan ${far}`, () => farOrphanScene(far), false]),
+  ];
+  for (const [label, make, zUp] of scenes) {
     for (const max of [undefined, 0]) {
-      const original = undrawnScene();
+      const original = make();
       if (zUp) original.rotation.x = Z_UP_TO_Y_UP_X_ROTATION;
-      const expected = centringBox(new THREE.Group().add(original));
-      const size = expected.getSize(new THREE.Vector3()).length();
-      const copy = await sceneToCopy(undrawnScene(), { of: zUp ? '3mf' : 'fbx', zUp, maxExactTriangles: max });
-      const loaded = await loadCopy(copy.glb);
-      const off = boxOff(centringBox(loaded.scene), expected);
-      assert.ok(off <= (copy.mode === 'merged' ? 1e-6 : 1e-7) * size, `${copy.mode}, zUp ${zUp}: off by ${off} of ${size}`);
-      // What the copy adds is drawn by nothing: the same triangles, segments and points.
-      assert.deepEqual(await primitiveMismatches(original, loaded.scene, 1e-6 * size), { original: 0, copy: 0 }, `${copy.mode}, zUp ${zUp}`);
+      new THREE.Group().add(original);
+      const of = zUp ? '3mf' : 'fbx';
+      const copy = await sceneToCopy(make(), { of, zUp, maxExactTriangles: max });
+      const result = await compareCopy(of, { root: original, by: 'three' }, await loadCopy(copy.glb), { maxExactTriangles: max });
+      assert.deepEqual(result.failed, [], `${label}, ${copy.mode}: ${JSON.stringify(result)}`);
+      assert.ok(result.allBoxOff <= result.allBoxLimit, `${label}, ${copy.mode}: off by ${result.allBoxOff}, limit ${result.allBoxLimit}`);
     }
   }
   // Unindexed points alone, whose second range no material draws: the merged copy leaves that range out, and

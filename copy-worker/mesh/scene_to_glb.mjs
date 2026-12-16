@@ -219,6 +219,9 @@ function exactNodeTransforms(doc, json) {
  * `box`, the original's, appends the missing corner (box.min, box.max, or both) to one indexed primitive as
  * a vertex its index never names, so nothing draws it. Its other attributes repeat the primitive's first
  * vertex: valid values, used by nothing. Returns how many vertices it appended.
+ * The corner is float32 in that primitive's frame, so past the drawn part it keeps float32 precision at its
+ * own distance (about 1e-5 at 400 units off); the gate allows exactly that (compare_copy.mjs
+ * centringAllowance).
  */
 function keepCentringBox(doc, box, single) {
   if (box.isEmpty()) return 0;

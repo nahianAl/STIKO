@@ -12,9 +12,10 @@ import { readMesh } from '../read_mesh.mjs';
 import { sceneToCopy } from '../scene_to_glb.mjs';
 import { loadCopy } from '../load_copy.mjs';
 import { drawnItems, drawnVertices, orderedMismatches, unmatchedItems } from '../describe.mjs';
-import { compareCopy, isSizeLimit, referenceScene, vertexBoxes } from '../compare_copy.mjs';
+import { EXACT_TOLERANCE, MERGED_TOLERANCE, centringAllowance, compareCopy, isSizeLimit, referenceScene, vertexBoxes } from '../compare_copy.mjs';
 import { meshCopyGeometry } from '../../../lib/model/meshCopy.ts';
 import * as fixtures from './fixtures.mjs';
+import { FAR_ORPHANS, farOrphanScene } from './scene_fixture.mjs';
 
 console.warn = console.info = console.error = () => {};
 const dir = mkdtempSync(join(tmpdir(), 'mesh-gate-'));
@@ -295,6 +296,57 @@ test('orphan vertices of every drawable type: the copy passes in both modes', as
         assert.equal(result.ok, true, `${kind}, ${orphans.length} orphans, ${mode}: ${JSON.stringify(result)}`);
         assert.ok(Math.abs(result.size - Math.sqrt(3)) < 1e-6, `${kind}, ${mode}: ${result.size}`);
       }
+    }
+  }
+});
+
+test('the box the viewer centres on: float32 storage at an orphan’s distance past the drawn box is allowed, and nothing more', async () => {
+  // The allowance is 2^-24 times how far the all-vertex box reaches past the drawn box, at each corner:
+  // nothing where the boxes are one, so every other file is checked as strictly as before.
+  const box = (min, max) => new THREE.Box3(new THREE.Vector3(...min), new THREE.Vector3(...max));
+  const cube = box([0, 0, 0], [1, 1, 1]);
+  assert.equal(centringAllowance(cube, cube), 0);
+  assert.equal(centringAllowance(box([0, 0, 0], [50, 1, 1]), cube), 2 ** -24 * 49);
+  assert.equal(centringAllowance(box([-3, -4, 0], [50, 1, 1]), cube), 2 ** -24 * (5 + 49));
+  assert.ok(Number.isNaN(centringAllowance(new THREE.Box3(), new THREE.Box3())), 'empty boxes: NaN, which never passes');
+  for (const orphans of [[], [STRAY[2]]]) {
+    const result = await compareCopy('fbx', { root: orphaned('Mesh', orphans), by: 'three' }, await copyOf(orphaned('Mesh', orphans), 0), { maxExactTriangles: 0 });
+    assert.deepEqual([result.mode, result.failed, result.allBoxLimit], ['merged', [], MERGED_TOLERANCE * result.size], `${orphans.length} orphans`);
+  }
+  for (const far of FAR_ORPHANS) {
+    for (const [mode, max] of MODES) {
+      const original = farOrphanScene(far);
+      const result = await compareCopy('fbx', { root: original, by: 'three' }, await copyOf(farOrphanScene(far), max), { maxExactTriangles: max });
+      assert.deepEqual(result.failed, [], `${far}, ${mode}: ${JSON.stringify(result)}`);
+      const tol = (mode === 'merged' ? MERGED_TOLERANCE : EXACT_TOLERANCE) * result.size;
+      if (mode === 'exact') {
+        // An exact copy stores the loader's own floats in the loader's own frames: nothing is off, and
+        // nothing is allowed.
+        assert.deepEqual([result.allBoxOff, result.allBoxLimit], [0, tol], `${far}, exact`);
+        continue;
+      }
+      const { all, drawn } = vertexBoxes(original, true);
+      assert.equal(result.allBoxLimit, tol + centringAllowance(all, drawn), `${far}, merged`);
+      // A copy that drops the orphan's corner, as weld and join did, fails.
+      const dropped = await copyOf(farOrphanScene(far), max);
+      for (const mesh of meshesOf(dropped.scene)) dropUndrawn(mesh.geometry);
+      const lost = await compareCopy('fbx', { root: farOrphanScene(far), by: 'three' }, dropped, { maxExactTriangles: max });
+      assert.deepEqual(lost.failed, ['copy size'], `${far}, dropped: ${JSON.stringify(lost)}`);
+      // So does one whose box reaches past the original's by a few times the limit: a vertex nothing draws,
+      // stored in the mesh's own frame, past the corner on x.
+      const stray = await copyOf(farOrphanScene(far), max);
+      stray.scene.updateMatrixWorld(true);
+      const mesh = meshesOf(stray.scene)[0];
+      const past = new THREE.Vector3(all.max.x + 4 * result.allBoxLimit, (all.min.y + all.max.y) / 2, (all.min.z + all.max.z) / 2);
+      addVertex(mesh.geometry, past.applyMatrix4(mesh.matrixWorld.clone().invert()).toArray());
+      const strayed = await compareCopy('fbx', { root: farOrphanScene(far), by: 'three' }, stray, { maxExactTriangles: max });
+      assert.deepEqual(strayed.failed, ['copy size'], `${far}, a stray vertex: ${JSON.stringify(strayed)}`);
+      assert.ok(strayed.allBoxOff > strayed.allBoxLimit, `${far}: ${strayed.allBoxOff} against ${strayed.allBoxLimit}`);
+      // And one whose centre moves by twice the limit.
+      const moved = await copyOf(farOrphanScene(far), max);
+      moved.scene.position.x += 2 * result.allBoxLimit;
+      const shifted = await compareCopy('fbx', { root: farOrphanScene(far), by: 'three' }, moved, { maxExactTriangles: max });
+      assert.ok(shifted.failed.includes('copy size'), `${far}, moved: ${shifted.failed}`);
     }
   }
 });

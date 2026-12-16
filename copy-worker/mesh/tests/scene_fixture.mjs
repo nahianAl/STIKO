@@ -75,3 +75,31 @@ export function richScene() {
   root.add(a, b, hidden, lines, strip, points, aim, spot, sun, camera, skinned());
   return root;
 }
+
+const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
+
+/**
+ * A cube under a turned, moved parent, with a vertex nothing draws at `far` (in the parent's frame), and a
+ * second turned box of the same material: a merged copy's join puts both in one turned frame, where the
+ * corner the writer keeps for the orphan is stored as float32 at the orphan's distance.
+ */
+export function farOrphanScene(far) {
+  const root = new THREE.Group();
+  const parent = new THREE.Group();
+  parent.position.set(5.3, -2.7, 1.1);
+  parent.rotation.set(0.3, 0.5, 0.1);
+  root.add(parent);
+  const cube = new THREE.BufferGeometry();
+  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, far].flat(), 3));
+  cube.setIndex(CUBE_TRIANGLES);
+  parent.add(new THREE.Mesh(cube, new THREE.MeshStandardMaterial({ color: 0x3366cc })));
+  const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x3366cc }));
+  box.position.set(-0.7, 0.4, 0.9);
+  box.rotation.set(0.2, 1.1, 0.4);
+  root.add(box);
+  return root;
+}
+
+/** Orphans far off in a turned frame: near, as the first tests had it, and the two that broke the gate. */
+export const FAR_ORPHANS = [[40, 3, -7], [400.37, 3.1, -7.3], [4000.37, 31.1, -70.3]];

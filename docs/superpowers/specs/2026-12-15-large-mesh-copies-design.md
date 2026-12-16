@@ -256,6 +256,8 @@ Out:
   needs a marker in the copy layout. None of the gate's files has a skin.
 - **Rhino copies (once built) show every object**, where the browser silently dropped objects on big
   files.
+- **Vertices outside the drawn part are kept to float32 precision at their distance in merged copies**;
+  the gate allows exactly that.
 - **Morph targets are counted (`morphed`) but neither baked nor refused**: the copy keeps only the base
   shape, so a mesh with a non-zero influence would lose its pose. Unreachable today: of the seven loaders
   only FBXLoader makes morph targets, and it leaves every influence at 0.
@@ -280,7 +282,9 @@ Out:
   - the copy's drawn extent matches the original's within the tolerance, and each box the copy stores is
     the box of its own vertices;
   - the box of every vertex, orphans included, which `<Center precise>` centres the model on, has the
-    original's centre and size on each axis within the tolerance (`allBoxOff`);
+    original's centre and size on each axis within the tolerance (`allBoxOff`, against `allBoxLimit`); a
+    merged copy's limit adds 2^-24 of how far that box reaches past the drawn box at its two corners
+    (`centringAllowance`), which is 0 where it does not;
   - triangle, material and (exact copies) object counts;
   - triangle by triangle, and every segment and point:
     - world positions: an exact copy within 1e-7 of the model's size, item by item in order; a merged copy

@@ -23,10 +23,12 @@
 //              frame, which is why they are not compared with it); the box of EVERY vertex, orphans included,
 //              which the viewer's <Center precise> centres the model on (three's Box3#setFromObject(…, true),
 //              on what the viewer renders for each side), has the original's centre and size on each axis
-//              within the tolerance (allBoxOff, the largest difference): pins, measurements and markup are
-//              stored around that centre (a merged copy's weld and join drop orphans, and the writer puts
-//              their box back); and every stored box is the box of its own vertices (boundsOff counts those
-//              that are not), in world space within the same tolerance
+//              within the tolerance (allBoxOff, the largest difference, against allBoxLimit): pins,
+//              measurements and markup are stored around that centre (a merged copy's weld and join drop
+//              orphans, and the writer puts their box back, as float32 at their distance past the drawn part,
+//              which a merged copy's limit allows for: centringAllowance, 0 where nothing lies past it); and
+//              every stored box is the box of its own vertices (boundsOff counts those that are not), in world
+//              space within the same tolerance
 //   reference  three's own loader read the original, or the stand-in was forced or a size limit (above)
 //   counts     drawn triangles and materials equal; drawable objects too for an exact copy
 //   items      every triangle, segment and point: an exact copy in order within 1e-7 × size (a triangle's
@@ -388,6 +390,45 @@ export function boxOff(a, b) {
   ]));
 }
 
+/** float32's unit roundoff: a value stored as float32, rounded to nearest, is within 2^-24 of its own size. */
+export const FLOAT32_ROUNDOFF = 2 ** -24;
+
+/**
+ * What the box the viewer centres on may be off by in a merged copy beyond the mode's tolerance: float32
+ * storage of the corners the writer keeps past the drawn part (keepCentringBox), and nothing else.
+ *
+ *   allowance = 2^-24 × (|reach of the min corner| + |reach of the max corner|)
+ *
+ * where a corner's reach is the vector, per axis, by which `all` (the original's box of every vertex)
+ * passes `drawn` (its box of the drawn vertices) at that corner: drawn.min − all.min, all.max − drawn.max,
+ * and |·| is its length. Where the two boxes are one, it is 0: such a copy is checked as strictly as before.
+ *
+ * Why. The writer stores a corner c as float32 in the frame of a primitive's node, x ↦ T + R S x (a glTF
+ * node's translation, rotation and scale; a merged copy's nodes hold no shear), so the stored value is
+ * x = S⁻¹ Rᵀ (c − T), each component rounded by at most 2^-24 of its size. Split c − T = v + w, where
+ * v = c − d is the reach (d the drawn box's corner next to c) and w = d − T. Through the frame and back,
+ * the rounding of x moves world axis j by at most 2^-24 Σᵢ |Rⱼᵢ sᵢ| (|(S⁻¹Rᵀv)ᵢ| + |(S⁻¹Rᵀw)ᵢ|). The scale
+ * cancels (|Rⱼᵢ sᵢ| × |(Rᵀv)ᵢ| / |sᵢ|), and each row of R is a unit vector, so by Cauchy–Schwarz the v part is
+ * at most 2^-24 |v| on every axis, whatever the frame's turn and scale. The box's min takes the min corner's
+ * error, its max the max corner's; its centre moves by at most half their sum and its size by at most their
+ * sum, which is the allowance. The w part, at most 2^-24 |w| the same way, is the rounding that frame gives a
+ * point of the drawn part itself; it is left to the mode's tolerance, which holds it while the drawn part
+ * lies within a few sizes of its frame's origin, as parts do when a node places them (measured: an orphan
+ * just past a turned part drawn 100 units, about 40 sizes, from its node's origin passes; at 1000 units it is
+ * off by 1.7e-5 against a limit of 2.8e-6). The float64 arithmetic, about 1e-16 of the same sizes, is far
+ * under both. An exact copy stores the loader's own floats in the loader's own frames and keeps every
+ * vertex, so it gets none.
+ *
+ * NaN when a box is empty or not finite: never a pass.
+ */
+export function centringAllowance(all, drawn) {
+  const zero = new THREE.Vector3();
+  const below = new THREE.Vector3().subVectors(drawn.min, all.min).max(zero);
+  const above = new THREE.Vector3().subVectors(all.max, drawn.max).max(zero);
+  const allowance = FLOAT32_ROUNDOFF * (below.length() + above.length());
+  return Number.isFinite(allowance) ? allowance : NaN;
+}
+
 /** A number for the line: JSON has no NaN or Infinity, so those are written as text. */
 const shown = (x) => (Number.isFinite(x) ? x : String(x));
 
@@ -427,9 +468,11 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
   // the box of EVERY vertex, drawn or not, and pins, measurements and markup are stored around its centre. So
   // that box's centre and size, on what the viewer renders for each side, agree on each axis within tol: a copy
   // that loses an orphan outside what is drawn (a merged copy's weld and join drop them; the writer puts the
-  // box back) moves every pin, and one with a stray vertex out there does too.
+  // box back) moves every pin, and one with a stray vertex out there does too. A merged copy's kept corners
+  // are float32 at their distance past the drawn part: centringAllowance, 0 where nothing lies past it.
   const allBoxOff = boxOff(precise.all, copyVertices);
-  const copySizeFits = drawnFits && near(allBoxOff, 0, tol);
+  const allBoxLimit = tol + (mode === 'merged' ? centringAllowance(precise.all, precise.drawn) : 0);
+  const copySizeFits = drawnFits && near(allBoxOff, 0, allBoxLimit);
   const normals = format !== 'stl';
   const ia = await drawnItems(a, { normals });
   const ib = await drawnItems(b, { normals });
@@ -443,6 +486,7 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
     size: shown(size),
     copySize: shown(copySize),
     allBoxOff: shown(allBoxOff),
+    allBoxLimit: shown(allBoxLimit),
     boundsOff: storedBoundsOff(b, tol),
     triangles: [triangleCount(ia), triangleCount(ib)],
     materials: [ia.materials, ib.materials],
