@@ -173,6 +173,9 @@ function floatPositions(attribute: PositionAttribute, from: number, to: number):
  * chunk-local triangle numbers and bounds are exactly those of a build given every vertex (tested),
  * and chunkView's numbering still fits. Before 2b-B every chunk carried ALL the mesh's positions:
  * ten 1M-triangle chunks of a 10M-triangle scan copied the whole array ten times.
+ * An index entry that is not a vertex (past the positions) reads as NaN in three, which then never
+ * hits that triangle. Such a triangle keeps its number but is left as one point (all three corners on
+ * local vertex 0), so it adds no vertex and no area: the BVH never proposes it either.
  * Triangle soup: only the chunk's own vertices, as before.
  */
 export function chunkSource(geometry: THREE.BufferGeometry, range: TriangleRange): ChunkSource {
@@ -187,15 +190,24 @@ export function chunkSource(geometry: THREE.BufferGeometry, range: TriangleRange
 function compactChunk(position: PositionAttribute, source: ArrayLike<number>, from: number, to: number): ChunkSource {
   // local number + 1 per original vertex; 0 = not used by this chunk. Freed when this returns.
   const local = new Uint32Array(position.count);
-  const index = new Uint32Array(to - from);
+  const index = new Uint32Array(to - from); // a skipped triangle stays (0, 0, 0)
   let used = 0;
-  for (let i = from; i < to; i++) {
-    const v = source[i];
-    let n = local[v];
-    if (n === 0) n = local[v] = ++used;
-    index[i - from] = n - 1;
+  let skipped = false;
+  for (let i = from; i < to; i += 3) {
+    // local[v] is undefined for anything but a vertex number below position.count.
+    if (local[source[i]] === undefined || local[source[i + 1]] === undefined || local[source[i + 2]] === undefined) {
+      skipped = true;
+      continue;
+    }
+    for (let k = i; k < i + 3; k++) {
+      const v = source[k];
+      let n = local[v];
+      if (n === 0) n = local[v] = ++used;
+      index[k - from] = n - 1;
+    }
   }
-  const positions = new Float32Array(used * 3);
+  // A chunk whose every triangle is skipped still needs the vertex 0 its points sit on.
+  const positions = new Float32Array((used === 0 && skipped ? 1 : used) * 3);
   const plain = position as THREE.BufferAttribute;
   const direct =
     !(position as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute &&
@@ -204,7 +216,9 @@ function compactChunk(position: PositionAttribute, source: ArrayLike<number>, fr
     !plain.normalized;
   for (let i = from; i < to; i++) {
     const v = source[i];
-    const o = (local[v] - 1) * 3;
+    const n = local[v];
+    if (!n) continue; // a corner only a skipped triangle has
+    const o = (n - 1) * 3;
     if (direct) {
       const a = plain.array as Float32Array;
       positions[o] = a[v * 3];
