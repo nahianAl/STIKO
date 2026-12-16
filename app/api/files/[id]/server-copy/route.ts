@@ -46,11 +46,13 @@ function reply(
 }
 
 /**
- * Start the server's viewing copy of a STEP, IGES or BREP file (lib/serverCopy.ts; spec
- * docs/superpowers/specs/2026-12-13-step-server-copies-design.md), at most once at a time per file.
+ * Start the server's viewing copy of a STEP, IGES or BREP file, or of an OBJ, FBX, 3MF, STL, PLY, DAE or
+ * 3DS file over 100 MiB (wantsServerCopy in lib/serverCopy.ts; specs
+ * docs/superpowers/specs/2026-12-13-step-server-copies-design.md and
+ * docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md), at most once at a time per file.
  *
  * Called fire-and-forget by the uploader after an upload, and by the viewer whenever such a file with
- * no copy is opened, which is how older files get theirs. /api/files is a public middleware prefix, so
+ * no copy is opened, which is how older files get theirs. Both ask only for files that wantsServerCopy. /api/files is a public middleware prefix, so
  * this checks the session and the caller's access itself. The worker (copy-worker/ on Modal) gets
  * presigned URLs and a callback token, never credentials, and reports to
  * /api/conversions/copy-callback, which attaches the copy.
@@ -76,7 +78,8 @@ export async function POST(_request: NextRequest, { params }: { params: { id: st
     return NextResponse.json({ error: 'Not a format Stiko makes viewing copies of' }, { status: 400 });
   }
   // OBJ, FBX, 3MF, STL, PLY, DAE, 3DS and Rhino files are copied only over 100 MB: smaller ones open
-  // in the browser. The viewer never asks for one; refusing protects the monthly cap.
+  // in the browser. The viewer and the uploader never ask for one (they ask only when wantsServerCopy);
+  // refusing protects the monthly cap.
   if (!wantsServerCopy(file.filename, Number(file.fileSize))) {
     return NextResponse.json({ error: 'Only files over 100 MB of this format get a viewing copy' }, { status: 400 });
   }

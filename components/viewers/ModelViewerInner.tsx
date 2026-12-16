@@ -237,8 +237,8 @@ const VERTEX_COLOR_MATERIAL = new THREE.MeshStandardMaterial({
   polygonOffsetUnits: 1,
 });
 
-// An STL copy has no normals: lib/model/meshCopy.ts drops STL's per-face normals and welds the
-// corners. Flat shading gives each triangle its own face normal, as the original's per-face normals did.
+// An STL copy has no normals: the copy worker's reader (copy-worker/mesh/read_mesh.mjs) drops STL's
+// per-face normals and welds the corners. Flat shading gives each triangle its own face normal, as the original's per-face normals did.
 const FLAT_DEFAULT_MATERIAL = Object.assign(DEFAULT_MATERIAL.clone(), { flatShading: true });
 const FLAT_VERTEX_COLOR_MATERIAL = Object.assign(VERTEX_COLOR_MATERIAL.clone(), { flatShading: true });
 

@@ -4579,6 +4579,11 @@ bpy.ops.export_scene.fbx(filepath=out, use_selection=False, axis_forward='-Z', a
 
 Create `copy-worker/mesh/gen/make_big.mjs`:
 
+> **The committed generator differs from this listing.** Its terrace steps are 0.5 high (`/ 2` in
+> `height`), not 0.25 (`/ 4` below), so `exact.obj` has crease edges inside its tiles as well as their
+> outlines (af567af). It also gained the `dae-exact` and `3mf-colour` kinds (8a8b989). The listing is
+> kept as first planned; `copy-worker/mesh/gen/make_big.mjs` is the one to use.
+
 ```js
 // Big synthetic files for the fidelity gate, written straight to disk tile by tile: nothing is held whole
 // in memory, and nothing comes from a customer or a real model. The content is a landscape of grid

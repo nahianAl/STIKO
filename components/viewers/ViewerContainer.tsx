@@ -244,9 +244,10 @@ export default function ViewerContainer({
     });
   }, [url, skipBrowser, canSaveViewerCopy, copyFileId, copyFilename]);
 
-  // A STEP / IGES / BREP file with no copy yet: ask the server to make one (lib/serverCopy.ts) and,
-  // if the browser's own conversion fails while a copy is coming, wait for the copy instead of
-  // showing the error. What reached the screen, or failed, is kept per viewerKey, so the copy's own
+  // A file that wants a server copy and has none yet (wantsServerCopy: a STEP / IGES / BREP file, or a
+  // mesh-family file over 100 MiB): ask the server to make one (lib/serverCopy.ts) and, if the
+  // browser's own conversion fails while a copy is coming, wait for the copy instead of showing the
+  // error. A mesh-family file with no copy coming goes back to the browser (onNoCopy). What reached the screen, or failed, is kept per viewerKey, so the copy's own
   // load starts clean in the very render its key appears.
   const [shownKey, setShownKey] = useState<string | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);

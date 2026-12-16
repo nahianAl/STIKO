@@ -32,9 +32,9 @@ one never touches it.
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
 **Mesh files** (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS; Stiko only sends those over 100 MiB) take one route:
-`mesh/build_mesh.mjs` reads the file with three.js 0.169's own loaders in Node (OBJ, PLY, DAE and
-uncoloured 3MF through streaming versions generated from three's code by `mesh/gen/`, which build the
-same scene), adds only what the viewer adds (STL drops its face normals and is welded; PLY gets
+`mesh/build_mesh.mjs` reads the file with three.js 0.169's own loaders in Node (OBJ, PLY and DAE
+through streaming versions generated from three's code by `mesh/gen/`, and uncoloured 3MF through a
+hand-written streaming reader, `mesh/threemf_stream.mjs`; each builds the same scene), adds only what the viewer adds (STL drops its face normals and is welded; PLY gets
 `computeVertexNormals()`; 3MF is stood upright), and writes the copy in layout v1
 (`lib/model/meshCopy.ts`): the original materials, textures, groups, hidden flags, lights and cameras
 are recorded in extras, and the viewer rebuilds the original's scene from them. Up to 1.5M triangles
@@ -61,7 +61,7 @@ How failures are handled:
 
 | File | What |
 |---|---|
-| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the gate) |
+| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the STEP / IGES / BREP gate), `mesh_gate` + `mesh_fidelity` (the mesh gate) |
 | `copy_core.py` | The job, free of Modal. Download, PUT and callback come from `cad-worker/worker_core.py` |
 | `cad_read.py` | OCP reader mirroring occt-import-js 0.0.23 |
 | `build_glb.mjs` | The browser's converter and the app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
@@ -89,10 +89,15 @@ node --test copy-worker/mesh/tests/*.test.mjs
 
 ## Fidelity gate
 
-Run it before the first release, and again after changing the occt-import-js or OCP pin, `cad_read.py`
-or the app's builder. Also run it after ANY rebuild of the copy image, not only after a pin change: the
-image's `npm install` has no lockfile, so a rebuild can pull different versions of the packages under
-the pinned ones.
+The gate compares copies made on Modal with what a browser makes of the same files. There are two: one
+for STEP, IGES and BREP files (next) and one for mesh files ("Mesh files", below). Run each before its
+formats are first switched on in `SERVER_COPY_FORMATS`, and again after the changes each one lists. Also
+run both after ANY rebuild of the copy image, not only after a pin change: the image's `npm install` has
+no lockfile, so a rebuild can pull different versions of the packages under the pinned ones.
+
+### STEP, IGES and BREP
+
+Run it again after changing the occt-import-js or OCP pin, `cad_read.py` or the app's builder.
 
 1. Put sample STEP, IGES and BREP files flat in one folder. The occt-import-js test files plus the NIST
    reference STEPs were used on 2026-12-13.
@@ -200,10 +205,13 @@ the reader would only be compared with itself.
 ## Rollback
 
 Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. That is enough to stop
-new copies: they stop being started, and the browser goes back to keeping its own. Copies already
-attached keep opening: they are ordinary GLBs at `converted_storage_key`.
+new copies: they stop being started, the browser goes back to keeping its own STEP, IGES and BREP
+conversions, and a big mesh file with no copy opens in the browser. Copies already attached keep opening
+in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh copies are
+not.
 
-A mesh copy opens only in a viewer that has the copy plugin (`meshCopyPlugin` in `ModelViewerInner`).
+A mesh copy opens only in a viewer that has the copy plugin (`meshCopyPlugin` in `lib/model/meshCopy.ts`,
+which `configureCopyLoader` registers for `ModelViewerInner`).
 So never `git revert` the viewer while mesh copies are attached. If a full revert is unavoidable, first
 detach them (through the project's usual `DATABASE_URL` procedure), so those files open as originals:
 

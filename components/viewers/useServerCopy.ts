@@ -33,8 +33,10 @@ interface Options {
   browserFailed: boolean;
   /**
    * The browser never tries this file (skipsBrowser in lib/serverCopy.ts). It counts as failed from
-   * the start: a coming copy is waited for (LARGE_COPY_WAIT_LIMIT_MS before "still preparing"), and
-   * no copy coming shows the failure at once, since nothing else will open it.
+   * the start: a coming copy is waited for (LARGE_COPY_WAIT_LIMIT_MS before "still preparing"). When no
+   * copy is coming, a STEP / IGES / BREP file shows the failure at once, since nothing else will open
+   * it; a mesh-family file goes back to the browser through onNoCopy (noCopyOutcome), unless its copy
+   * failed for good.
    */
   skipBrowser?: boolean;
   /**

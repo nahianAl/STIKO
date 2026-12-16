@@ -25,8 +25,10 @@ const LARGE_LINES: Record<Exclude<Shown, 'slow'>, [string, string]> = {
 /**
  * Shown instead of "This 3D file could not be displayed." when the browser could not open a STEP,
  * IGES or BREP file but the server is making its copy (lib/serverCopy.ts), and for every file too
- * large for the browser to try (`large`). ViewerContainer opens the copy the moment it exists; this
- * covers the wait and its two other endings.
+ * large for the browser to try (`large`: a STEP / IGES / BREP file, or a mesh-family file, over
+ * 100 MiB). ViewerContainer opens the copy the moment it exists; this covers the wait and its two other
+ * endings. A mesh-family file shows the failure only when its copy failed: with no copy coming, it
+ * opens in the browser instead.
  */
 export default function ServerCopyWaiter({ view, large = false }: { view: Shown; large?: boolean }) {
   const [title, detail] = large && view !== 'slow' ? LARGE_LINES[view] : LINES[view];

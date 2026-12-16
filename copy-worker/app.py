@@ -30,11 +30,13 @@ NODE_DIR = f'/opt/node-{NODE}-linux-x64'
 
 secret = modal.Secret.from_name('stiko-copy-worker')
 
-# The copy image: Node for the browser's own converter (occt-import-js, the version in package.json) and
-# the app's GLB builder; Python OCP for files that converter cannot open. build_glb.mjs and the app's
-# lib/model/ files sit at the same relative paths as in the repo, so its imports resolve the same way
-# here as on a laptop. The lib/ files are copied at deploy time: redeploy after changing them, and change
-# the occt-import-js pin below whenever package.json's changes.
+# The copy image: Node for the browser's own converter (occt-import-js, the version in package.json), the
+# app's GLB builder and three.js's own loaders for mesh files (mesh/); Python OCP for files that converter
+# cannot open. build_glb.mjs and the app's lib/model/ files sit at the same relative paths as in the repo,
+# so its imports resolve the same way here as on a laptop. The lib/ files are copied at deploy time:
+# redeploy after changing them. The occt-import-js, three and @gltf-transform pins below follow
+# package.json, and meshoptimizer and fflate the versions its lockfile resolves: change them whenever
+# those change. linkedom is the worker's own.
 copy_image = (
     modal.Image.debian_slim(python_version='3.12')
     .apt_install('curl', 'xz-utils', 'libgl1', 'libglu1-mesa', 'libxrender1', 'libxext6', 'libx11-6', 'libxi6',
