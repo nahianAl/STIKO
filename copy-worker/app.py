@@ -186,18 +186,36 @@ def mesh_gate(name: str, data: bytes) -> dict:
         return copy_core.gate_file(name, data, Path(d))
 
 
-def _retrying(step, attempts=4):
-    """step(), and again after 30, 60 and 90 s while it fails on the network (OSError, which covers the
-    connection resets, DNS failures and timeouts seen on 2026-12-16). Only the gate uses it: its uploads and
-    result fetches run over the caller's own connection. Fetching a result again is safe; a retried upload
-    whose first try reached Modal runs that file twice, and only one result is read."""
+def _upload_errors():
+    """What a dropped connection raises while spawn uploads a file: the blob PUT's aiohttp errors (the
+    connection resets and DNS failures seen on 2026-12-16 are OSErrors; a server disconnect is only an
+    aiohttp.ClientError). Nothing from the gRPC steps after it: a call that reached Modal but lost its answer
+    would be sent again and run twice."""
+    import aiohttp
+    return (OSError, aiohttp.ClientError)
+
+
+def _fetch_errors():
+    """What a dropped connection raises while FunctionCall.get waits for a result. Modal's gRPC layer retries
+    briefly, then raises modal.exception.ConnectionError (not an OSError) or grpclib's StreamTerminatedError.
+    get reads a stored result, so asking again is safe. A remote failure (Modal's timeout, a crash) is a
+    modal Error, not one of these, so it is not retried."""
+    import aiohttp
+    import grpclib.exceptions
+    import modal.exception
+    return (OSError, aiohttp.ClientError, modal.exception.ConnectionError, grpclib.exceptions.StreamTerminatedError)
+
+
+def _retrying(step, errors, attempts=4, sleep=time.sleep):
+    """step(), and again after 30, 60 and 90 s while it raises one of `errors`. Only the gate uses it: its
+    uploads and result fetches run over the caller's own connection."""
     for attempt in range(attempts):
         try:
             return step()
-        except OSError:
+        except errors:
             if attempt == attempts - 1:
                 raise
-            time.sleep(30 * (attempt + 1))
+            sleep(30 * (attempt + 1))
 
 
 @app.local_entrypoint()
@@ -218,17 +236,22 @@ def mesh_fidelity(samples: str):
     # are being copied. A call that raised (an out-of-memory kill, Modal's timeout), or a file whose upload
     # still failed after _retrying, becomes its exception, in the files' order, so it gets its own crash line
     # and the other files' lines still come.
+    # Each "sent" line names the call, so a result the run could not fetch can be read afterwards with
+    # modal.FunctionCall.from_id(id).get() while the app still runs.
+    upload_errors, fetch_errors = _upload_errors(), _fetch_errors()
     calls = []
     for i, p in enumerate(files, 1):
         try:
-            calls.append(_retrying(lambda p=p: mesh_gate.spawn(p.name, p.read_bytes())))
-            print(f'sent {p.name} ({i}/{len(files)})')
+            call = _retrying(lambda p=p: mesh_gate.spawn(p.name, p.read_bytes()), upload_errors)
         except Exception as exc:
             calls.append(exc)
+        else:
+            calls.append(call)
+            print(f'sent {p.name} ({i}/{len(files)}) as {call.object_id}', flush=True)
     results = []
     for call in calls:
         try:
-            results.append(call if isinstance(call, BaseException) else _retrying(call.get))
+            results.append(call if isinstance(call, BaseException) else _retrying(call.get, fetch_errors))
         except Exception as exc:
             results.append(exc)
     lines = []
