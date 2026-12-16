@@ -14,6 +14,7 @@
 // Both are compressed losslessly: EXT_meshopt_compression on the original floats, no quantization.
 // Every node's translation, rotation and scale are written exactly as the document holds them (exactNodeTransforms).
 // Images are the original bytes. Names stay in the copy (it is the customer's own file); none are logged.
+import { createHash } from 'node:crypto';
 import { BufferUtils, Document, Format, NodeIO, PropertyType } from '@gltf-transform/core';
 import { EXTMeshoptCompression } from '@gltf-transform/extensions';
 import { flatten, join, prune, reorder, weld } from '@gltf-transform/functions';
@@ -265,10 +266,18 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
   };
   if (!defaultMaterial) root.traverse((o) => { if (drawableKind(o)) for (const m of [o.material].flat()) indexOfMaterial(m); });
 
-  // One glTF image per pixel source: textures that share an image (clones) store it once.
+  // One glTF image per pixel source: textures that share an image (clones) store it once. So do sources
+  // of the same bytes: FBXLoader makes a source per FBX Texture node, so two materials that use one
+  // embedded image would otherwise store it twice (a 40 MB image, twice, in the gate's textured.fbx).
   const textures = [];
   const imageOfRecord = [];
   const images = new Map();
+  const imageOfBytes = new Map();
+  const storedImage = ({ bytes, mime }) => {
+    const key = `${mime} ${createHash('sha256').update(bytes).digest('hex')}`;
+    if (!imageOfBytes.has(key)) imageOfBytes.set(key, doc.createTexture('').setImage(bytes).setMimeType(mime));
+    return imageOfBytes.get(key);
+  };
   for (const t of textureObjects) {
     const source = t.source ?? t;
     if (!images.has(source)) {
@@ -281,7 +290,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
         }
       } else {
         const found = await imageBytes(t.image);
-        if (found) entry = { kind: 'image', mime: found.mime, image: doc.createTexture('').setImage(found.bytes).setMimeType(found.mime) };
+        if (found) entry = { kind: 'image', mime: found.mime, image: storedImage(found) };
       }
       if (entry.kind === 'none') stats.missingImages++;
       images.set(source, entry);

@@ -324,6 +324,24 @@ test('an image that never reached the loader is recorded as none, and counted', 
   assert.deepEqual([info.textures[0].kind, info.textures[0].image], ['none', null]);
 });
 
+// FBXLoader makes a texture, with its own source, for each FBX Texture node, so two materials that use
+// one embedded image (one Video) hold it twice; so do two 3MF texture2dgroups of one texture2d.
+test('the same image bytes are stored once, however many sources the loader made of them', async () => {
+  const [first, second] = [0, 1].map(() => new THREE.TextureLoader().load(fixtures.pngDataUrl()));
+  assert.notEqual(first.source, second.source);
+  second.flipY = false;
+  const root = new THREE.Group();
+  root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshPhongMaterial({ map: first })));
+  root.add(new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshLambertMaterial({ map: second })));
+  root.children[1].position.set(3, 0, 0);
+  const copy = await sceneToCopy(root, { of: 'fbx' });
+  const json = glbJson(copy.glb);
+  assert.equal(json.images.length, 1);
+  assert.deepEqual(json.scenes[0].extras.stikoCopy.textures.map((t) => t.image), [0, 0]);
+  const loaded = await loadCopy(copy.glb);
+  assert.deepEqual(await sceneSummary(loaded.scene.children[0]), await sceneSummary(root));
+});
+
 test('lossless meshopt compression, no quantization, one image per source', async () => {
   const json = glbJson((await sceneToCopy(richScene(), { of: 'fbx' })).glb);
   assert.ok(json.extensionsRequired.includes('EXT_meshopt_compression'));
