@@ -256,6 +256,9 @@ Out:
   needs a marker in the copy layout. None of the gate's files has a skin.
 - **Rhino copies (once built) show every object**, where the browser silently dropped objects on big
   files.
+- **Morph targets are counted (`morphed`) but neither baked nor refused**: the copy keeps only the base
+  shape, so a mesh with a non-zero influence would lose its pose. Unreachable today: of the seven loaders
+  only FBXLoader makes morph targets, and it leaves every influence at 0.
 
 ## Fidelity gate
 
