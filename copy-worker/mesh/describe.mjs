@@ -313,3 +313,26 @@ export function unmatchedItems(a, b, tol) {
 export async function primitiveMismatches(original, copy, tol, options = {}) {
   return unmatchedItems(await drawnItems(original, options), await drawnItems(copy, options), tol);
 }
+
+/** Items that differ place by place: an exact copy keeps the original's order (corners may be rotated). */
+export function orderedMismatches(a, b, tol) {
+  const n = Math.min(a.n, b.n);
+  let differ = 0;
+  for (let i = 0; i < n; i++) if (!sameItem(a, i, b, i, tol)) differ++;
+  return { original: differ + (a.n - n), copy: differ + (b.n - n) };
+}
+
+/** Segments, six numbers each, as items with no material or attributes: for comparing crease edges. */
+export function segmentItems(pos) {
+  const n = pos.length / 6;
+  return {
+    n,
+    corners: new Uint8Array(n).fill(2),
+    first: Uint32Array.from({ length: n }, (_, i) => 2 * i),
+    key: new Uint32Array(n),
+    pos,
+    attr: new Uint32Array(2 * n),
+    nrm: null,
+    materials: 0,
+  };
+}
