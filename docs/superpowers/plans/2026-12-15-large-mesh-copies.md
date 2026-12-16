@@ -4851,7 +4851,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 - [ ] **Step 9: Run the gate locally, on files this laptop can hold (16 GiB)**
 
-The sizes below give 2–5 million triangles each, so every copy is merged except `exact.obj` and `exact.fbx` (the Blender seed itself, 65,536 triangles: an exact FBX, for its node transforms). The full sizes run on Modal (Step 12).
+The sizes below give 2–5 million triangles each, so every copy is merged except `exact.obj`, `exact.dae`, `exact.fbx` (the Blender seed itself, 65,536 triangles: an exact FBX, for its node transforms), `textured.fbx` and `colour.3mf`. `exact.dae` and `textured.fbx` are at their full size. `colour.3mf` is at 80 MiB of model XML (1,081,344 triangles, so exact here): at its full size (442 MiB of XML, merged) three's loader needs about 17 GiB of heap to read it, more than this laptop has. The full sizes run on Modal (Step 12).
 
 ```bash
 cd /Users/user/Desktop/STIKO-large-mesh-copies
@@ -4859,6 +4859,8 @@ G=/private/tmp/claude-501/s/420706267724/scratchpad/mesh-gate
 PY=/private/tmp/claude-501/s/420706267724/scratchpad/copyw-venv/bin/python
 mkdir -p $G/local $G/local-copies
 node copy-worker/mesh/gen/make_big.mjs obj-exact $G/local/exact.obj
+node copy-worker/mesh/gen/make_big.mjs dae-exact $G/local/exact.dae
+node copy-worker/mesh/gen/make_big.mjs 3mf-colour $G/local/colour.3mf 80
 node copy-worker/mesh/gen/make_big.mjs obj $G/local/big.obj 200
 node copy-worker/mesh/gen/make_big.mjs stl $G/local/big.stl 110
 node copy-worker/mesh/gen/make_big.mjs ply $G/local/big.ply 60
@@ -4869,6 +4871,7 @@ node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
 cp $G/seed.fbx $G/local/exact.fbx
 $PY copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/local/big.fbx 60
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/local/exact.obj $G/local/textured.fbx --textured
 for f in $G/local/*; do
   ext=${f##*.}; base=$(basename $f)
   echo "== $base"
@@ -4878,7 +4881,7 @@ done 2>&1 | tee $G/local-results.txt
 ```
 
 Expected, for every file:
-- a `build_mesh` line with `"mode":"merged"` (`"exact"` for `exact.obj` and `exact.fbx`);
+- a `build_mesh` line with `"mode":"merged"` (`"exact"` for `exact.obj`, `exact.dae`, `exact.fbx`, `textured.fbx` and `colour.3mf`);
 - a compare line ending `"ok":true`.
 
 `"reference":"stream"` is expected where three's own loader cannot hold the file. Say which files those were.
@@ -4984,7 +4987,7 @@ git commit -m "feat(copy-worker): run the mesh fidelity gate on Modal
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-Then stop and report the local results (Step 9) to the controller. **The implementer does not run Modal.** The controller asks the user for the Modal run. The run uses an ephemeral app on the shared Modal workspace, 9 synthetic files of about 2 GB in all, and costs about $1–3.
+Then stop and report the local results (Step 9) to the controller. **The implementer does not run Modal.** The controller asks the user for the Modal run. The run uses an ephemeral app on the shared Modal workspace, 12 synthetic files of about 2.5 GB in all, and costs about $1.50–4 (an estimate).
 
 - [ ] **Step 12 (after the user's go, controller only): the full-size gate on Modal**
 
@@ -4995,7 +4998,7 @@ G=/private/tmp/claude-501/s/420706267724/scratchpad/mesh-gate
 modal run copy-worker/app.py::mesh_fidelity --samples $G/full 2>&1 | tee $G/modal-results.txt
 ```
 
-Expected: 9 lines (`exact.obj`, `exact.fbx` and the seven `big.*` files), each with `"ok": True` in its `compare`, and each build within 720 s. A line with `'error'` fails, including `'error': 'crashed'` with its error's `'class'`. Record every line in the ledger. A failing line blocks switching that format on. It is reported to the user with the line, and then fixed or the format is left off. The tolerances are not loosened.
+Expected: 12 lines (`exact.obj`, `exact.dae`, `exact.fbx`, `textured.fbx`, `colour.3mf` and the seven `big.*` files), each with `"ok": True` in its `compare`, and each build within 720 s, then the verdict line `{'gate': 'PASS', 'files': 12, 'passed': 12, 'failed': 0, 'failing': []}`. Only `big.3mf` may say `"reference": "stream"`. A line with `'error'` fails, including `'error': 'crashed'` with its error's `'class'`. Record every line in the ledger. A failing line blocks switching that format on. It is reported to the user with the line, and then fixed or the format is left off. The tolerances are not loosened.
 
 ---
 

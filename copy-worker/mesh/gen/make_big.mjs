@@ -1,15 +1,34 @@
 // Big synthetic files for the fidelity gate, written straight to disk tile by tile: nothing is held whole
-// in memory, and nothing comes from a customer or a real model. The content is a landscape of grid
-// tiles: terraces (sharp creases) under a fine ripple (smooth shading), three materials, UVs, normals.
-// Each terrace step is 0.5 high over one grid step, so its walls stand about 27° to the terraces along the
-// grid and more across it: edges on both sides of the viewer's 30° crease threshold (CREASE_THRESHOLD_DEG),
+// in memory, and nothing comes from a customer or a real model. Every file is a landscape of 128 × 128-quad
+// grid tiles (32,768 triangles each): terraces (sharp creases) under a fine ripple (smooth shading). Each
+// terrace step is 0.5 high over one grid step, so its walls stand about 27° to the terraces along the grid
+// and more across it: edges on both sides of the viewer's 30° crease threshold (CREASE_THRESHOLD_DEG),
 // while the ripple's stay under it. exact.obj has 224,870 interior crease segments besides its 23,040 tile
-// outlines (with steps 0.25 high it had none).
-//   node copy-worker/mesh/gen/make_big.mjs <obj|obj-exact|stl|ply|dae|3mf|3ds> <out> [MiB, default 300]
-// obj-exact is 45 tiles (1,474,560 triangles, about 140 MB): over 100 MiB, so it gets a copy, and within
-// EDGE_MAX_TRIANGLES, so the copy is exact. Every other kind is written until it reaches [MiB].
+// outlines (with steps 0.25 high it had none). What each kind holds:
+//   obj        one object per tile, positions, UVs and normals, three materials by name (usemtl, no .mtl)
+//   obj-exact  the same, 45 tiles (1,474,560 triangles, about 131 MiB): over 100 MiB, so it gets a copy, and
+//              within EDGE_MAX_TRIANGLES, so the copy is exact
+//   stl        binary, one solid of positions and facet normals; no colour, no materials
+//   ply        binary, positions and an RGB colour per vertex (one colour per tile); no normals, no UVs
+//   dae        one node per tile, positions, normals and UVs, three phong materials; no lines, no lights
+//   dae-exact  45 tiles, 1,474,560 triangles and about 137 MiB, so an exact copy: per-input indices
+//              (as most exporters write them), an RGB or RGBA colour per vertex, two to three materials per
+//              tile as groups, quads (polylist) on some tiles, lines, a directional light turned under a
+//              turned parent and a point light, mirrored and turned tiles, and one node an exporter marks
+//              hidden (an FCOLLADA <visibility>: three's ColladaLoader has no visibility, so it is drawn)
+//   3mf        one object per tile, positions only, no materials (three's default material)
+//   3mf-colour coloured and textured, the materials extension under the m: prefix: tiles textured through
+//              a texture2dgroup (a generated 4096 × 4096 PNG), tiles coloured corner by corner from a
+//              colorgroup, and tiles mixing base materials (one with metallic display properties) and
+//              colours by band; mirrored and turned build items, and a component object. [MiB] is the
+//              size of the model XML (default 440, under V8's ~512 MiB string limit, so three's own loader
+//              reads it); the package is then over 100 MiB
+//   3ds        one object per tile, positions and UVs, three materials (colours); no normals
+//   node copy-worker/mesh/gen/make_big.mjs <kind> <out> [MiB, default 300]
+// obj-exact and dae-exact have a fixed size; every other kind is written until it reaches [MiB].
 import { closeSync, openSync, statSync, writeSync } from 'node:fs';
-import { Zip, ZipDeflate, strToU8 } from 'fflate';
+import { crc32, deflateSync } from 'node:zlib';
+import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
 
 const Q = 128; // quads per tile side
 const V = (Q + 1) * (Q + 1); // 16,641 vertices: under 3DS's 65,535 per object
@@ -232,17 +251,245 @@ function tds(w, target) {
   }
 }
 
+/**
+ * An RGB PNG, pixel(x, y, rgb) filling rgb with 0-255 values. Written from code, as every gate image is.
+ */
+function png(width, height, pixel) {
+  const stride = width * 3 + 1;
+  const raw = Buffer.alloc(stride * height);
+  const rgb = [0, 0, 0];
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      pixel(x, y, rgb);
+      raw[y * stride + 1 + x * 3] = rgb[0];
+      raw[y * stride + 2 + x * 3] = rgb[1];
+      raw[y * stride + 3 + x * 3] = rgb[2];
+    }
+  }
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type, 'latin1'), data]);
+    const head = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    const tail = Buffer.alloc(4);
+    tail.writeUInt32BE(crc32(body));
+    return Buffer.concat([head, body, tail]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8); // 8 bits, RGB, deflate, no filter method change, no interlace
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/** A 32-bit integer hash of two integers: the noise in the generated images. */
+const hash2 = (x, y) => {
+  let h = Math.imul(x, 0x27d4eb2d) ^ Math.imul(y, 0x165667b1);
+  h = Math.imul(h ^ (h >>> 15), 0x85ebca6b);
+  return (h ^ (h >>> 13)) >>> 0;
+};
+
+/** Earth colours by height band, and fine noise in the low bits: the noise keeps the PNG from shrinking. */
+function terrainTexture(size) {
+  return png(size, size, (x, y, rgb) => {
+    const band = Math.floor(4 + 4 * Math.sin(x / 97) * Math.cos(y / 131)) & 7;
+    const n = hash2(x, y);
+    rgb[0] = (90 + band * 18 + (n & 63)) & 255;
+    rgb[1] = (70 + band * 14 + ((n >>> 8) & 63)) & 255;
+    rgb[2] = (40 + band * 9 + ((n >>> 16) & 63)) & 255;
+  });
+}
+
+// V8's longest string: ThreeMFLoader decodes the whole model XML into one (Node's kStringMaxLength).
+const MAX_STRING = 0x1fffffe8;
+
+/** The 3MF transform (row-major 4 × 3, points as rows) that mirrors tile t's square onto itself, across x. */
+const mirrorItem = (cx) => `-1 0 0 0 1 0 0 0 1 ${2 * cx} 0 0`;
+/** ... and the one that turns it a quarter turn about its centre. */
+const turnItem = (cx, cy) => `0 1 0 -1 0 0 0 0 1 ${cx + cy} ${cy - cx} 0`;
+
+function threeMfColour(w, xmlTarget) {
+  const zip = new Zip((error, chunk) => {
+    if (error) throw error;
+    w.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  });
+  const add = (name, data, stored = false) => {
+    const file = stored ? new ZipPassThrough(name) : new ZipDeflate(name, { level: 6 });
+    zip.add(file);
+    file.push(typeof data === 'string' ? strToU8(data) : data, true);
+  };
+  add('[Content_Types].xml', '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">'
+    + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+    + '<Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/>'
+    + '<Default Extension="png" ContentType="image/png"/></Types>');
+  add('_rels/.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>');
+  add('3D/_rels/3dmodel.model.rels', '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Target="/3D/Texture/terrain.png" Id="rel1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture"/></Relationships>');
+  add('3D/Texture/terrain.png', terrainTexture(4096), true); // stored: a PNG does not deflate further
+  const model = new ZipDeflate('3D/3dmodel.model', { level: 6 });
+  zip.add(model);
+  let xml = 0;
+  const put = (text, last = false) => {
+    const bytes = strToU8(text);
+    xml += bytes.length;
+    model.push(bytes, last);
+  };
+  const palette = Array.from({ length: 16 }, (_, k) => {
+    const hex = (x) => Math.round(x).toString(16).padStart(2, '0').toUpperCase();
+    const alpha = k % 4 === 3 ? hex(128 + k * 7) : ''; // ThreeMFLoader reads #RRGGBB and drops the alpha
+    return `#${hex(127 + 120 * Math.sin(k))}${hex(127 + 120 * Math.sin(k * 1.7 + 2))}${hex(127 + 120 * Math.sin(k * 2.3 + 4))}${alpha}`;
+  });
+  put('<?xml version="1.0" encoding="UTF-8"?>\n<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"'
+    + ' xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"><resources>\n'
+    + '<m:pbmetallicdisplayproperties id="2"><m:pbmetallic name="steel" metallicness="0.875" roughness="0.25"/><m:pbmetallic name="clay" metallicness="0" roughness="0.75"/></m:pbmetallicdisplayproperties>\n'
+    + '<basematerials id="3"><base name="clay" displaycolor="#CC4D33"/><base name="steel" displaycolor="#808080" displaypropertiesid="2"/><base name="moss" displaycolor="#66B34DFF"/></basematerials>\n'
+    + `<m:colorgroup id="4">${palette.map((c) => `<m:color color="${c}"/>`).join('')}</m:colorgroup>\n`
+    + '<m:texture2d id="5" path="/3D/Texture/terrain.png" contenttype="image/png" tilestyleu="wrap" tilestylev="mirror" filter="linear"/>\n');
+  // One texture group for every textured tile: tex2coord k is vertex k's UV, twice round the image.
+  const { uvs } = tile(0);
+  const coords = [];
+  for (let v = 0; v < V; v++) coords.push(`<m:tex2coord u="${num(uvs[v * 2] * 2)}" v="${num(uvs[v * 2 + 1] * 2)}"/>`);
+  put(`<m:texture2dgroup id="6" texid="5">${coords.join('')}</m:texture2dgroup>\n`);
+  const colourOf = (z) => ((Math.floor(z * 2) % 16) + 16) % 16;
+  const bandOf = (f) => Math.floor(f / (2 * Q * 16)) % 4; // 16 rows of quads per band
+  let t = 0;
+  const tail = (n) => 4096 + n * 160; // the build items and the closing tags, written last
+  for (; xml + tail(t) < xmlTarget; t++) {
+    const { positions, index } = tile(t);
+    const kind = t % 3; // 0 textured, 1 coloured, 2 base materials and colours by band
+    const parts = [`<object id="${100 + t}" type="model" name="tile_${t}"${kind === 0 ? ' pid="6" pindex="0"' : kind === 1 ? ' pid="4" pindex="0"' : ' pid="3" pindex="0"'}><mesh><vertices>`];
+    for (let v = 0; v < V; v++) parts.push(`<vertex x="${num(positions[v * 3])}" y="${num(positions[v * 3 + 1])}" z="${num(positions[v * 3 + 2])}"/>`);
+    parts.push('</vertices><triangles>');
+    for (let k = 0, f = 0; k < index.length; k += 3, f++) {
+      const [a, b, c] = [index[k], index[k + 1], index[k + 2]];
+      const colours = () => `p1="${colourOf(positions[a * 3 + 2])}" p2="${colourOf(positions[b * 3 + 2])}" p3="${colourOf(positions[c * 3 + 2])}"`;
+      let props = '';
+      if (kind === 0) props = ` p1="${a}" p2="${b}" p3="${c}"`;
+      else if (kind === 1) props = ` ${colours()}`;
+      else props = ['', ' pid="3" p1="1"', ` pid="4" ${colours()}`, ' pid="3" p1="2"'][bandOf(f)];
+      parts.push(`<triangle v1="${a}" v2="${b}" v3="${c}"${props}/>`);
+    }
+    parts.push('</triangles></mesh></object>\n');
+    put(parts.join(''));
+  }
+  // A component object: the first two tiles again, the first moved down a tile and a half, the second turned in
+  // place; its build item moves the pair down a tile and a half again, below the grid.
+  const below = -1.5 * Q;
+  put(`<object id="99" type="model" name="pair"><components><component objectid="100" transform="1 0 0 0 1 0 0 0 1 0 ${below} 0"/>`
+    + `<component objectid="101" transform="${turnItem(Q * 1.5, Q * 0.5)}"/></components></object>\n`);
+  const items = [];
+  for (let k = 0; k < t; k++) {
+    const cx = (k % 64) * Q + Q / 2;
+    const cy = Math.floor(k / 64) * Q + Q / 2;
+    const transform = k % 5 === 3 ? mirrorItem(cx) : k % 7 === 5 ? turnItem(cx, cy) : null;
+    items.push(`<item objectid="${100 + k}"${transform ? ` transform="${transform}"` : ''}/>`);
+  }
+  items.push(`<item objectid="99" transform="1 0 0 0 1 0 0 0 1 0 ${below} 0"/>`);
+  put(`</resources><build>${items.join('')}</build></model>\n`, true);
+  zip.end();
+  if (xml >= MAX_STRING) throw new Error(`3mf-colour: the model XML is ${xml} bytes, past V8's string limit`);
+  return { xml, tiles: t };
+}
+
+const f6 = (x) => String(Math.round(x * 1e6) / 1e6);
+
+/** dae-exact: see the header. 45 tiles, so 1,474,560 triangles: an exact copy. */
+function daeExact(w) {
+  const TILES = 45;
+  const effect = (id, shader, rgb, extra = '') => `<effect id="${id}"><profile_COMMON><technique sid="common"><${shader}><diffuse><color>${rgb.map((c) => num(c / 255)).join(' ')} 1</color></diffuse>${extra}</${shader}></technique></profile_COMMON></effect>`;
+  w.write('<?xml version="1.0" encoding="utf-8"?>\n<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">'
+    + '<asset><unit name="centimeter" meter="0.01"/><up_axis>Z_UP</up_axis></asset>\n<library_effects>'
+    + effect('e0', 'phong', COLORS[0], '<shininess><float>20</float></shininess>')
+    + effect('e1', 'phong', COLORS[1], '<specular><color>0.5 0.5 0.5 1</color></specular><shininess><float>40</float></shininess>')
+    + effect('e2', 'lambert', COLORS[2])
+    + effect('e3', 'phong', [230, 220, 200], '<transparent opaque="A_ONE"><color>1 1 1 0.5</color></transparent><transparency><float>1</float></transparency>')
+    + effect('eL', 'lambert', [20, 20, 20])
+    + '</library_effects>\n<library_materials>'
+    + ['0', '1', '2', '3', 'L'].map((m) => `<material id="m${m}" name="material_${m}"><instance_effect url="#e${m}"/></material>`).join('')
+    + '</library_materials>\n<library_lights>'
+    + '<light id="sun" name="sun"><technique_common><directional><color>1 0.95 0.85</color></directional></technique_common></light>'
+    + '<light id="bulb" name="bulb"><technique_common><point><color>0.9 0.9 1</color><constant_attenuation>1</constant_attenuation><linear_attenuation>0</linear_attenuation><quadratic_attenuation>0.0001</quadratic_attenuation></point></technique_common></light>'
+    + '</library_lights>\n<library_geometries>\n');
+  const source = (id, data, stride, names) => `<source id="${id}"><float_array id="${id}-a" count="${data.length}">${Array.from(data, num).join(' ')}</float_array>`
+    + `<technique_common><accessor source="#${id}-a" count="${data.length / stride}" stride="${stride}">${names.map((n) => `<param name="${n}" type="float"/>`).join('')}</accessor></technique_common></source>`;
+  for (let t = 0; t < TILES; t++) {
+    const { positions, normals, uvs, index } = tile(t);
+    const rgba = t % 2 === 1; // odd tiles carry an alpha too
+    const colours = new Float32Array(V * (rgba ? 4 : 3));
+    for (let v = 0; v < V; v++) {
+      const z = positions[v * 3 + 2];
+      const c = [0.5 + 0.5 * Math.sin(z), 0.5 + 0.5 * Math.cos(z * 0.7), 0.5 + 0.5 * Math.sin(z * 1.3 + 1)];
+      if (rgba) c.push(0.25 + 0.75 * (((v * 7) % 13) / 12));
+      colours.set(c, v * c.length);
+    }
+    const inputs = `<input semantic="VERTEX" source="#g${t}-v" offset="0"/><input semantic="NORMAL" source="#g${t}-n" offset="1"/>`
+      + `<input semantic="TEXCOORD" source="#g${t}-t" offset="2" set="0"/><input semantic="COLOR" source="#g${t}-c" offset="3"/>`;
+    const corners = (list) => list.map((i) => `${i} ${i} ${i} ${i}`).join(' ');
+    const parts = [`<geometry id="g${t}" name="tile_${t}"><mesh>`,
+      source(`g${t}-p`, positions, 3, ['X', 'Y', 'Z']), source(`g${t}-n`, normals, 3, ['X', 'Y', 'Z']), source(`g${t}-t`, uvs, 2, ['S', 'T']),
+      source(`g${t}-c`, colours, rgba ? 4 : 3, rgba ? ['R', 'G', 'B', 'A'] : ['R', 'G', 'B']),
+      `<vertices id="g${t}-v"><input semantic="POSITION" source="#g${t}-p"/></vertices>`];
+    // Bands of 32 rows of quads, each with its own material symbol: groups of one geometry.
+    const symbols = t % 3 === 2 ? ['a', 'b', 'c', 'a'] : ['a', 'b', 'a', 'b'];
+    const rows = Q / symbols.length;
+    for (let band = 0; band < symbols.length; band++) {
+      const quads = [];
+      for (let j = band * rows; j < (band + 1) * rows; j++) for (let i = 0; i < Q; i++) quads.push(j * (Q + 1) + i);
+      if (t % 4 === 3) { // quads, as a polylist: ColladaLoader cuts each in two
+        parts.push(`<polylist material="${symbols[band]}" count="${quads.length}">${inputs}<vcount>${quads.map(() => 4).join(' ')}</vcount>`
+          + `<p>${quads.map((a) => corners([a, a + 1, a + Q + 2, a + Q + 1])).join(' ')}</p></polylist>`);
+      } else {
+        parts.push(`<triangles material="${symbols[band]}" count="${quads.length * 2}">${inputs}`
+          + `<p>${quads.map((a) => corners([a, a + 1, a + Q + 2, a, a + Q + 2, a + Q + 1])).join(' ')}</p></triangles>`);
+      }
+    }
+    // Contour lines along every 16th row, coloured as the vertices are.
+    const segments = [];
+    for (let j = 0; j <= Q; j += 16) for (let i = 0; i < Q; i++) segments.push(j * (Q + 1) + i, j * (Q + 1) + i + 1);
+    parts.push(`<lines material="l" count="${segments.length / 2}"><input semantic="VERTEX" source="#g${t}-v" offset="0"/><input semantic="COLOR" source="#g${t}-c" offset="1"/>`
+      + `<p>${segments.map((i) => `${i} ${i}`).join(' ')}</p></lines>`);
+    parts.push('</mesh></geometry>\n');
+    w.write(parts.join(''));
+  }
+  w.write('</library_geometries>\n<library_visual_scenes><visual_scene id="s">'
+    // The lights: a turned parent, the sun turned again inside it, and a bulb.
+    + '<node id="lights" name="lights"><translate>4000 2000 300</translate><rotate>0 0 1 30</rotate><rotate>1 0 0 -20</rotate>'
+    + '<node id="sun" name="sun"><translate>100 -50 400</translate><rotate>1 0 0 -45</rotate><rotate>0 1 0 15</rotate><instance_light url="#sun"/></node>'
+    + '<node id="bulb" name="bulb"><translate>-300 200 150</translate><instance_light url="#bulb"/></node></node>\n');
+  const bind = (k) => `<bind_material><technique_common><instance_material symbol="a" target="#m${k % 3}"/><instance_material symbol="b" target="#m${(k + 1) % 3}"/>`
+    + '<instance_material symbol="c" target="#m3"/><instance_material symbol="l" target="#mL"/></technique_common></bind_material>';
+  for (let k = 0; k < TILES; k++) {
+    const cx = (k % 64) * Q + Q / 2;
+    const cy = Math.floor(k / 64) * Q + Q / 2;
+    // Mirrored (across x, onto its own square) or turned a quarter about its centre; the rest as they are.
+    const transform = k % 5 === 3 ? `<translate>${2 * cx} 0 0</translate><scale>-1 1 1</scale>`
+      : k % 7 === 5 ? `<translate>${cx + cy} ${cy - cx} 0</translate><rotate>0 0 1 90</rotate>` : '';
+    const hidden = k === 8 ? '<extra><technique profile="FCOLLADA"><visibility>0</visibility></technique></extra>' : '';
+    w.write(`<node id="n${k}" name="tile_${k}">${transform}<instance_geometry url="#g${k}">${bind(k)}</instance_geometry>${hidden}</node>\n`);
+  }
+  w.write('</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#s"/></scene></COLLADA>\n');
+}
+
 const [kind, out, mib] = process.argv.slice(2);
 const target = Number(mib ?? 300) * MIB;
 const KINDS = { obj, stl, ply, dae, '3mf': threeMf, '3ds': tds };
-if (!(kind in KINDS) && kind !== 'obj-exact') {
-  process.stderr.write('usage: make_big.mjs <obj|obj-exact|stl|ply|dae|3mf|3ds> <out> [MiB]\n');
+const FIXED = ['obj-exact', 'dae-exact', '3mf-colour'];
+if (!(kind in KINDS) && !FIXED.includes(kind)) {
+  process.stderr.write('usage: make_big.mjs <obj|obj-exact|stl|ply|dae|dae-exact|3mf|3mf-colour|3ds> <out> [MiB]\n');
   process.exit(64);
 }
 const w = sink(out);
+let note = '';
 if (kind === 'obj-exact') obj(w, 0, 45);
-else KINDS[kind](w, target);
+else if (kind === 'dae-exact') daeExact(w);
+else if (kind === '3mf-colour') {
+  const { xml, tiles } = threeMfColour(w, Number(mib ?? 440) * MIB);
+  note = `, model XML ${(xml / MIB).toFixed(1)} MiB, ${tiles} tiles + 2 in a component`;
+} else KINDS[kind](w, target);
 w.close();
 const size = statSync(out).size;
-if (kind === 'obj-exact' && size <= 100 * MIB) throw new Error(`obj-exact is ${size} bytes: not over 100 MiB`);
-process.stdout.write(`${kind}: ${(size / MIB).toFixed(1)} MiB\n`);
+// At their full sizes these must get a copy: over 100 MiB.
+if ((kind === 'obj-exact' || kind === 'dae-exact' || (kind === '3mf-colour' && mib === undefined)) && size <= 100 * MIB) {
+  throw new Error(`${kind} is ${size} bytes: not over 100 MiB`);
+}
+process.stdout.write(`${kind}: ${(size / MIB).toFixed(1)} MiB${note}\n`);

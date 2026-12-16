@@ -115,14 +115,16 @@ a different part tree blocks release. Bounding-box and triangle differences ther
 
 Run it before switching any mesh format on in `SERVER_COPY_FORMATS`. Also run it again after changing
 anything under `copy-worker/mesh/`, `lib/model/meshCopy.ts`, the three pin, or the glTF Transform pins.
-The files are synthetic, written by `copy-worker/mesh/gen/` (`make_big.mjs`, and for FBX a Blender seed
-grown by `fbx_tile.py`). Never use customer files. Never use the spike's `gen_mesh.mjs` either: it tiles
-real exports.
+The files are synthetic, written by `copy-worker/mesh/gen/` (`make_big.mjs`; for FBX, Blender's
+`blender_fbx.py`: a seed grown by `fbx_tile.py`, and a textured FBX whose images it makes in code). Never
+use customer files. Never use the spike's `gen_mesh.mjs` either: it tiles real exports.
 
 ```bash
 G=<scratch folder>
 mkdir -p $G/full
 node copy-worker/mesh/gen/make_big.mjs obj-exact $G/full/exact.obj
+node copy-worker/mesh/gen/make_big.mjs dae-exact $G/full/exact.dae
+node copy-worker/mesh/gen/make_big.mjs 3mf-colour $G/full/colour.3mf
 for k in obj stl ply dae; do node copy-worker/mesh/gen/make_big.mjs $k $G/full/big.$k 300; done
 node copy-worker/mesh/gen/make_big.mjs 3mf $G/full/big.3mf 150
 node copy-worker/mesh/gen/make_big.mjs 3ds $G/full/big.3ds 200
@@ -130,15 +132,29 @@ node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
 cp $G/seed.fbx $G/full/exact.fbx   # the seed itself, 65,536 triangles: an exact FBX copy
 /tmp/copyw-venv/bin/python copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/full/big.fbx 300   # numpy: the venv from "Tests"
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/full/exact.obj $G/full/textured.fbx --textured
 modal run copy-worker/app.py::mesh_fidelity --samples $G/full
 ```
 
-That is 9 files (about 2.1 GB, measured 2026-12-16), so 9 lines: `exact.obj` and `exact.fbx` get exact
-copies, the seven `big.*` files merged ones. `exact.fbx` is there for its node transforms, which an OBJ
-does not have: Blender leaves a turn of about 3.8e-8 rad on its models, which glTF Transform's writer once
-dropped (`exactNodeTransforms` in `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko itself would never send
-it, but the gate runs the worker directly, and an FBX over 100 MiB with at most 1.5M triangles (textures,
-say) gets the same exact copy.
+That is 12 files (about 2.5 GB, measured 2026-12-16), so 12 lines and the verdict. `exact.obj`,
+`exact.dae`, `exact.fbx` and `textured.fbx` get exact copies; `colour.3mf` (5.6M triangles) and the seven
+`big.*` files merged ones.
+- `exact.fbx` is there for its node transforms, which an OBJ does not have: Blender leaves a turn of
+  about 3.8e-8 rad on its models, which glTF Transform's writer once dropped (`exactNodeTransforms` in
+  `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko itself would never send it, but the gate runs the worker
+  directly.
+- `textured.fbx` (130 MiB, 1,474,560 triangles) is `exact.obj` with five materials per tile: three with
+  images made in code and embedded (about 100 MB of PNG), a fourth using the first one's image again,
+  and a plain colour.
+- `exact.dae` (137 MiB, 1,474,560 triangles) has per-input indices, RGB and RGBA vertex colours, two or
+  three materials per tile, quads, lines, two lights (one turned under a turned parent), and mirrored and
+  turned nodes. Its one node marked hidden is drawn: none of three's seven loaders sets `visible = false`,
+  so hidden objects are checked by the unit tests only.
+- `colour.3mf` (108 MiB, model XML 442 MiB) is coloured and textured under the `m:` prefix, with a
+  component object and mirrored and turned build items. Its XML is under V8's string limit, so three's own
+  loader reads it, through linkedom: the gate's heaviest read. Measured here up to 81 MiB of XML, that
+  takes about 40 MB of heap per MiB, so about 17 GiB (the copy's heap is 24 GiB, the comparison's 28 GiB),
+  and an estimated 1.5–2 minutes per read.
 
 The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
 (`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
@@ -146,8 +162,8 @@ Every line's `compare` must end `"ok": true`; a failing one names its failed che
 with `"error"` fails: a verdict on the file, or `"crashed"` with the error's class (a crash, an
 out-of-memory kill or a timeout, in the copy, the comparison or Modal). Each line also records how long
 the copy took and how much memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or
-24 GiB is a warning for larger real files. One run costs about $1–3. `compare_copy.mjs` documents each
-check.
+24 GiB is a warning for larger real files. One run costs about $1.50–4 (an estimate: it has not run
+yet). `compare_copy.mjs` documents each check.
 
 Only `big.3mf` may say `"reference":"stream"`, with `"fallback":"size limit (Error ERR_STRING_TOO_LONG)"`:
 its model XML is about 1.2 GB, past V8's ~512 MiB string limit, so three's own loader cannot hold it (as
