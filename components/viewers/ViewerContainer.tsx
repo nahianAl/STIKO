@@ -130,6 +130,13 @@ interface ViewerContainerProps {
    * the file. Required: without it the viewer would keep showing the preparing state.
    */
   onDrawingConverted: (fileId: string, convertedStorageKey: string) => void;
+  /**
+   * A big mesh-family file (OBJ, FBX, … over 100 MB) whose copy is not coming opens in the browser
+   * after all (noCopyOutcome in lib/serverCopy.ts). The page keeps the answer per file for this visit
+   * and passes it back here, so the original loads.
+   */
+  browserFallback?: boolean;
+  onBrowserFallback?: (fileId: string) => void;
 }
 
 // Exported: the portal page reuses this as the canonical, positive test for "is this file
@@ -156,6 +163,7 @@ export default function ViewerContainer({
   file, frozen, commentToolActive, onSceneClick, worldPins, onPinPositionsUpdate, onTransformChange,
   activeTool, tagging, annotating, color, strokeWidth, fileId, onCommentPlace, comments, activeCommentId, onCommentPinClick, pdfViewerRef, modelViewerRef, pendingCommentId, onObjectCreated, onSelectionChange, transform, transformMode, onTransformCommit, focalLength, sectionSlots, selectedPlane, onSelectPlane, onReady,
   partColors, hiddenParts, highlightedPart, onPartsLoaded, onPartPick, onPageChange, onDrawingConverted,
+  browserFallback = false, onBrowserFallback,
   measureActive, onMeasurePoint, measurements, pendingMeasurement, measureHoverPoint,
   onMeasureHover, mmPerUnit, measureUnit,
   selectedMeasurementId, onSelectMeasurement, onEraseMeasurement, eraserActive,
@@ -180,9 +188,10 @@ export default function ViewerContainer({
   const pendingCad = isPendingCad(file.filename, file.convertedStorageKey);
   // No `kind` value means 3D (images and video are 'other' too): the render below asks the same question.
   const isModel = opensAsModel(file.filename, file.convertedStorageKey);
-  // A STEP / IGES / BREP file over 100 MB with no copy yet: never fetched or converted in this tab.
-  // The viewer waits for the server copy instead (lib/serverCopy.ts, skipsBrowser).
-  const skipBrowser = skipsBrowser(file.filename, file.fileSize, file.convertedStorageKey);
+  // A file over 100 MB with no copy yet that this tab never fetches or converts: STEP / IGES / BREP, or
+  // a mesh-family file (lib/serverCopy.ts, skipsBrowser). The viewer waits for the server copy
+  // instead. A mesh-family file with no copy coming opens in the browser after all (browserFallback).
+  const skipBrowser = skipsBrowser(file.filename, file.fileSize, file.convertedStorageKey) && !browserFallback;
 
   // Fetch presigned URL
   useEffect(() => {
@@ -244,10 +253,12 @@ export default function ViewerContainer({
   const copyView = useServerCopy({
     fileId: file.id,
     filename: file.filename,
+    fileSize: file.fileSize,
     convertedStorageKey: file.convertedStorageKey,
     modelShown: shownKey === viewerKey,
     browserFailed: failedKey === viewerKey,
     skipBrowser,
+    onNoCopy: onBrowserFallback ? () => onBrowserFallback(file.id) : undefined,
     onCopy: (convertedKey) => onDrawingConverted(file.id, convertedKey),
   });
   const handleModelReady = useCallback(() => {
@@ -299,7 +310,9 @@ export default function ViewerContainer({
   }
 
   // Too large for the browser to try: wait for the server's copy. When it lands, onCopy records it on
-  // the file, skipBrowser turns false, and the model opens from the copy like any other.
+  // the file, skipBrowser turns false, and the model opens from the copy like any other. A mesh-family
+  // file with no copy coming turns skipBrowser false through browserFallback instead, and its original
+  // loads.
   if (skipBrowser) {
     return <ServerCopyWaiter view={copyView === 'idle' ? 'waiting' : copyView} large />;
   }
