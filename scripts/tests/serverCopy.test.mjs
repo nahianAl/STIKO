@@ -77,7 +77,8 @@ test('the switch ignores 3dm: the worker refuses Rhino, so a slip must not start
   assert.deepEqual(parseServerCopyFormats('step, 3DM ;stl'), ['step', 'stl']);
   assert.deepEqual(parseServerCopyFormats('obj, FBX;3mf|stl ply dae 3ds 3dm'), ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
   assert.equal(serverCopyEnabled('m.3dm', 'step,iges,brep,obj,fbx,3mf,stl,ply,dae,3ds,3dm'), false);
-  // The rules still know the format: a big Rhino file is one the browser is never given.
+  // The rules still know the format, so the viewer asks for a big Rhino file's copy; the start route answers
+  // `disabled`, and the viewer opens the original in the browser, as it does for any format switched off.
   assert.equal(serverCopyFormatOf('m.3dm'), '3dm');
   assert.equal(wantsServerCopy('m.3dm', 200 * 1024 * 1024), true);
 });
