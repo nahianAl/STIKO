@@ -12,7 +12,7 @@ import { boxOff, compareCopy } from '../compare_copy.mjs';
 import { primitiveMismatches, sceneSummary, worldSize } from '../describe.mjs';
 import { meshCopyGeometry, meshCopyInfo } from '../../../lib/model/meshCopy.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../../lib/model/upAxis.ts';
-import { FAR_ORPHANS, farOrphanScene, richScene } from './scene_fixture.mjs';
+import { CUBE, CUBE_TRIANGLES, FAR_ORPHANS, cubeWithOrphan, farOrphanScene, richScene } from './scene_fixture.mjs';
 import * as fixtures from './fixtures.mjs';
 
 console.warn = console.info = () => {};
@@ -324,8 +324,6 @@ const centringBox = (object) => {
   object.updateMatrixWorld(true);
   return new THREE.Box3().setFromObject(object, true);
 };
-const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
-const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
 
 /**
  * Turned and moved parts, each with vertices nothing draws, far off: a cube with an orphan; a part whose
@@ -333,14 +331,8 @@ const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2,
  */
 function undrawnScene(far = [40, 3, -7]) {
   const root = new THREE.Group();
-  const parent = new THREE.Group();
-  parent.position.set(5, -2, 1);
-  parent.rotation.set(0.3, 0.5, 0.1);
+  const parent = cubeWithOrphan([5, -2, 1], far);
   root.add(parent);
-  const cube = new THREE.BufferGeometry();
-  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, far].flat(), 3));
-  cube.setIndex(CUBE_TRIANGLES);
-  parent.add(new THREE.Mesh(cube, new THREE.MeshStandardMaterial({ color: 0x3366cc })));
   const slotted = new THREE.BufferGeometry();
   slotted.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 2, 1, 0, 2, 0, 1, 2, -30, 0, 2, -30, 1, 2, -29, 0, 2], 3));
   slotted.setIndex([0, 1, 2, 3, 4, 5]);

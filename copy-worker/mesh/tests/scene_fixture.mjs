@@ -76,8 +76,24 @@ export function richScene() {
   return root;
 }
 
-const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
-const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
+/** The unit cube's 8 corners and its 12 triangles, as indices. */
+export const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+export const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
+
+/**
+ * A parent turned and moved to `position`, holding a cube and a vertex nothing draws, at `far` (in the
+ * parent's frame).
+ */
+export function cubeWithOrphan(position, far) {
+  const parent = new THREE.Group();
+  parent.position.set(...position);
+  parent.rotation.set(0.3, 0.5, 0.1);
+  const cube = new THREE.BufferGeometry();
+  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, far].flat(), 3));
+  cube.setIndex(CUBE_TRIANGLES);
+  parent.add(new THREE.Mesh(cube, new THREE.MeshStandardMaterial({ color: 0x3366cc })));
+  return parent;
+}
 
 /**
  * A cube under a turned, moved parent, with a vertex nothing draws at `far` (in the parent's frame), and a
@@ -86,14 +102,7 @@ const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2,
  */
 export function farOrphanScene(far) {
   const root = new THREE.Group();
-  const parent = new THREE.Group();
-  parent.position.set(5.3, -2.7, 1.1);
-  parent.rotation.set(0.3, 0.5, 0.1);
-  root.add(parent);
-  const cube = new THREE.BufferGeometry();
-  cube.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, far].flat(), 3));
-  cube.setIndex(CUBE_TRIANGLES);
-  parent.add(new THREE.Mesh(cube, new THREE.MeshStandardMaterial({ color: 0x3366cc })));
+  root.add(cubeWithOrphan([5.3, -2.7, 1.1], far));
   const box = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial({ color: 0x3366cc }));
   box.position.set(-0.7, 0.4, 0.9);
   box.rotation.set(0.2, 1.1, 0.4);

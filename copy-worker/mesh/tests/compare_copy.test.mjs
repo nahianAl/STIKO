@@ -15,7 +15,7 @@ import { drawnItems, drawnVertices, orderedMismatches, unmatchedItems } from '..
 import { EXACT_TOLERANCE, MERGED_TOLERANCE, centringAllowance, compareCopy, isSizeLimit, referenceScene, vertexBoxes } from '../compare_copy.mjs';
 import { meshCopyGeometry } from '../../../lib/model/meshCopy.ts';
 import * as fixtures from './fixtures.mjs';
-import { FAR_ORPHANS, farOrphanScene } from './scene_fixture.mjs';
+import { CUBE, CUBE_TRIANGLES, FAR_ORPHANS, farOrphanScene } from './scene_fixture.mjs';
 
 console.warn = console.info = console.error = () => {};
 const dir = mkdtempSync(join(tmpdir(), 'mesh-gate-'));
@@ -216,9 +216,7 @@ test('the copy’s size: a turned curved part, whose box is larger than its vert
   }
 });
 
-// The cube's 8 corners, its 12 triangles and its 12 edges, as indices.
-const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
-const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
+// The cube's 12 edges, as indices (its corners and triangles are in scene_fixture.mjs).
 const CUBE_EDGES = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
 
 /**
