@@ -96,15 +96,20 @@ export function plyPoints() {
     ...v.map((p) => p.join(' '))].join('\n') + '\n';
 }
 
-export function daeText() {
+/** texture: a file name the blue material's diffuse map points at, next to the file (never inside it). */
+export function daeText(texture) {
   const { v, f } = ring();
   const list = (tris) => tris.flat().join(' ');
+  const blue = texture
+    ? '<newparam sid="surf"><surface type="2D"><init_from>img</init_from></surface></newparam><newparam sid="samp"><sampler2D><source>surf</source></sampler2D></newparam><technique sid="common"><lambert><diffuse><texture texture="samp" texcoord="UV"/></diffuse></lambert></technique>'
+    : '<technique sid="common"><lambert><diffuse><color>0 0 1 1</color></diffuse></lambert></technique>';
   return `<?xml version="1.0" encoding="utf-8"?>
 <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
-  <asset><unit name="centimeter" meter="0.01"/><up_axis>Z_UP</up_axis></asset>
+  <asset><unit name="centimeter" meter="0.01"/><up_axis>Z_UP</up_axis></asset>${texture ? `
+  <library_images><image id="img"><init_from>${texture}</init_from></image></library_images>` : ''}
   <library_effects>
     <effect id="red-fx"><profile_COMMON><technique sid="common"><phong><diffuse><color>1 0 0 1</color></diffuse><shininess><float>20</float></shininess></phong></technique></profile_COMMON></effect>
-    <effect id="blue-fx"><profile_COMMON><technique sid="common"><lambert><diffuse><color>0 0 1 1</color></diffuse></lambert></technique></profile_COMMON></effect>
+    <effect id="blue-fx"><profile_COMMON>${blue}</profile_COMMON></effect>
   </library_effects>
   <library_materials>
     <material id="red" name="red"><instance_effect url="#red-fx"/></material>
@@ -136,7 +141,7 @@ export function daeText() {
 `;
 }
 
-function model3mf(colored) {
+export function model3mf(colored) {
   const { v, f } = ring();
   const vertices = v.map(([x, y, z]) => `<vertex x="${x}" y="${y}" z="${z}"/>`).join('');
   const triangles = f.map(([a, b, c]) => `<triangle v1="${a}" v2="${b}" v3="${c}"${colored ? ' pid="9" p1="0"' : ''}/>`).join('');
@@ -151,13 +156,60 @@ function model3mf(colored) {
 </model>`;
 }
 
+const CONTENT_TYPES_3MF = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>';
+const RELS_3MF = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+
+/**
+ * A 3MF package: content types, the root relationships and the model part, plus any other parts (a texture,
+ * the model's own relationships). A part given as null is left out; model null leaves out the model part.
+ */
+export function threeMfPackage(model, parts = {}) {
+  const entries = { '[Content_Types].xml': CONTENT_TYPES_3MF, '_rels/.rels': RELS_3MF, '3D/3dmodel.model': model, ...parts };
+  return Buffer.from(zipSync(Object.fromEntries(Object.entries(entries)
+    .filter(([, data]) => data !== null)
+    .map(([name, data]) => [name, typeof data === 'string' ? strToU8(data) : new Uint8Array(data)]))));
+}
+
 /** colored: triangles take a base material, which the streaming reader declines (three's loader reads it). */
 export function threeMf(colored = false) {
-  return Buffer.from(zipSync({
-    '[Content_Types].xml': strToU8('<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>'),
-    '_rels/.rels': strToU8('<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>'),
-    '3D/3dmodel.model': strToU8(model3mf(colored)),
-  }));
+  return threeMfPackage(model3mf(colored));
+}
+
+/** The plain model with every attribute in single quotes and spaced around its =, as XML also allows. */
+export function threeMfQuoted() {
+  return threeMfPackage(model3mf(false).replace(/([\w:]+)="([^"]*)"/g, "$1 = '$2'"));
+}
+
+/**
+ * The 3MF materials extension: one ring textured through a texture2d group (a PNG inside the package), one
+ * coloured corner by corner from a colour group, one in a base material with metallic display properties.
+ * prefix: write the extension's elements as most exporters do, under a namespace prefix ('m:'); '' writes
+ * the same file without prefixes.
+ */
+export function threeMfMaterials(prefix = '') {
+  const P = prefix;
+  const { v, f } = ring();
+  const vertices = v.map(([x, y, z]) => `<vertex x="${x}" y="${y}" z="${z}"/>`).join('');
+  const mesh = (props) => `<mesh><vertices>${vertices}</vertices><triangles>${f.map(([a, b, c]) => `<triangle v1="${a}" v2="${b}" v3="${c}"${props(a, b, c)}/>`).join('')}</triangles></mesh>`;
+  const ns = P ? ` xmlns:${P.slice(0, -1)}="http://schemas.microsoft.com/3dmanufacturing/material/2015/02"` : '';
+  const model = `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"${ns}>
+  <resources>
+    <${P}texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png" tilestyleu="mirror" filter="nearest"/>
+    <${P}texture2dgroup id="6" texid="5">${v.map((_, i) => `<${P}tex2coord u="${(i % 7) / 7}" v="${(i % 5) / 5}"/>`).join('')}</${P}texture2dgroup>
+    <${P}colorgroup id="7"><${P}color color="#FF0000"/><${P}color color="#00FF00"/><${P}color color="#0000FF80"/></${P}colorgroup>
+    <${P}pbmetallicdisplayproperties id="8"><${P}pbmetallic name="steel" metallicness="0.875" roughness="0.25"/></${P}pbmetallicdisplayproperties>
+    <basematerials id="9"><base name="steel" displaycolor="#808080" displaypropertiesid="8"/></basematerials>
+    <object id="1" type="model" name="textured">${mesh((a, b, c) => ` pid="6" p1="${a}" p2="${b}" p3="${c}"`)}</object>
+    <object id="2" type="model" name="coloured">${mesh((a, b, c) => ` pid="7" p1="${a % 3}" p2="${b % 3}" p3="${c % 3}"`)}</object>
+    <object id="3" type="model" name="steel" pid="9" pindex="0">${mesh(() => '')}</object>
+  </resources>
+  <build><item objectid="1"/><item objectid="2" transform="1 0 0 0 1 0 0 0 1 12 0 0"/><item objectid="3" transform="1 0 0 0 1 0 0 0 1 24 0 0"/></build>
+</model>`;
+  return threeMfPackage(model, {
+    '3D/_rels/3dmodel.model.rels': '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/Texture/secret-texture.png" Id="rel1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture"/></Relationships>',
+    '3D/Texture/secret-texture.png': pngBytes(),
+  });
 }
 
 /** A binary 3DS: one object with two material groups. */

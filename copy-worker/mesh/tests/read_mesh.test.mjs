@@ -1,9 +1,10 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { THREE } from '../three_env.mjs';
+import { THREE, imageBytes, withLocalNames } from '../three_env.mjs';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js';
@@ -12,10 +13,11 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from '../read_mesh.mjs';
-import { expandedPositions, sceneSummary } from '../describe.mjs';
+import { read3mf } from '../threemf_stream.mjs';
+import { expandedPositions, sceneSummary, textureBytes } from '../describe.mjs';
 import * as fixtures from './fixtures.mjs';
 
-console.warn = console.info = () => {}; // the loaders' own chatter
+console.warn = console.info = console.debug = () => {}; // the loaders' own chatter
 const files = {};
 let dir;
 before(() => {
@@ -32,8 +34,12 @@ before(() => {
   put('i.3mf', fixtures.threeMf(true));
   put('j.3ds', fixtures.tds());
   put('k.fbx', fixtures.fbxAscii());
+  put('l.3mf', fixtures.threeMfMaterials());
+  put('m.3mf', fixtures.threeMfMaterials('m:'));
+  put('n.3mf', fixtures.threeMfQuoted());
+  put('o.dae', fixtures.daeText('tex.tga'));
 });
-const bytes = (name) => { const b = readFileSync(files[name]); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
+const bytes = (name) => { const b = readFileSync(files[name] ?? name); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); };
 const text = (name) => readFileSync(files[name], 'utf8');
 const drawn = (summary) => summary.filter((o) => o.attributes).length;
 async function same(ours, three) {
@@ -89,4 +95,103 @@ test('FBX and 3DS: three’s own loaders', async () => {
 test('a file its loader rejects throws', async () => {
   writeFileSync(join(dir, 'bad.fbx'), 'not an fbx');
   await assert.rejects(readMesh(join(dir, 'bad.fbx'), 'fbx'));
+});
+
+test('3MF: a file ThreeMFLoader rejects throws: not a zip, no relationships, no model part, no build', async () => {
+  const cases = {
+    'bad.3mf': Buffer.from('not a 3mf at all'),
+    'bad-no-rels.3mf': fixtures.threeMfPackage(fixtures.model3mf(), { '_rels/.rels': null }),
+    'bad-no-model.3mf': fixtures.threeMfPackage(null),
+    'bad-no-build.3mf': fixtures.threeMfPackage(fixtures.model3mf().replace(/<build>.*<\/build>/s, '')),
+  };
+  for (const [name, data] of Object.entries(cases)) {
+    writeFileSync(join(dir, name), data);
+    assert.throws(() => new ThreeMFLoader().parse(bytes(join(dir, name))), name);
+    await assert.rejects(readMesh(join(dir, name), '3mf'), name);
+  }
+});
+
+test('3MF: a texture keeps its bytes, though ThreeMFLoader revokes its blob URL once the image loads', async () => {
+  const r = await readMesh(files['l.3mf'], '3mf');
+  const maps = [];
+  r.root.traverse((o) => o.material?.map && maps.push(o.material.map));
+  assert.equal(maps.length, 1);
+  const png = new Uint8Array(fixtures.pngBytes());
+  assert.deepEqual(await textureBytes(maps[0]), png);
+  assert.deepEqual(await imageBytes(maps[0].image), { bytes: png, mime: 'image/png' });
+  await same(r.root, new ThreeMFLoader().parse(bytes('l.3mf')));
+});
+
+test('3MF: m:-prefixed materials read as a browser reads them, by local name, in colour and texture', async () => {
+  // Chrome's querySelectorAll('colorgroup') finds <m:colorgroup>; linkedom alone does not, so three's loader
+  // under Node is no judge here. The judge is the same file without prefixes.
+  assert.equal(read3mf(files['m.3mf']).root, null, 'the streaming reader declines materials, prefixed or not');
+  const summary = await sceneSummary((await readMesh(files['m.3mf'], '3mf')).root);
+  assert.deepEqual(summary, await sceneSummary((await readMesh(files['l.3mf'], '3mf')).root));
+  const meshes = summary.filter((o) => o.attributes);
+  assert.deepEqual(meshes.map((o) => [o.name, o.materials[0].type, Object.keys(o.attributes).sort()]), [
+    ['textured', 'MeshPhongMaterial', ['position', 'uv']],
+    ['coloured', 'MeshPhongMaterial', ['color', 'position']],
+    ['steel', 'MeshStandardMaterial', ['position']],
+  ]);
+  assert.equal(meshes[0].materials[0].maps.map.pixels, createHash('sha1').update(fixtures.pngBytes()).digest('hex'));
+  assert.equal(meshes[1].materials[0].props.vertexColors, true);
+  assert.deepEqual([meshes[2].materials[0].props.metalness, meshes[2].materials[0].props.roughness], [0.875, 0.25]);
+});
+
+test('3MF: the streaming reader and the fallback agree, also when every element carries a prefix', async () => {
+  const path = join(dir, 'core-prefixed.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(fixtures.model3mf().replace(/<(\/?)(\w+)/g, '<$1p:$2').replace('xmlns=', 'xmlns:p=')));
+  const streamed = read3mf(path);
+  assert.ok(streamed.root, 'the streaming reader covers this file');
+  const summary = await sceneSummary(streamed.root);
+  assert.deepEqual(summary, await sceneSummary(withLocalNames(() => new ThreeMFLoader().parse(bytes(path)))));
+  assert.deepEqual(summary, await sceneSummary(new ThreeMFLoader().parse(bytes('h.3mf'))));
+});
+
+test('3MF: single quotes and spaces around = stream as ThreeMFLoader reads them', async () => {
+  const streamed = read3mf(files['n.3mf']);
+  assert.ok(streamed.root, 'the streaming reader covers this file');
+  await same(streamed.root, new ThreeMFLoader().parse(bytes('n.3mf')));
+});
+
+test('3MF: a > inside an attribute value does not end the tag', async () => {
+  const path = join(dir, 'gt.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(fixtures.model3mf().replace('name="pair"', 'name="pair > of rings" type="model"')));
+  const ours = await sceneSummary(read3mf(path).root);
+  assert.deepEqual(ours.map((o) => o.name), ['', 'pair > of rings', 'secret-part-name', 'secret-part-name', 'secret-part-name', 'secret-part-name', 'secret-part-name', 'secret-part-name']);
+  // linkedom hands three's loader the name re-escaped ('pair &gt; of rings'): recorded for the final review.
+  const unnamed = (summary) => summary.map((o) => ({ ...o, name: undefined }));
+  assert.deepEqual(unnamed(ours), unnamed(await sceneSummary(new ThreeMFLoader().parse(bytes(path)))));
+});
+
+test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {
+  const r = await readMesh(files['o.dae'], 'dae');
+  const maps = [];
+  r.root.traverse((o) => [o.material].flat().forEach((m) => m?.map && maps.push(m.map)));
+  assert.equal(maps.length, 1);
+  assert.ok(maps[0].isDataTexture, 'TGALoader’s texture');
+  await same(r.root, new ColladaLoader().parse(text('o.dae'), '').scene);
+});
+
+test('OBJ: memory follows the file, not the number of objects; the scene is still OBJLoader’s', async () => {
+  const lines = [];
+  for (let i = 0; i < 10000; i++) lines.push(`o part${i}`, `v ${i} 0 0`, `v ${i} 1 0`, `v ${i} 0 1`, 'f -3 -2 -1');
+  const obj = lines.join('\n') + '\n';
+  writeFileSync(join(dir, 'many.obj'), obj);
+  const ours = (await readMesh(join(dir, 'many.obj'), 'obj')).root;
+  const three = new OBJLoader().parse(obj);
+  const held = (root) => {
+    let total = 0;
+    root.traverse((o) => { for (const a of Object.values(o.geometry?.attributes ?? {})) total += a.array.buffer.byteLength; });
+    return total;
+  };
+  assert.ok(held(ours) <= 4 * held(three), `${held(ours)} bytes held against three's ${held(three)}`);
+  assert.deepEqual(await sceneSummary(ours), await sceneSummary(three));
+});
+
+test('OBJ: an index past the end reads as OBJLoader reads it (NaN), not as 0', async () => {
+  const obj = ['v 0 0 0', 'v 1 0 0', 'v 0 1 0', 'vt 0 0', 'vt 1 0', 'vt 0 1', 'f 1/1 2/2 4/4', 'f 1/1 5/5 3/9', 'f 1 2 100000', 'f -1 -2 -9'].join('\n') + '\n';
+  writeFileSync(join(dir, 'past.obj'), obj);
+  await same((await readMesh(join(dir, 'past.obj'), 'obj')).root, new OBJLoader().parse(obj));
 });

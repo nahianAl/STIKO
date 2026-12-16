@@ -12,7 +12,7 @@ hook = "\t\t\tconst pre = globalThis.__stikoArrays?.get( text.trim() );\n\t\t\ti
 sub("\t\tfunction parseFloats( text ) {\n\n\t\t\tif ( text.length === 0 ) return [];", "\t\tfunction parseFloats( text ) {\n\n" + hook + "\t\t\tif ( text.length === 0 ) return [];")
 sub("\t\tfunction parseInts( text ) {\n\n\t\t\tif ( text.length === 0 ) return [];", "\t\tfunction parseInts( text ) {\n\n" + hook + "\t\t\tif ( text.length === 0 ) return [];")
 sub("from '../loaders/TGALoader.js';", "from 'three/examples/jsm/loaders/TGALoader.js';")
-src = src.replace("class ColladaLoader extends Loader", "class ColladaLoaderStream extends Loader").replace("export { ColladaLoader };", "export { ColladaLoaderStream };")
-assert 'export { ColladaLoaderStream }' in src
+sub("class ColladaLoader extends Loader", "class ColladaLoaderStream extends Loader")
+sub("export { ColladaLoader };", "export { ColladaLoaderStream };")
 open(sys.argv[2], 'w').write(src)
 print('ok')

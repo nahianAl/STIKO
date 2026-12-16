@@ -17,19 +17,26 @@ import {
 } from 'three';
 import { BufferAttribute } from 'three';
 
+// A growable float array. Its spare capacity holds NaN: an index past the values reads NaN, as OBJLoader's
+// undefined from a JS array becomes NaN in its Float32BufferAttribute.
 class Grow {
-	constructor( T ) { this.T = T; this.a = new T( 4096 ); this.n = 0; }
+	constructor( T ) { this.T = T; this.a = new T( 0 ); this.n = 0; }
 	get length() { return this.n; }
 	push() {
 		const k = arguments.length;
 		if ( this.n + k > this.a.length ) {
-			const b = new this.T( Math.max( this.a.length * 2, this.n + k ) );
-			b.set( this.a.subarray( 0, this.n ) ); this.a = b;
+			const b = new this.T( Math.max( this.a.length * 2, this.n + k, 64 ) );
+			b.set( this.a.subarray( 0, this.n ) ); b.fill( NaN, this.n ); this.a = b;
 		}
 		for ( let i = 0; i < k; i ++ ) this.a[ this.n ++ ] = arguments[ i ];
 		return this.n;
 	}
 	view() { return this.a.subarray( 0, this.n ); }
+	// The values alone, for an attribute to keep: the spare capacity goes, and with it any growth's slack.
+	trimmed() {
+		if ( this.a.length !== this.n ) this.a = this.a.slice( 0, this.n );
+		return this.a;
+	}
 }
 
 
@@ -739,24 +746,24 @@ class OBJLoaderStream extends Loader {
 
 				const buffergeometry = new BufferGeometry();
 
-				buffergeometry.setAttribute( 'position', new BufferAttribute( geometry.vertices.view(), 3 ) );
+				buffergeometry.setAttribute( 'position', new BufferAttribute( geometry.vertices.trimmed(), 3 ) );
 
 				if ( geometry.normals.length > 0 ) {
 
-					buffergeometry.setAttribute( 'normal', new BufferAttribute( geometry.normals.view(), 3 ) );
+					buffergeometry.setAttribute( 'normal', new BufferAttribute( geometry.normals.trimmed(), 3 ) );
 
 				}
 
 				if ( geometry.colors.length > 0 ) {
 
 					hasVertexColors = true;
-					buffergeometry.setAttribute( 'color', new BufferAttribute( geometry.colors.view(), 3 ) );
+					buffergeometry.setAttribute( 'color', new BufferAttribute( geometry.colors.trimmed(), 3 ) );
 
 				}
 
 				if ( geometry.hasUVIndices === true ) {
 
-					buffergeometry.setAttribute( 'uv', new BufferAttribute( geometry.uvs.view(), 2 ) );
+					buffergeometry.setAttribute( 'uv', new BufferAttribute( geometry.uvs.trimmed(), 2 ) );
 
 				}
 

@@ -2,7 +2,9 @@
   - input: parseLines(iterable of lines) instead of parse(text), so no 512 MiB string is needed;
   - storage: typed growable arrays instead of JS arrays (Float64 for the shared pools, exactly the
     doubles OBJLoader keeps; Float32 for each object's output, exactly what Float32BufferAttribute
-    would have converted them to). Colour placeholders are NaN instead of undefined.
+    would have converted them to). Colour placeholders are NaN instead of undefined, and so is every
+    slot past the end of a pool, as a JS array's undefined becomes NaN in a Float32BufferAttribute.
+    Each object's attributes are trimmed copies, so memory follows the file, not its object count.
 Every parsing rule (objects, groups, usemtl, smoothing, n-gon fans, negative indices) is three's.
 Each edit is asserted, so a three upgrade that moves the code fails loudly here."""
 import re, sys
@@ -14,19 +16,26 @@ def sub(old, new, count=1):
     src = src.replace(old, new)
 
 sub("from 'three';", "from 'three';\nimport { BufferAttribute } from 'three';\n" + '''
+// A growable float array. Its spare capacity holds NaN: an index past the values reads NaN, as OBJLoader's
+// undefined from a JS array becomes NaN in its Float32BufferAttribute.
 class Grow {
-	constructor( T ) { this.T = T; this.a = new T( 4096 ); this.n = 0; }
+	constructor( T ) { this.T = T; this.a = new T( 0 ); this.n = 0; }
 	get length() { return this.n; }
 	push() {
 		const k = arguments.length;
 		if ( this.n + k > this.a.length ) {
-			const b = new this.T( Math.max( this.a.length * 2, this.n + k ) );
-			b.set( this.a.subarray( 0, this.n ) ); this.a = b;
+			const b = new this.T( Math.max( this.a.length * 2, this.n + k, 64 ) );
+			b.set( this.a.subarray( 0, this.n ) ); b.fill( NaN, this.n ); this.a = b;
 		}
 		for ( let i = 0; i < k; i ++ ) this.a[ this.n ++ ] = arguments[ i ];
 		return this.n;
 	}
 	view() { return this.a.subarray( 0, this.n ); }
+	// The values alone, for an attribute to keep: the spare capacity goes, and with it any growth's slack.
+	trimmed() {
+		if ( this.a.length !== this.n ) this.a = this.a.slice( 0, this.n );
+		return this.a;
+	}
 }
 ''')
 # shared pools: doubles, as OBJLoader's JS arrays hold
@@ -51,7 +60,7 @@ sub("""				geometry: {
 					normals: new Grow( Float32Array ),
 					colors: new Grow( Float32Array ),
 					uvs: new Grow( Float32Array ),""")
-src, n = re.subn(r"src\[ ([a-c]) \+ ([0-2]) \]", r"src.a[ \1 + \2 ]", src); assert n >= 24, n
+src, n = re.subn(r"src\[ ([a-c]) \+ ([0-2]) \]", r"src.a[ \1 + \2 ]", src); assert n == 41, n
 # addColor: `src[ x ] !== undefined` is false for a placeholder AND for an index outside the pool. The
 # second matters: addPointGeometry calls addColor( index ) with b and c undefined, and src.a[ undefined ]
 # is undefined, which Number.isNaN alone would let through as six NaN colours per point.
@@ -61,8 +70,8 @@ sub("src[ c ] !== undefined", "c >= 0 && c < src.n && ! Number.isNaN( src.a[ c ]
 for v in ('A', 'B', 'C'):
     sub(f"_v{v}.fromArray( src, ", f"_v{v}.fromArray( src.a, ")
 sub("state.colors.push( undefined, undefined, undefined );", "state.colors.push( NaN, NaN, NaN );")
-src, n = re.subn(r"new Float32BufferAttribute\( geometry\.(\w+), (\d) \)", r"new BufferAttribute( geometry.\1.view(), \2 )", src); assert n == 4, n
-src, n = re.subn(r"new Float32BufferAttribute\( state\.(\w+), (\d) \)", r"new BufferAttribute( new Float32Array( state.\1.view() ), \2 )", src); assert n >= 1, n
+src, n = re.subn(r"new Float32BufferAttribute\( geometry\.(\w+), (\d) \)", r"new BufferAttribute( geometry.\1.trimmed(), \2 )", src); assert n == 4, n
+src, n = re.subn(r"new Float32BufferAttribute\( state\.(\w+), (\d) \)", r"new BufferAttribute( new Float32Array( state.\1.view() ), \2 )", src); assert n == 2, n
 sub("state.colors.length > 0 && state.colors[ 0 ] !== undefined", "state.colors.length > 0 && ! Number.isNaN( state.colors.a[ 0 ] )")
 # input: an iterable of lines
 sub("""	parse( text ) {
@@ -96,7 +105,7 @@ sub("""	parse( text ) {
 		for ( const rawLine of lines ) {
 
 			const line = rawLine.trimStart();""")
-src = src.replace("class OBJLoader extends Loader", "class OBJLoaderStream extends Loader").replace("export { OBJLoader };", "export { OBJLoaderStream };")
-assert 'export { OBJLoaderStream }' in src
+sub("class OBJLoader extends Loader", "class OBJLoaderStream extends Loader")
+sub("export { OBJLoader };", "export { OBJLoaderStream };")
 open(sys.argv[2], 'w').write(src)
 print('ok')

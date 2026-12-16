@@ -6,7 +6,7 @@
 // an ASCII FBX, or a coloured or textured 3MF whose text passes V8's ~512 MiB string limit is rejected,
 // as the browser would reject it.
 import { readFileSync } from 'node:fs';
-import { THREE } from './three_env.mjs';
+import { THREE, withLocalNames } from './three_env.mjs';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
@@ -68,10 +68,11 @@ export async function readMesh(path, format) {
       break;
     }
     case '3mf': {
-      // The streaming reader declines what it does not cover (colours, textures); three's own loader
-      // then reads the file, as long as its XML fits in one string.
+      // The streaming reader declines what it does not cover (colours, textures, odd packages); three's own
+      // loader then reads the file, as long as its XML fits in one string, or rejects it. It matches the
+      // model's elements by local name, as in a browser (three_env.mjs).
       const streamed = read3mf(path);
-      root = streamed.root ?? new ThreeMFLoader().parse(fileBuffer(path));
+      root = streamed.root ?? withLocalNames(() => new ThreeMFLoader().parse(fileBuffer(path)));
       zUp = true;
       break;
     }
