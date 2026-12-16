@@ -390,7 +390,9 @@ test('crafted node props set nothing three reads as structure or code', () => {
   // Keys a Group or a plain Mesh lacks, which three reads as structure wherever they are set: <Center>'s box
   // (Box3#setFromObject(…, true)) reads geometry, the frustum cull reads boundingSphere, the clipping planes
   // read material. Of the keys a fresh instance lacks, only the two the writer records are set, each of its
-  // own kind: FBXLoader's numeric ID and OBJLoader's boolean flatShading.
+  // own kind: FBXLoader's numeric ID and OBJLoader's boolean flatShading. The Group gets both in kind. The Mesh
+  // gets a valid ID, to show it takes a recorded key while refusing the structure keys, and a flatShading of the
+  // wrong kind; a third node gets an ID of the wrong kind.
   const structure = {
     geometry: 1, material: 2, boundingBox: 3, boundingSphere: 1, skeleton: 4,
     morphTargetInfluences: 5, morphTargetDictionary: 6, count: 7, bindMatrix: true,
@@ -398,11 +400,13 @@ test('crafted node props set nothing three reads as structure or code', () => {
   const group = new THREE.Group();
   group.userData.stikoProps = { ...structure, ID: 7, flatShading: true };
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial());
-  mesh.userData.stikoProps = { ...structure, ID: 'seven', flatShading: 1 };
+  mesh.userData.stikoProps = { ...structure, ID: 8, flatShading: 1 };
+  const text = new THREE.Object3D();
+  text.userData.stikoProps = { ID: 'seven' };
   const before = { geometry: mesh.geometry, material: mesh.material };
   const crafted = new THREE.Group();
   crafted.userData.stikoCopy = { version: 1, of: 'fbx', materials: [], textures: [] };
-  crafted.add(group, mesh);
+  crafted.add(group, mesh, text);
   restoreMeshCopy(crafted, []);
   for (const key of Object.keys(structure)) {
     assert.equal(Object.hasOwn(group, key), false, `Group ${key}`);
@@ -410,7 +414,8 @@ test('crafted node props set nothing three reads as structure or code', () => {
   }
   assert.deepEqual([mesh.geometry, mesh.material], [before.geometry, before.material]);
   assert.deepEqual([group.ID, group.flatShading], [7, true]);
-  assert.deepEqual([Object.hasOwn(mesh, 'ID'), Object.hasOwn(mesh, 'flatShading')], [false, false]);
+  assert.deepEqual([mesh.ID, Object.hasOwn(mesh, 'flatShading')], [8, false]);
+  assert.equal(Object.hasOwn(text, 'ID'), false);
   crafted.updateMatrixWorld(true);
   assert.doesNotThrow(() => new THREE.Box3().setFromObject(crafted, true));
   assert.doesNotThrow(() => new THREE.Box3().setFromObject(crafted));
