@@ -1,6 +1,10 @@
 // Big synthetic files for the fidelity gate, written straight to disk tile by tile: nothing is held whole
 // in memory, and nothing comes from a customer or a real model. The content is a landscape of grid
 // tiles: terraces (sharp creases) under a fine ripple (smooth shading), three materials, UVs, normals.
+// Each terrace step is 0.5 high over one grid step, so its walls stand about 27° to the terraces along the
+// grid and more across it: edges on both sides of the viewer's 30° crease threshold (CREASE_THRESHOLD_DEG),
+// while the ripple's stay under it. exact.obj has 224,870 interior crease segments besides its 23,040 tile
+// outlines (with steps 0.25 high it had none).
 //   node copy-worker/mesh/gen/make_big.mjs <obj|obj-exact|stl|ply|dae|3mf|3ds> <out> [MiB, default 300]
 // obj-exact is 45 tiles (1,474,560 triangles, about 140 MB): over 100 MiB, so it gets a copy, and within
 // EDGE_MAX_TRIANGLES, so the copy is exact. Every other kind is written until it reaches [MiB].
@@ -13,7 +17,7 @@ const T = Q * Q * 2; // 32,768 triangles per tile
 const MIB = 1024 * 1024;
 const COLORS = [[204, 77, 51], [51, 128, 204], [102, 179, 77]];
 
-const height = (x, y) => Math.round((Math.sin(x * 0.05) + Math.cos(y * 0.07)) * 4) / 4 + 0.05 * Math.sin(x * 0.9 + y * 1.3);
+const height = (x, y) => Math.round((Math.sin(x * 0.05) + Math.cos(y * 0.07)) * 4) / 2 + 0.05 * Math.sin(x * 0.9 + y * 1.3);
 const num = (x) => String(Math.round(x * 1e4) / 1e4);
 
 /** Tile t: positions, normals, UVs and the triangle index, on its square of a 64-tile-wide grid. */
