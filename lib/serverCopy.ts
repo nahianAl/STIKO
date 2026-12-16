@@ -61,13 +61,20 @@ export function wantsServerCopy(filename: string, fileSize: number): boolean {
 }
 
 /**
+ * The formats the switch ignores: the worker refuses Rhino (copy-worker/copy_core.py) until its own
+ * route passes its own gate, so a `3dm` in SERVER_COPY_FORMATS would only fail every big Rhino file
+ * and raise the admins' Rhino limit past what the browser's rhino3dm.js can open (~250–300 MiB).
+ */
+const NOT_SWITCHABLE: ReadonlySet<ServerCopyFormat> = new Set<ServerCopyFormat>(['3dm']);
+
+/**
  * SERVER_COPY_FORMATS, e.g. 'step,iges,brep,obj': lenient about separators and case. Only the
- * canonical names count; anything else is dropped. Unset or empty is off.
+ * canonical names count; anything else, and `3dm` (NOT_SWITCHABLE), is dropped. Unset or empty is off.
  */
 export function parseServerCopyFormats(value: string | undefined): ServerCopyFormat[] {
   const formats: ServerCopyFormat[] = [];
   for (const part of (value ?? '').toLowerCase().split(/[\s,;|]+/)) {
-    const format = SERVER_COPY_FORMAT_ORDER.find((f) => f === part);
+    const format = SERVER_COPY_FORMAT_ORDER.find((f) => f === part && !NOT_SWITCHABLE.has(f));
     if (format && !formats.includes(format)) formats.push(format);
   }
   return formats;

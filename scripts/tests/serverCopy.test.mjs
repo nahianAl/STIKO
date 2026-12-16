@@ -64,12 +64,22 @@ test('the switch is a lenient list of the canonical names; unset or empty is off
   assert.deepEqual(parseServerCopyFormats('step,iges,brep'), ['step', 'iges', 'brep']);
   assert.deepEqual(parseServerCopyFormats(' STEP ; brep | step '), ['step', 'brep']);
   assert.deepEqual(parseServerCopyFormats('stp,igs,catpart'), []);
-  assert.deepEqual(parseServerCopyFormats('obj, FBX;3mf|stl ply dae 3ds 3dm'), ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm']);
+  assert.deepEqual(parseServerCopyFormats('obj, FBX;3mf|stl ply dae 3ds'), ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
   assert.deepEqual(parseServerCopyFormats('glb,gltf,rhino'), []);
   assert.equal(serverCopyEnabled('x.stp', 'step'), true);
   assert.equal(serverCopyEnabled('x.igs', 'step'), false);
   assert.equal(serverCopyEnabled('x.step', undefined), false);
   assert.equal(serverCopyEnabled('x.glb', 'step,iges,brep'), false);
+});
+
+test('the switch ignores 3dm: the worker refuses Rhino, so a slip must not start copies or raise the Rhino limit', () => {
+  assert.deepEqual(parseServerCopyFormats('3dm'), []);
+  assert.deepEqual(parseServerCopyFormats('step, 3DM ;stl'), ['step', 'stl']);
+  assert.deepEqual(parseServerCopyFormats('obj, FBX;3mf|stl ply dae 3ds 3dm'), ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
+  assert.equal(serverCopyEnabled('m.3dm', 'step,iges,brep,obj,fbx,3mf,stl,ply,dae,3ds,3dm'), false);
+  // The rules still know the format: a big Rhino file is one the browser is never given.
+  assert.equal(serverCopyFormatOf('m.3dm'), '3dm');
+  assert.equal(wantsServerCopy('m.3dm', 200 * 1024 * 1024), true);
 });
 
 test('copy claims', () => {

@@ -80,8 +80,10 @@ Out:
 
 - `ServerCopyFormat` gains `obj`, `fbx`, `3mf`, `stl`, `ply`, `dae`, `3ds`, `3dm`, each named by its own
   extension (STEP / IGES keep their aliases `stp`, `igs`). `SERVER_COPY_FORMATS` accepts the new names with
-  the same lenient parsing. The rules know `3dm`, but the worker does not take it in this release: it must
-  not be added to `SERVER_COPY_FORMATS` until the Rhino route is built and passes its own gate.
+  the same lenient parsing. The rules know `3dm`, but the worker does not take it in this release, so the
+  parsing ignores `3dm` in `SERVER_COPY_FORMATS`: a slip there can neither start Rhino copies nor raise the
+  admins' Rhino limit past what the browser's rhino3dm.js opens. The Rhino route, once it passes its own
+  gate, lifts that.
 - A format belongs to one of two families:
   - `cad` (step, iges, brep): copied at every size, as in 2a;
   - `mesh` (the eight): copied only when the file is over `MAX_MODEL_BYTES` (100 MiB).
@@ -307,7 +309,7 @@ Out:
 2. Deploy the worker on Modal from main; the start endpoint still refuses requests without the secret.
 3. Once the gate passes on Modal, add `obj,fbx,3mf,stl,ply,dae,3ds` to `SERVER_COPY_FORMATS`, keeping the
    STEP formats already there, and redeploy. A format whose gate line failed stays off. `3dm` stays out
-   until the Rhino route is built and passes its own gate.
+   (the switch ignores it) until the Rhino route is built and passes its own gate.
 4. Production check: an admin uploads a ~300 MB test STL or OBJ, waits for the copy, places a pin, and
    checks the refusal message on a 600 MB test file.
 

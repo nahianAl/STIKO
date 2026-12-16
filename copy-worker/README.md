@@ -188,8 +188,9 @@ the reader would only be compared with itself.
   - `COPY_WORKER_URL`: the `start` URL.
   - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
   - `SERVER_COPY_FORMATS=step,iges,brep`. Mesh formats (`obj`, `fbx`, `3mf`, `stl`, `ply`, `dae`, `3ds`)
-    are added one at a time, each only after it passes the fidelity gate. Never add `3dm` (Rhino): the
-    worker refuses it until its own build passes the gate.
+    are added one at a time, each only after it passes the fidelity gate. `3dm` (Rhino) is ignored there
+    (`parseServerCopyFormats` in `lib/serverCopy.ts`): the worker refuses it until its own build passes
+    the gate, and lifting that is part of the Rhino route.
   - optional `COPY_MONTHLY_CAP` (default 1000). Start low, for example 150, for the first days (see Cost).
 - Set the Modal workspace spending limit with both apps in mind (see Cost).
 - **If the saved `COPY_WORKER_SECRET` value is gone** (the scratchpad file that held it was cleared), make

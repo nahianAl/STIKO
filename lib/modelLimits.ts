@@ -5,8 +5,9 @@ import { SERVER_COPY_FORMAT_ORDER, parseServerCopyFormats, serverCopyFormatOf, t
  * How large a 3D file each person may upload. Everyone gets MAX_MODEL_BYTES (100 MiB). The people
  * listed in LARGE_MODEL_EMAILS (server-only) get LARGE_MODEL_BYTES for the formats the server makes
  * viewing copies of (SERVER_COPY_FORMATS: STEP, IGES, BREP and, from 2b-B, OBJ, FBX, 3MF, STL, PLY,
- * DAE, 3DS, Rhino): a file that large never opens in a browser, only from its copy, so with copies
- * switched off nobody gets it. Temporary: the Premium plan replaces the list.
+ * DAE, 3DS; Rhino is ignored there until its route is built): a file that large never opens in a
+ * browser, only from its copy, so with copies switched off nobody gets it. Temporary: the Premium plan
+ * replaces the list.
  * Spec: docs/superpowers/specs/2026-12-15-large-cad-uploads-for-admins-design.md.
  *
  * Pure, so the routes, the upload box and `node --test` share one definition. Relative imports only.
