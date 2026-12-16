@@ -111,6 +111,31 @@ a different part tree blocks release. Bounding-box and triangle differences ther
 8.0 meshing some surfaces differently from the browser's 7.6.1: on 2026-12-13 only
 `conical-surface.step` differed (208 triangles against 286, one face unmeshed).
 
+### Mesh files
+
+Run it before switching any mesh format on in `SERVER_COPY_FORMATS`. Also run it again after changing
+anything under `copy-worker/mesh/`, `lib/model/meshCopy.ts`, the three pin, or the glTF Transform pins.
+The files are synthetic, written by `copy-worker/mesh/gen/` (`make_big.mjs`, and for FBX a Blender seed
+grown by `fbx_tile.py`). Never use customer files. Never use the spike's `gen_mesh.mjs` either: it tiles
+real exports.
+
+```bash
+G=<scratch folder>
+mkdir -p $G/full
+node copy-worker/mesh/gen/make_big.mjs obj-exact $G/full/exact.obj
+for k in obj stl ply dae; do node copy-worker/mesh/gen/make_big.mjs $k $G/full/big.$k 300; done
+node copy-worker/mesh/gen/make_big.mjs 3mf $G/full/big.3mf 150
+node copy-worker/mesh/gen/make_big.mjs 3ds $G/full/big.3ds 200
+node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
+/tmp/copyw-venv/bin/python copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/full/big.fbx 300   # numpy: the venv from "Tests"
+modal run copy-worker/app.py::mesh_fidelity --samples $G/full
+```
+
+Every line's `compare` must end `"ok": true`. Each line also records how long the copy took and how much
+memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or 24 GiB is a warning for
+larger real files. One run costs about $1–3. `compare_copy.mjs` documents each check.
+
 ## Secret and deploy
 
 - **Modal secret `stiko-copy-worker`.**

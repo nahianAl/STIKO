@@ -54,6 +54,7 @@ copy_image = (
     .add_local_file(REPO / 'lib' / 'model' / 'meshCopy.ts', f'{APP_DIR}/lib/model/meshCopy.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'buildEdges.ts', f'{APP_DIR}/lib/model/buildEdges.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'upAxis.ts', f'{APP_DIR}/lib/model/upAxis.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'creaseEdges.ts', f'{APP_DIR}/lib/model/creaseEdges.ts')  # the gate's edges
     # The mesh route, without its tests, generators or local node_modules (the image installs its own).
     .add_local_dir(HERE / 'mesh', f'{WORK}/mesh',
                    ignore=lambda p: bool(p.parts) and p.parts[0] in ('tests', 'gen', 'node_modules'))
@@ -167,4 +168,50 @@ def fidelity(samples: str, out: str, ocp_only: bool = False):
         glb = r.pop('glb', None)
         if glb:
             (out_dir / (r['name'] + '.glb')).write_bytes(glb)
+        print(r)
+
+
+# The mesh fidelity gate: a 300 MB original and its copy do not fit a laptop, so the copy and the
+# comparison both run here. Untrusted parsing, as in copy_job. Synthetic files only (copy-worker/mesh/gen/).
+@app.function(image=copy_image, cpu=2.0, memory=32768, timeout=2400,
+              restrict_modal_access=True, single_use_containers=True)
+def mesh_gate(name: str, data: bytes) -> dict:
+    """The worker's copy of one mesh file, then compare_copy.mjs against three's own loading of the
+    original. Returns the copy's counts and the comparison line; no file content comes back."""
+    import json
+    import subprocess
+
+    copy_core = _core()
+    suffix = copy_core.input_suffix(name)
+    if suffix not in copy_core.MESH_SUFFIXES:
+        return {'name': name, 'error': 'not a mesh file this worker copies'}
+    with tempfile.TemporaryDirectory() as d:
+        src, glb = Path(d) / ('input' + suffix), Path(d) / 'copy.glb'
+        src.write_bytes(data)
+        t = time.time()
+        try:
+            counts = copy_core.run_mesh(src, glb)
+            copy_core.check_glb(glb)
+        except copy_core.JobFailed as e:
+            return {'name': name, 'error': str(e)}
+        seconds = round(time.time() - t, 1)
+        p = subprocess.run(['node', '--max-old-space-size=28672', f'{WORK}/mesh/compare_copy.mjs', suffix[1:], str(src), str(glb)],
+                           capture_output=True, text=True, timeout=1500)
+        lines = (p.stdout or '').strip().splitlines()
+        try:
+            compare = json.loads(lines[-1])
+        except (ValueError, IndexError):
+            compare = {'error': f'compare_copy.mjs exited {p.returncode}'}
+        return {'name': name, 'seconds': seconds, 'glbBytes': glb.stat().st_size, 'build': counts, 'compare': compare}
+
+
+@app.local_entrypoint()
+def mesh_fidelity(samples: str):
+    """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS file directly in `samples` is
+    copied and compared on Modal (mesh_gate). It passes when every line's compare has "ok": true."""
+    sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
+    import copy_core
+
+    files = sorted(p for p in Path(samples).iterdir() if p.is_file() and p.suffix.lower() in copy_core.MESH_SUFFIXES)
+    for r in mesh_gate.starmap((p.name, p.read_bytes()) for p in files):
         print(r)
