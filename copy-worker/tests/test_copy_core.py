@@ -538,3 +538,26 @@ def test_gate_lines_refuse_a_count_of_results_that_differs():
     assert next(lines) == {'name': 'a.obj'}
     with pytest.raises(ValueError):
         next(lines)
+
+
+def test_the_gate_verdict_passes_only_when_every_line_passes():
+    passed = {'name': 'a.obj', 'build': {'mode': 'exact'}, 'compare': {'ok': True, 'failed': []}}
+    assert copy_core.gate_verdict([passed, {**passed, 'name': 'b.fbx'}]) == {
+        'gate': 'PASS', 'files': 2, 'passed': 2, 'failed': 0, 'failing': []}
+    lines = [
+        passed,
+        {'name': 'b.fbx', 'compare': {'ok': False, 'failed': ['rays']}},
+        {'name': 'c.3mf', 'error': 'crashed', 'class': 'MemoryError'},
+        {'name': 'd.stl', 'error': 'unreadable'},
+        {'name': 'e.ply', 'build': {}, 'compare': {'error': 'crashed', 'class': 'TimeoutExpired'}},
+        {'name': 'f.dae', 'build': {}, 'compare': {'error': 'compare_copy.mjs exited 2'}},
+        {'name': 'g.3ds', 'build': {}, 'compare': {'ok': 'true'}},   # only True itself passes
+        {'name': 'h.obj', 'build': {}},                              # no compare at all
+    ]
+    assert copy_core.gate_verdict(iter(lines)) == {
+        'gate': 'FAIL', 'files': 8, 'passed': 1, 'failed': 7,
+        'failing': ['b.fbx', 'c.3mf', 'd.stl', 'e.ply', 'f.dae', 'g.3ds', 'h.obj']}
+
+
+def test_a_gate_with_no_files_does_not_pass():
+    assert copy_core.gate_verdict([]) == {'gate': 'FAIL', 'files': 0, 'passed': 0, 'failed': 0, 'failing': []}

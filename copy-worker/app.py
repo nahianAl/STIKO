@@ -189,7 +189,9 @@ def mesh_fidelity(samples: str):
     """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS file directly in `samples` is
     copied and compared on Modal (mesh_gate). One line per file; it passes when every line's compare has
     "ok": true. A call that crashed (an out-of-memory kill, Modal's timeout) gets its own line,
-    {'name', 'error': 'crashed', 'class'}, and the other files' lines still come."""
+    {'name', 'error': 'crashed', 'class'}, and the other files' lines still come. The last line is the
+    verdict (copy_core.gate_verdict): {'gate': 'PASS' | 'FAIL', the counts, 'failing': [names]}. The exit
+    stays 0 either way, so nothing above it is lost."""
     sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
     import copy_core
 
@@ -197,5 +199,8 @@ def mesh_fidelity(samples: str):
     # return_exceptions: a call that raised comes back as its exception, in the files' order, instead of
     # ending this loop and losing the remaining lines while their calls still run and are billed.
     results = mesh_gate.starmap(((p.name, p.read_bytes()) for p in files), order_outputs=True, return_exceptions=True)
+    lines = []
     for line in copy_core.gate_lines([p.name for p in files], results):
         print(line)
+        lines.append(line)
+    print(copy_core.gate_verdict(lines))

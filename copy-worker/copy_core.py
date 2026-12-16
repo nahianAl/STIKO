@@ -204,6 +204,22 @@ def gate_lines(names, results):
         yield {'name': name, **crash_report(result)} if isinstance(result, BaseException) else result
 
 
+def gate_passed(line):
+    """One mesh_fidelity line passes only when its compare is a dict whose "ok" is exactly True, with no
+    "error" on the line or in the compare (a verdict, a crash, a compare that printed no line)."""
+    compare = line.get('compare') if isinstance(line, dict) else None
+    return isinstance(compare, dict) and 'error' not in line and 'error' not in compare and compare.get('ok') is True
+
+
+def gate_verdict(lines):
+    """mesh_fidelity's last line: PASS only when there is at least one line and every line passes
+    (gate_passed); the counts, and the names of the lines that failed, in their order."""
+    lines = list(lines)
+    failing = [line.get('name') if isinstance(line, dict) else None for line in lines if not gate_passed(line)]
+    return {'gate': 'PASS' if lines and not failing else 'FAIL', 'files': len(lines),
+            'passed': len(lines) - len(failing), 'failed': len(failing), 'failing': failing}
+
+
 def run_mesh(src, glb, run=subprocess.run, node=NODE):
     """mesh/build_mesh.mjs: the copy of an OBJ, FBX, 3MF, STL, PLY, DAE or 3DS file, read by three's own
     loaders as a browser reads it. Unreadable, nothing to draw and a timeout are verdicts; anything else

@@ -140,6 +140,8 @@ dropped (`exactNodeTransforms` in `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko i
 it, but the gate runs the worker directly, and an FBX over 100 MiB with at most 1.5M triangles (textures,
 say) gets the same exact copy.
 
+The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
+(`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
 Every line's `compare` must end `"ok": true`; a failing one names its failed checks in `"failed"`. A line
 with `"error"` fails: a verdict on the file, or `"crashed"` with the error's class (a crash, an
 out-of-memory kill or a timeout, in the copy, the comparison or Modal). Each line also records how long
