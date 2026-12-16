@@ -35,6 +35,7 @@ import { isRegisteredModel, registerModel } from '@/lib/model/modelCache';
 import { clickIndexEnabled, collectIndexGeometries } from '@/lib/model/clickIndex';
 import { installClickIndexRaycast } from '@/lib/model/clickIndexRaycast';
 import { buildClickIndex } from '@/lib/model/runClickIndex';
+import { configureCopyLoader, openedModel } from '@/lib/model/meshCopyLoader';
 import ViewGizmo from './ViewGizmo';
 import TransformGizmo, { type GizmoPose } from './TransformGizmo';
 import { useUndoHistory } from '@/components/undo/UndoHistory';
@@ -236,6 +237,11 @@ const VERTEX_COLOR_MATERIAL = new THREE.MeshStandardMaterial({
   polygonOffsetUnits: 1,
 });
 
+// An STL copy has no normals: lib/model/meshCopy.ts drops STL's per-face normals and welds the
+// corners. Flat shading gives each triangle its own face normal, as the original's per-face normals did.
+const FLAT_DEFAULT_MATERIAL = Object.assign(DEFAULT_MATERIAL.clone(), { flatShading: true });
+const FLAT_VERTEX_COLOR_MATERIAL = Object.assign(VERTEX_COLOR_MATERIAL.clone(), { flatShading: true });
+
 function getExtFromUrl(url: string): string {
   try {
     const pathname = new URL(url).pathname;
@@ -289,10 +295,12 @@ function getLoaderForExt(ext: string) {
 /**
  * rhino3dm is fetched at runtime, not bundled. 3DMLoader's default library path is empty,
  * so it must be pointed at the copy the postinstall script places in public/rhino3dm/
- * (exempted from auth in middleware.ts). Every other loader needs no configuration.
+ * (exempted from auth in middleware.ts). GLTFLoader learns to open the server copies of big mesh
+ * files (lib/model/meshCopyLoader.ts). No other loader needs configuration.
  */
 function configureLoader(loader: THREE.Loader) {
   if (loader instanceof Rhino3dmLoader) loader.setLibraryPath('/rhino3dm/');
+  if (loader instanceof GLTFLoader) configureCopyLoader(loader);
 }
 
 /**
@@ -337,7 +345,13 @@ function Model({
   const ext = getExtFromUrl(url);
   const LoaderClass = getLoaderForExt(ext);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const data = useLoader(LoaderClass as any, url, configureLoader as any);
+  const loaded = useLoader(LoaderClass as any, url, configureLoader as any);
+  // A server copy of a big mesh file (lib/model/meshCopy.ts) arrives already restored to its original's
+  // scene. An STL or PLY copy is drawn from its one geometry, as those originals are. The URL's
+  // extension still decides the loader and the upright turn: a copy is a .glb that is already turned.
+  // shownExt is the format on screen, for the STL/PLY branch and the empty-model message.
+  const { copyOf, data } = useMemo(() => openedModel(loaded), [loaded]);
+  const shownExt = copyOf ? `.${copyOf}` : ext;
 
   // Register with the bounded cache the moment the parse resolves. useLoader keeps
   // this tree alive forever on its own — no lifespan, and nothing in this repo used
@@ -347,13 +361,13 @@ function Model({
     registerModel({
       url,
       loader: LoaderClass,
-      root: data,
+      root: loaded,
       bytes,
       clearLoaderCache: (loader, cachedUrl) =>
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         useLoader.clear(loader as any, cachedUrl),
     });
-  }, [url, LoaderClass, data, bytes]);
+  }, [url, LoaderClass, loaded, bytes]);
 
   // For PLY, compute vertex normals once
   useMemo(() => {
@@ -370,7 +384,7 @@ function Model({
   // an empty scene. Throwing here is what reaches ModelErrorBoundary, which shows the message
   // and releases the viewport indicator; an error thrown inside a loader never does, because
   // useLoader re-wraps it in a plain Error.
-  const emptyMessage = root ? emptyModelMessage(ext, root) : null;
+  const emptyMessage = root ? emptyModelMessage(shownExt, root) : null;
   if (emptyMessage) throw new ModelDisplayError(emptyMessage);
 
   // Materials that ship inside the file (OBJ / 3DS / DAE / FBX / 3MF / 3DM / STEP / glTF) are single-sided
@@ -669,11 +683,12 @@ function Model({
 
   const edgeLines = edges ? <primitive object={edges.lines} /> : null;
 
-  if (ext === '.stl' || ext === '.ply') {
+  if (shownExt === '.stl' || shownExt === '.ply') {
     const geometry = data as THREE.BufferGeometry;
+    const flat = !geometry.hasAttribute('normal');
     const material = geometry.hasAttribute('color')
-      ? VERTEX_COLOR_MATERIAL
-      : DEFAULT_MATERIAL;
+      ? flat ? FLAT_VERTEX_COLOR_MATERIAL : VERTEX_COLOR_MATERIAL
+      : flat ? FLAT_DEFAULT_MATERIAL : DEFAULT_MATERIAL;
     return (
       <>
         <mesh geometry={geometry} material={material} />
@@ -687,7 +702,7 @@ function Model({
   if (!batches || !root) {
     return (
       <>
-        <primitive object={root ?? data} />
+        <primitive object={root ?? (data as THREE.Object3D)} />
         {edgeLines}
       </>
     );
