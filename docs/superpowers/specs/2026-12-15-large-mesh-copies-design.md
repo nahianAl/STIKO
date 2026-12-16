@@ -307,6 +307,7 @@ Out:
    model…" while the start route answers `disabled`, then opens in the browser. The browser cannot read
    the switch, so it has to ask. The click-index fix only changes what memory a chunk takes.
 2. Deploy the worker on Modal from main; the start endpoint still refuses requests without the secret.
+   The deploy rebuilds the image, and STEP copies are live, so the STEP, IGES and BREP gate runs again.
 3. Once the gate passes on Modal, add `obj,fbx,3mf,stl,ply,dae,3ds` to `SERVER_COPY_FORMATS`, keeping the
    STEP formats already there, and redeploy. A format whose gate line failed stays off. `3dm` stays out
    (the switch ignores it) until the Rhino route is built and passes its own gate.

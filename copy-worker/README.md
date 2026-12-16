@@ -184,6 +184,8 @@ the reader would only be compared with itself.
   - `WORKER_STORAGE_HOSTS=.r2.cloudflarestorage.com`
   - `WORKER_CALLBACK_HOSTS=app.stiko.design`
 - **Deploy** from the repo root: `modal deploy copy-worker/app.py`. The `start` URL is printed.
+  A deploy rebuilds the image, so after every one, rerun the STEP, IGES and BREP gate ("Fidelity gate"
+  above) before relying on it: STEP copies are live, and the image's `npm install` has no lockfile.
 - **Vercel** (Production, server-only, redeploy after changing):
   - `COPY_WORKER_URL`: the `start` URL.
   - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
@@ -213,8 +215,11 @@ not.
 
 A mesh copy opens only in a viewer that has the copy plugin (`meshCopyPlugin` in `lib/model/meshCopy.ts`,
 which `configureCopyLoader` registers for `ModelViewerInner`).
-So never `git revert` the viewer while mesh copies are attached. If a full revert is unavoidable, first
-detach them (through the project's usual `DATABASE_URL` procedure), so those files open as originals:
+So never `git revert` the viewer while mesh copies are attached. A Vercel Instant Rollback, or a Promote
+of ANY deployment older than this merge, is the same as reverting the viewer: its GLTFLoader has no
+meshopt decoder, so every attached mesh copy fails to open. Before either, detach the mesh copies with
+the SQL below. If a full revert is unavoidable, first detach them the same way (through the project's
+usual `DATABASE_URL` procedure), so those files open as originals:
 
 ```sql
 SELECT count(*) FROM files

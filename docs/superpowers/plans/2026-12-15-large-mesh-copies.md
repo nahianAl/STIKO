@@ -6153,6 +6153,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
    - Until a format is in `SERVER_COPY_FORMATS`, its files open as today.
    - One visible difference: a file of that format over 100 MiB (only old uploads exist) first shows "Preparing model…" while the start route answers `disabled`, then opens in the browser.
 2. **Redeploy the worker** from main: `~/Desktop/stiko-large-samples/.venv-modal/bin/modal deploy copy-worker/app.py`. Then check that the start URL still answers 401 with no secret.
+   - The deploy rebuilds the image (its `npm install` has no lockfile) and STEP copies are live, so rerun the STEP, IGES and BREP gate (`copy-worker/README.md`, "Fidelity gate", both routes) and read its results as that section says. If it fails, stop and tell the user before going on.
 3. **Switch the seven formats on.** Set `SERVER_COPY_FORMATS` on Vercel (Production) to `step,iges,brep,obj,fbx,3mf,stl,ply,dae,3ds`, then redeploy production. Check the current value in the Vercel dashboard first: it was set to the STEP formats on 2026-12-15, and the new value must keep them.
    - Leave `3dm` out: the worker does not accept it in this plan, and the switch ignores it (`parseServerCopyFormats`).
    - A format whose Modal gate line failed stays off.
