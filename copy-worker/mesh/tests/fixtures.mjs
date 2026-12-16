@@ -52,6 +52,21 @@ export function stlBinary() {
   return b;
 }
 
+/**
+ * A binary STL coloured as VisCAM and SolidView write it: "COLOR=" and a default RGBA in the header, and a
+ * 15-bit colour in each facet's attribute bytes (bit 15 set: that facet takes the default). STLLoader reads
+ * it as vertex colours.
+ */
+export function stlColoured() {
+  const b = stlBinary();
+  b.fill(0, 0, 80);
+  b.write('COLOR=', 0, 'latin1');
+  b.set([200, 100, 50, 255], 6);
+  const n = b.readUInt32LE(80);
+  for (let i = 0; i < n; i++) b.writeUInt16LE(i % 3 === 0 ? 0x8000 : ((i * 7) % 32) | (((i * 3) % 32) << 5) | (((i * 5) % 32) << 10), 84 + i * 50 + 48);
+  return b;
+}
+
 export function stlAscii() {
   const { v, f } = ring();
   const out = ['solid synthetic'];

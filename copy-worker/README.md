@@ -140,11 +140,19 @@ dropped (`exactNodeTransforms` in `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko i
 it, but the gate runs the worker directly, and an FBX over 100 MiB with at most 1.5M triangles (textures,
 say) gets the same exact copy.
 
-Every line's `compare` must end `"ok": true`. A line with `"error"` fails: a verdict on the file, or
-`"crashed"` with the error's class (a crash, an out-of-memory kill or a timeout, in the copy, the
-comparison or Modal). Each line also records how long the copy took and how much memory it used
-(`build.seconds`, `build.peakRssGiB`): a copy near 720 s or 24 GiB is a warning for larger real files.
-One run costs about $1–3. `compare_copy.mjs` documents each check.
+Every line's `compare` must end `"ok": true`; a failing one names its failed checks in `"failed"`. A line
+with `"error"` fails: a verdict on the file, or `"crashed"` with the error's class (a crash, an
+out-of-memory kill or a timeout, in the copy, the comparison or Modal). Each line also records how long
+the copy took and how much memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or
+24 GiB is a warning for larger real files. One run costs about $1–3. `compare_copy.mjs` documents each
+check.
+
+Only `big.3mf` may say `"reference":"stream"`, with `"fallback":"size limit (Error ERR_STRING_TOO_LONG)"`:
+its model XML is about 1.2 GB, past V8's ~512 MiB string limit, so three's own loader cannot hold it (as
+a browser cannot) and the worker's streaming reader stands in. That line checks the writer and the
+copy's restore, not the reader against three. Every other line must say `"reference":"three"`. A stand-in
+for any other reason fails its line (`"failed":["reference"]`, with the error's class in `"fallback"`):
+the reader would only be compared with itself.
 
 ## Secret and deploy
 

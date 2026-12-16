@@ -104,6 +104,10 @@ const u32 = new Uint32Array(f32.buffer);
 const bitsOf = (x) => { f32[0] = x; return u32[0]; };
 const hashString = (s) => { let h = FNV; for (let i = 0; i < s.length; i++) h = mix(h, s.charCodeAt(i)); return h; };
 
+// The per-corner attributes an item's hash holds, every component of each (a colour's alpha too: ColladaLoader
+// makes RGBA colours from a four-value source). The second to fourth UV sets are drawn by an aoMap or lightMap.
+const HASHED = ['uv', 'uv1', 'uv2', 'uv3', 'color'];
+
 /** [start, end, material] for each range three draws with a material. */
 function drawnRanges(o) {
   const g = o.geometry;
@@ -139,7 +143,8 @@ function* cornerLists(kind, start, end, at, mirrored) {
  * Everything the scene draws, one item per triangle, segment and point, in flat typed arrays: each item's
  * corner count and first corner; each corner's world position (a skinned mesh's in its drawn pose), its
  * world normal, unit length (NaN where the geometry has none; Infinity, "not compared", for a skinned
- * mesh, whose normals the GPU skins: no gate file has skins), and one hash of its UV and colour bits; and each item's key, what
+ * mesh, whose normals the GPU skins: no gate file has skins), and one hash of the bits of every component
+ * of its UVs and colour (HASHED); and each item's key, what
  * must match exactly: its material (materialSummary), whether it is hidden (the object or a parent),
  * triangle/segment/point (strips, loops and segment lists all draw segments), and its corners' attribute
  * hashes as a set. `materials` is how many material objects are drawn with. `{ normals: false }` leaves
@@ -181,13 +186,16 @@ export async function drawnItems(root, { normals = true } = {}) {
     const code = kind === 'Mesh' ? 1 : kind === 'Points' ? 2 : 3;
     const mirrored = o.matrixWorld.determinant() < 0;
     const g = o.geometry;
-    const { position, uv, color, normal } = g.attributes;
+    const { position, normal } = g.attributes;
     normalMatrix.getNormalMatrix(o.matrixWorld);
     const at = (k) => (g.index ? g.index.getX(k) : k);
+    const hashed = HASHED.map((name, slot) => [slot, g.attributes[name]]).filter(([, attribute]) => attribute);
     const attrOf = (vi) => {
       let h = FNV;
-      if (uv) h = mix(mix(h, bitsOf(uv.getX(vi))), bitsOf(uv.getY(vi)));
-      if (color) h = mix(mix(mix(h, bitsOf(color.getX(vi))), bitsOf(color.getY(vi))), bitsOf(color.getZ(vi)));
+      for (const [slot, attribute] of hashed) {
+        h = mix(h, slot + 1);
+        for (let k = 0; k < attribute.itemSize; k++) h = mix(h, bitsOf(attribute.getComponent(vi, k)));
+      }
       return h;
     };
     for (const [start, end, material] of drawnRanges(o)) {
@@ -229,6 +237,12 @@ export async function drawnItems(root, { normals = true } = {}) {
 export const NORMAL_TOLERANCE = 1e-6;
 
 /**
+ * x and y are the same number, or within tol. A NaN is near only a NaN: `Math.abs(x - y) > tol` is false
+ * for a NaN on either side, so a copy with a NaN where the original has a number would pass that test.
+ */
+export const near = (x, y, tol) => Object.is(x, y) || Math.abs(x - y) <= tol;
+
+/**
  * Corner `ci` of item `i` in `a` and corner `cj` of item `j` in `b`: same attribute hash, within `tol` on
  * each axis, and, when both sides record normals, both without one or both within NORMAL_TOLERANCE.
  * A skinned corner's normal (Infinity) is not compared.
@@ -237,11 +251,11 @@ function closeCorner(a, i, ci, b, j, cj, tol) {
   const p = a.first[i] + ci;
   const q = b.first[j] + cj;
   if (a.attr[p] !== b.attr[q]) return false;
-  for (let axis = 0; axis < 3; axis++) if (Math.abs(a.pos[p * 3 + axis] - b.pos[q * 3 + axis]) > tol) return false;
+  for (let axis = 0; axis < 3; axis++) if (!near(a.pos[p * 3 + axis], b.pos[q * 3 + axis], tol)) return false;
   if (a.nrm && b.nrm && a.nrm[p * 3] !== Infinity && b.nrm[q * 3] !== Infinity) {
     const none = Number.isNaN(a.nrm[p * 3]);
     if (none !== Number.isNaN(b.nrm[q * 3])) return false;
-    if (!none) for (let axis = 0; axis < 3; axis++) if (Math.abs(a.nrm[p * 3 + axis] - b.nrm[q * 3 + axis]) > NORMAL_TOLERANCE) return false;
+    if (!none) for (let axis = 0; axis < 3; axis++) if (!near(a.nrm[p * 3 + axis], b.nrm[q * 3 + axis], NORMAL_TOLERANCE)) return false;
   }
   return true;
 }
