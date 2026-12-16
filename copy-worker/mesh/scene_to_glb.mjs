@@ -12,8 +12,9 @@
 //          a glTF node holds only translation, rotation and scale, so flatten would drop the shear or
 //          make a NaN rotation. The translation stays on the node, so far-away parts keep their float32 precision.
 // Both are compressed losslessly: EXT_meshopt_compression on the original floats, no quantization.
+// Every node's translation, rotation and scale are written exactly as the document holds them (exactNodeTransforms).
 // Images are the original bytes. Names stay in the copy (it is the customer's own file); none are logged.
-import { Document, NodeIO, PropertyType } from '@gltf-transform/core';
+import { BufferUtils, Document, Format, NodeIO, PropertyType } from '@gltf-transform/core';
 import { EXTMeshoptCompression } from '@gltf-transform/extensions';
 import { flatten, join, prune, reorder, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
@@ -178,6 +179,42 @@ function worldGeometry(object) {
     g.setIndex(new THREE.BufferAttribute(index, 1));
   }
   return g;
+}
+
+const DEFAULT_TRS = [['translation', 'getTranslation', [0, 0, 0]], ['rotation', 'getRotation', [0, 0, 0, 1]], ['scale', 'getScale', [1, 1, 1]]];
+
+/**
+ * glTF Transform's writer leaves out a node's translation, rotation or scale when every component is
+ * within 1e-5 of the default (MathUtils.eq's tolerance, @gltf-transform/core 4.4.2). A Blender FBX carries
+ * a turn of about 3.8e-8 rad on its models, and a small model can be moved by less than 1e-5: dropped,
+ * they move what is drawn, and grazing ray hits by more than the gate allows. So every value that is not
+ * exactly the default goes back into the written JSON. The writer lists the nodes in root.listNodes()
+ * order (GLTFWriter: json.nodes = root.listNodes().map(...)); a different count or name stops the copy.
+ */
+function exactNodeTransforms(doc, json) {
+  const nodes = doc.getRoot().listNodes();
+  const defs = json.nodes ?? [];
+  if (defs.length !== nodes.length) throw new Error('copy nodes out of step with the writer');
+  nodes.forEach((node, i) => {
+    if ((defs[i].name ?? '') !== node.getName()) throw new Error('copy nodes out of step with the writer');
+    for (const [key, get, unit] of DEFAULT_TRS) {
+      const value = node[get]();
+      if (value.some((x, k) => x !== unit[k])) defs[i][key] = Array.from(value);
+    }
+  });
+}
+
+/** The GLB of the writer's JSON and its one buffer, assembled as NodeIO.writeBinary assembles it. */
+function glbOf(json, resources) {
+  const jsonData = BufferUtils.pad(BufferUtils.encodeText(JSON.stringify(json)), 0x20);
+  const chunks = [BufferUtils.toView(new Uint32Array([jsonData.byteLength, 0x4e4f534a])), jsonData]; // 'JSON'
+  const bin = Object.values(resources)[0];
+  if (bin && bin.byteLength) {
+    const binData = BufferUtils.pad(bin, 0);
+    chunks.push(BufferUtils.toView(new Uint32Array([binData.byteLength, 0x004e4942])), binData); // 'BIN\0'
+  }
+  const length = 12 + chunks.reduce((n, c) => n + c.byteLength, 0);
+  return BufferUtils.concat([BufferUtils.toView(new Uint32Array([0x46546c67, 2, length])), ...chunks]); // 'glTF', version 2
 }
 
 export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = false, maxExactTriangles = EDGE_MAX_TRIANGLES } = {}) {
@@ -438,6 +475,8 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
 
   doc.createExtension(EXTMeshoptCompression).setRequired(true).setEncoderOptions({ method: EXTMeshoptCompression.EncoderMethod.QUANTIZE });
   const io = new NodeIO().registerExtensions([EXTMeshoptCompression]).registerDependencies({ 'meshopt.encoder': MeshoptEncoder });
-  const glb = await io.writeBinary(doc);
+  const { json, resources } = await io.writeJSON(doc, { format: Format.GLB });
+  exactNodeTransforms(doc, json);
+  const glb = glbOf(json, resources);
   return { glb, mode, triangles, objects, materials: materials.length, textures: textures.length, morphed, ...stats };
 }

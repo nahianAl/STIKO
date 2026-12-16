@@ -138,6 +138,94 @@ test('merged: a sheared part far from the origin keeps its shape to the gate’s
   }
 });
 
+// glTF Transform's writer leaves out a translation, rotation or scale within 1e-5 of the default. A Blender
+// FBX turns its models by about 3.8e-8 rad (its axis round trip): dropped, that turn moved two grazing ray
+// hits of the seed's exact copy past the gate's tolerance. Every value must be written as it is.
+const NEAR_DEFAULT = [
+  ['turned 3.8e-8 rad', (o) => o.quaternion.set(-3.7748950632021654e-8, 0, 0, 0.9999999999999993)], // the Blender seed's
+  ['moved 5e-6', (o) => o.position.set(5e-6, -5e-6, 2e-6)],
+  ['scaled 1 + 5e-6', (o) => o.scale.setScalar(1 + 5e-6)],
+];
+const GREY = 0x888888;
+const RED = 0xcc3333;
+
+/**
+ * A model nudged by `nudge`, holding two copies of one part (a merged copy joins both onto the first's
+ * node) and a sun aimed at a point (recorded objects), and a part drawn sheared, moved by the nudge's
+ * translation (a merged copy writes it on a world-space node holding only that translation).
+ */
+function nudgedScene(nudge) {
+  const root = new THREE.Group();
+  const model = new THREE.Group();
+  nudge(model);
+  const box = new THREE.BoxGeometry(2, 1, 1.5);
+  const grey = new THREE.MeshStandardMaterial({ color: GREY });
+  const first = new THREE.Mesh(box, grey);
+  const second = new THREE.Mesh(box, grey);
+  second.position.set(0, 1.5, 0);
+  const aim = new THREE.Object3D();
+  aim.position.set(1, -1, 1);
+  const sun = new THREE.DirectionalLight(0xffffff, 2);
+  sun.position.set(0, 0, 0); // its world place is the model's alone
+  sun.target = aim;
+  model.add(first, second, sun, aim);
+  const stretched = new THREE.Group();
+  stretched.scale.set(1, 1, 3);
+  const part = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshStandardMaterial({ color: RED }));
+  nudge(part);
+  part.rotation.set(0.4, 0.3, 0); // turned under an uneven scale: drawn sheared
+  stretched.add(part);
+  root.add(model, stretched);
+  return { root, first, part };
+}
+
+test('exact: a translation, rotation or scale within 1e-5 of the default is kept bit for bit', async () => {
+  for (const [name, nudge] of NEAR_DEFAULT) {
+    const { root } = nudgedScene(nudge);
+    const copy = await sceneToCopy(root, { of: 'fbx' });
+    assert.equal(copy.mode, 'exact', name);
+    const loaded = await loadCopy(copy.glb);
+    // Every object's world matrix, the sun's target's too, compared bit for bit.
+    assert.deepEqual(await sceneSummary(loaded.scene.children[0]), await sceneSummary(root), name);
+  }
+});
+
+// A merged copy's nodes hold world transforms that flatten computed in float64, so they agree with three's
+// to float64 rounding (2e-16 here), not bit for bit; a dropped value is off by 3.8e-8 to 5e-6.
+test('merged: a near-default transform on a light, its target, joined copies of a part and a sheared part is kept', async () => {
+  const close = (a, b, label) => {
+    assert.equal(a.length, b.length, label);
+    a.forEach((x, k) => assert.ok(Math.abs(x - b[k]) <= 1e-12, `${label}: element ${k} is ${x} in the copy, ${b[k]} in the original`));
+  };
+  for (const [name, nudge] of NEAR_DEFAULT) {
+    const { root, first, part } = nudgedScene(nudge);
+    const copy = await sceneToCopy(root, { of: 'fbx', maxExactTriangles: 0 });
+    assert.equal(copy.mode, 'merged', name);
+    const loaded = await loadCopy(copy.glb);
+    const original = lightsAndCameras(await sceneSummary(root));
+    const copied = lightsAndCameras(await sceneSummary(loaded.scene));
+    assert.deepEqual(copied.map((o) => [o.type, o.props]), original.map((o) => [o.type, o.props]), name);
+    original.forEach((o, i) => {
+      close(copied[i].matrixWorld, o.matrixWorld, `${name}, the sun`);
+      close(copied[i].target, o.target, `${name}, the sun's target`);
+    });
+    const meshes = (color) => {
+      const found = [];
+      loaded.scene.traverse((o) => { if (o.isMesh && o.material.color.getHex() === color) found.push(o); });
+      return found;
+    };
+    const joined = meshes(GREY);
+    assert.equal(joined.length, 1, `${name}: both copies of the part are joined`);
+    close(joined[0].matrixWorld.toArray(), first.matrixWorld.toArray(), `${name}, the joined part's node`);
+    const sheared = meshes(RED);
+    assert.equal(sheared.length, 1, name);
+    const place = new THREE.Vector3().setFromMatrixPosition(part.matrixWorld);
+    close(sheared[0].matrixWorld.toArray(), new THREE.Matrix4().makeTranslation(place).toArray(), `${name}, the sheared part's node`);
+    const tol = 1e-6 * worldSize(root);
+    assert.deepEqual(await primitiveMismatches(root, loaded.scene, tol), { original: 0, copy: 0 }, name);
+  }
+});
+
 test('the comparison sees a moved triangle and a missing one, and allows rounding', async () => {
   const make = (shift, drop = false, flip = false) => {
     const positions = [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0];
