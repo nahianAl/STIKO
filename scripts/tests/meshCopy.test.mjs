@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  MATERIAL_SKIP, MESH_COPY_SOURCES, MESH_COPY_VERSION, buildMaterial, encodeGroups, meshCopyGeometry, meshCopyInfo,
+  MATERIAL_SKIP, MESH_COPY_SOURCES, MESH_COPY_VERSION, applyProps, buildMaterial, encodeGroups, meshCopyGeometry, meshCopyInfo,
   meshCopyPlugin, meshCopySource, recordMaterial, recordObject, recordProps, recordTexture, restoreMeshCopy,
 } from '../../lib/model/meshCopy.ts';
 import { browserTexture } from '../../lib/model/meshCopyTextures.ts';
@@ -208,4 +208,42 @@ test('browserTexture: raw pixels become a DataTexture of the recorded type; no p
   assert.ok((await browserTexture({ type: 'DataTexture', kind: 'none', image: null, mime: '', props: {} }, null)).isDataTexture);
   const plain = await browserTexture({ type: 'Texture', kind: 'none', image: null, mime: '', props: {} }, null);
   assert.ok(plain.isTexture && !plain.isDataTexture);
+});
+
+test('a crafted record type that is an Object.prototype name falls back like an unlisted type', () => {
+  const fallback = buildMaterial({ type: 'ShaderMaterial', props: {}, maps: {} }, []);
+  for (const type of ['constructor', 'toString', 'hasOwnProperty', '__proto__']) {
+    const m = buildMaterial({ type, props: {}, maps: {} }, []);
+    assert.equal(m.constructor, fallback.constructor, type);
+    assert.equal(m.type, 'MeshStandardMaterial', type);
+  }
+  // An object record of such a type becomes a plain Object3D, as an unlisted one does.
+  const scene = new THREE.Group();
+  scene.userData.stikoCopy = { version: 1, of: 'obj', materials: [], textures: [] };
+  const node = new THREE.Object3D();
+  node.userData.stikoObject = { type: 'constructor', props: {} };
+  scene.add(node);
+  assert.equal(restoreMeshCopy(scene, []), true);
+  assert.equal(scene.children[0].type, 'Object3D');
+});
+
+test('applyProps skips __proto__, constructor and prototype keys', () => {
+  const target = {};
+  const props = JSON.parse('{"__proto__": {"color": 1}, "constructor": {"vector": [1, 2]}, "prototype": 5, "name": "x"}');
+  assert.ok(Object.hasOwn(props, '__proto__'), 'the crafted key is an own property');
+  applyProps(target, props);
+  assert.equal(Object.getPrototypeOf(target), Object.prototype);
+  assert.equal(Object.hasOwn(target, 'constructor'), false);
+  assert.equal(Object.hasOwn(target, 'prototype'), false);
+  assert.equal(target.name, 'x');
+});
+
+test('a copy whose materials or textures are not arrays is not a copy', () => {
+  const s = new THREE.Group();
+  s.userData.stikoCopy = { version: 1, of: 'obj', materials: {}, textures: [] };
+  assert.equal(meshCopyInfo(s), null);
+  s.userData.stikoCopy = { version: 1, of: 'obj', materials: [], textures: 'x' };
+  assert.equal(meshCopyInfo(s), null);
+  s.userData.stikoCopy = { version: 1, of: 'obj', materials: [], textures: [] };
+  assert.notEqual(meshCopyInfo(s), null);
 });

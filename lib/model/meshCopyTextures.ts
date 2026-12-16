@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { MakeTexture } from './meshCopy.ts';
 
 /** The typed array a DataTexture of each pixel type holds. */
-const ARRAYS: Record<number, { new (buffer: ArrayBuffer): ArrayBufferView; BYTES_PER_ELEMENT: number }> = {
+const ARRAYS: Record<number, { new (buffer: ArrayBuffer): ArrayBufferView }> = {
   [THREE.UnsignedByteType]: Uint8Array,
   [THREE.ByteType]: Int8Array,
   [THREE.UnsignedShortType]: Uint16Array,
@@ -31,7 +31,9 @@ export const browserTexture: MakeTexture = async (record, bytes) => {
     const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: record.mime }));
     try {
       return await new THREE.TextureLoader().loadAsync(url);
-    } catch {
+    } catch (error) {
+      // One bad image must not stop the model opening: it draws as an empty texture, and the console says why.
+      console.warn('mesh copy: an image could not be decoded', record.mime, error);
       return new THREE.Texture();
     } finally {
       URL.revokeObjectURL(url);

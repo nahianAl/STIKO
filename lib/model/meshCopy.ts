@@ -148,10 +148,14 @@ function vectorOf(a: number[]): THREE.Vector2 | THREE.Vector3 | THREE.Vector4 {
   return a.length === 3 ? new THREE.Vector3().fromArray(a) : new THREE.Vector4().fromArray(a);
 }
 
+/** Keys a recorded prop must never name: a crafted GLB's extras could use them to change the target's prototype. */
+const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+
 /** Sets recorded props back. Colours and vectors are written into the target's own instances. */
 export function applyProps(target: object, props: RecordProps): void {
   const t = target as Record<string, unknown>;
   for (const [key, value] of Object.entries(props)) {
+    if (UNSAFE_KEYS.has(key)) continue;
     if (typeof value !== 'object') {
       t[key] = value;
       continue;
@@ -164,7 +168,7 @@ export function applyProps(target: object, props: RecordProps): void {
 }
 
 export function recordMaterial(material: THREE.Material, textureIndex: (texture: THREE.Texture) => number): MaterialRecord {
-  const Known = MATERIAL_TYPES[material.type];
+  const Known = Object.hasOwn(MATERIAL_TYPES, material.type) ? MATERIAL_TYPES[material.type] : undefined;
   const fresh = Known ? new Known() : new (material.constructor as Ctor<THREE.Material>)();
   const maps: Record<string, number> = {};
   for (const [key, value] of Object.entries(material)) {
@@ -174,7 +178,7 @@ export function recordMaterial(material: THREE.Material, textureIndex: (texture:
 }
 
 export function buildMaterial(record: MaterialRecord, textures: readonly THREE.Texture[]): THREE.Material {
-  const Known = MATERIAL_TYPES[record.type] ?? THREE.MeshStandardMaterial;
+  const Known = Object.hasOwn(MATERIAL_TYPES, record.type) ? MATERIAL_TYPES[record.type] : THREE.MeshStandardMaterial;
   const material = new Known();
   applyProps(material, record.props);
   for (const [key, index] of Object.entries(record.maps)) {
@@ -204,6 +208,7 @@ export function isRecordedObject(object: THREE.Object3D): boolean {
   return Object.prototype.hasOwnProperty.call(OBJECT_TYPES, object.type);
 }
 
+/** Callers check isRecordedObject first: only a light or camera has a record. */
 export function recordObject(object: THREE.Object3D, targetId: (target: THREE.Object3D) => number | null): ObjectRecord {
   const record: ObjectRecord = { type: object.type, props: recordProps(object, new OBJECT_TYPES[object.type](), OBJECT_SKIP) };
   const target = (object as THREE.DirectionalLight).target as THREE.Object3D | undefined;
@@ -221,7 +226,7 @@ export function encodeGroups(groups: readonly { start: number; count: number; ma
 
 export function meshCopyInfo(scene: THREE.Object3D | null | undefined): MeshCopyInfo | null {
   const info = scene?.userData?.stikoCopy as MeshCopyInfo | undefined;
-  if (!info || info.version !== MESH_COPY_VERSION) return null;
+  if (!info || info.version !== MESH_COPY_VERSION || !Array.isArray(info.materials) || !Array.isArray(info.textures)) return null;
   return (MESH_COPY_SOURCES as readonly string[]).includes(info.of) ? info : null;
 }
 
@@ -257,7 +262,8 @@ function setGroups(drawable: THREE.Mesh, groups: (number | null)[][]): void {
 }
 
 function buildObject(record: ObjectRecord, byId: ReadonlyMap<number, THREE.Object3D>): THREE.Object3D {
-  const object = new (OBJECT_TYPES[record.type] ?? THREE.Object3D)();
+  const Known = Object.hasOwn(OBJECT_TYPES, record.type) ? OBJECT_TYPES[record.type] : THREE.Object3D;
+  const object = new Known();
   applyProps(object, record.props);
   const light = object as THREE.DirectionalLight;
   if (record.target && light.target) {
