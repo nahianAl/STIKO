@@ -3,8 +3,8 @@
 // The original is read by three's OWN loader, as a browser reads it, with the viewer's own steps (PLY
 // normals, 3MF upright; STL and PLY drawn with one shared material). The copy is opened as the viewer
 // opens it: GLTFLoader with the meshopt decoder and the copy plugin.
-// When three's loader cannot hold the file (V8's string or array length limit: an OBJ or DAE, or a 3MF's
-// model XML, over ~512 MiB), or --stream is given, the worker's own streaming reader stands in for it, and
+// When three's loader cannot hold the file (V8's string length limit: an OBJ or DAE, or a 3MF's model XML,
+// over ~512 MiB), or --stream is given, the worker's own streaming reader stands in for it, and
 // the line says "reference":"stream" with the reason in "fallback": "forced", or "size limit (<class>)".
 // A stand-in for any other reason (three's loader threw, or built nothing) fails the line: the reader
 // would be compared with itself.
@@ -12,8 +12,13 @@
 //   of, mode   the copy is of this format, exact when the original's visible triangles are within
 //              EDGE_MAX_TRIANGLES, else merged
 //   size       the original's bounding box diagonal is a number over 0 (every tolerance is a fraction of
-//              it; with a NaN or Infinity every comparison would pass); "copy size": the copy's is a number,
-//              from its stored bounds and from every vertex
+//              it; with a NaN or Infinity every comparison would pass)
+//   copy size  the copy's is a number, from its stored bounds (what the viewer frames and culls with) and
+//              from every vertex; an exact copy's is the original's within the tolerance; a merged copy's
+//              box of vertices is the original's box of vertices (its stored boxes can differ from the
+//              original's where a turned curved part is joined into another node's frame, which is why
+//              they are not compared with it); and every stored box is the box of its own vertices
+//              (boundsOff counts those that are not), in world space within the same tolerance
 //   reference  three's own loader read the original, or the stand-in was forced or a size limit (above)
 //   counts     drawn triangles and materials equal; drawable objects too for an exact copy
 //   items      every triangle, segment and point: an exact copy in order within 1e-7 × size (a triangle's
@@ -21,8 +26,10 @@
 //              NORMAL_TOLERANCE, except STL, whose copies drop normals on purpose (spec, Known differences);
 //              every UV and colour component bit for bit
 //   normals    STL only: the copy has no normals, so the viewer draws it flat, as it draws the original
-//   lights     lights and cameras, in order: type, name, visible and props exactly; the world matrix, and
-//              the target's world position, within the items' tolerance (a merged copy's flatten rounds them)
+//   lights     lights and cameras, in order: type, name, visible and props exactly; the world position and
+//              the target's world position within the items' tolerance (a merged copy's flatten rounds
+//              them); the world matrix's three unit axes within NORMAL_TOLERANCE, and its three axis lengths
+//              within a relative NORMAL_TOLERANCE, not by the size of the model
 //   edges      exact copies: the viewer's crease edges, as segment sets within the same tolerance
 //   rays       64 fixed rays at the visible meshes, both sides double-sided as the viewer makes them: both
 //              miss, or both hit within the tolerance
@@ -41,7 +48,7 @@ import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from './read_mesh.mjs';
 import { loadCopy } from './load_copy.mjs';
 import { drawableCount, visibleTriangles } from './scene_to_glb.mjs';
-import { drawnItems, near, orderedMismatches, sceneSummary, segmentItems, unmatchedItems } from './describe.mjs';
+import { NORMAL_TOLERANCE, drawnItems, near, orderedMismatches, sceneSummary, segmentItems, unmatchedItems } from './describe.mjs';
 import { meshCopyGeometry, meshCopyInfo } from '../../lib/model/meshCopy.ts';
 import { EDGE_MAX_TRIANGLES, collectEdgeSourcesForObject } from '../../lib/model/buildEdges.ts';
 import { CREASE_THRESHOLD_DEG, extractCreaseEdges } from '../../lib/model/creaseEdges.ts';
@@ -81,14 +88,17 @@ export function errorLabel(error) {
 }
 
 /**
- * Is this three's loader meeting V8's limits on a file too big to hold, not a file it cannot read? Node's
- * Buffer#toString and TextDecoder throw ERR_STRING_TOO_LONG past ~512 MiB (an OBJ or DAE, a 3MF's model
- * XML); V8 throws RangeError "Invalid string length" or "Invalid array length" when a loader builds a
- * string or array past its limit. Nothing else counts, not even running out of memory.
+ * Is this three's loader meeting V8's string limit on a file too big to hold, not a file it cannot read?
+ * Node's Buffer#toString and TextDecoder throw ERR_STRING_TOO_LONG past ~512 MiB (an OBJ or DAE, a 3MF's
+ * model XML), and V8 throws RangeError "Invalid string length" when a loader builds a string past it. For
+ * an input of 520 MiB or less those are the only ones. Nothing else counts, not even running out of
+ * memory, and not "Invalid array length" or "Invalid typed array length": those also come from a negative
+ * length and from a view past its buffer's end (the classic truncated-file loader bug), and the line would
+ * then compare the worker's reader with itself.
  */
 export function isSizeLimit(error) {
   if (error?.code === 'ERR_STRING_TOO_LONG') return true;
-  return error instanceof RangeError && /^Invalid (string|array|typed array) length\b/.test(error.message);
+  return error instanceof RangeError && /^Invalid string length\b/.test(error.message);
 }
 
 /**
@@ -141,11 +151,15 @@ async function lightsAndCameras(root) {
 }
 
 /**
- * The same lights and cameras, in order: type, name, own visibility and props exactly; every element of the
- * world matrix, and the target's world position (a light aims at where its target is), within tol, the
- * items' tolerance. A merged copy's flatten turns each into world space in float64, which rounds by about
- * 1e-16. Known differences still differ: under a sheared parent flatten drops the shear, under a parent
- * scaled to 0 it leaves the light at the origin, and under a hidden parent the light itself is hidden.
+ * The same lights and cameras, in order: type, name, own visibility and props exactly; the world position,
+ * and the target's world position (a light aims at where its target is), within tol, the items' tolerance;
+ * the world matrix's orientation and scale not by tol, which is a fraction of the model's size (0.58 on one
+ * of 5.8e5), and has nothing to do with a turn or a scale: its three unit axes (the columns divided by their
+ * lengths) within NORMAL_TOLERANCE on each component, as normals are, and its three axis lengths within a
+ * relative NORMAL_TOLERANCE. A RectAreaLight's turn is drawn, and a camera's is what it sees. A merged copy's
+ * flatten turns each into world space in float64, which rounds by about 1e-16. Known differences still
+ * differ: under a sheared parent flatten drops the shear, under a parent scaled to 0 it leaves the light at
+ * the origin, and under a hidden parent the light itself is hidden.
  */
 export function sameLights(a, b, tol) {
   if (a.length !== b.length) return false;
@@ -153,9 +167,25 @@ export function sameLights(a, b, tol) {
     const y = b[i];
     if (x.type !== y.type || x.name !== y.name || x.visible !== y.visible) return false;
     if (JSON.stringify(x.props) !== JSON.stringify(y.props)) return false;
-    if (!x.matrixWorld.every((v, k) => near(v, y.matrixWorld[k], tol))) return false;
+    if (!sameOrientation(x.matrixWorld, y.matrixWorld, tol)) return false;
     if ((x.target === null) !== (y.target === null)) return false;
     return x.target === null || [12, 13, 14].every((k) => near(x.target[k], y.target[k], tol));
+  });
+}
+
+/**
+ * Two world matrices (column-major, as Matrix4#toArray): the position within tol; the bottom row (0, 0, 0, 1)
+ * and, per axis, the length (relative) and the unit direction within NORMAL_TOLERANCE. An axis of length 0
+ * has no direction: two such axes agree, and one against a longer one does not (their lengths differ).
+ */
+function sameOrientation(m, n, tol) {
+  if (![12, 13, 14].every((k) => near(m[k], n[k], tol))) return false;
+  if (![3, 7, 11, 15].every((k) => near(m[k], n[k], NORMAL_TOLERANCE))) return false;
+  return [0, 4, 8].every((c) => {
+    const p = Math.hypot(m[c], m[c + 1], m[c + 2]);
+    const q = Math.hypot(n[c], n[c + 1], n[c + 2]);
+    if (!near(p, q, NORMAL_TOLERANCE * Math.max(p, q))) return false;
+    return !(p > 0 && q > 0) || [0, 1, 2].every((k) => near(m[c + k] / p, n[c + k] / q, NORMAL_TOLERANCE));
   });
 }
 
@@ -238,6 +268,27 @@ function rayMismatches(a, b, box, size, tol) {
   return { hits, mismatches };
 }
 
+/**
+ * How many of the copy's drawn things store a bounding box that is not the box of their own vertices? The
+ * stored box is what GLTFLoader read from the position accessor's min and max, and what the viewer frames
+ * and culls with. Both boxes go through the thing's world matrix, and agree within tol on each of the six
+ * numbers. Where none is stored, three computes it from the vertices, and there is nothing to disagree.
+ */
+export function storedBoundsOff(root, tol) {
+  const stored = new THREE.Box3();
+  const own = new THREE.Box3();
+  let off = 0;
+  root.traverse((o) => {
+    const position = o.geometry?.getAttribute?.('position');
+    if (!position || !o.geometry.boundingBox) return;
+    stored.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    own.setFromBufferAttribute(position).applyMatrix4(o.matrixWorld);
+    const same = ['x', 'y', 'z'].every((k) => near(stored.min[k], own.min[k], tol) && near(stored.max[k], own.max[k], tol));
+    if (!same) off++;
+  });
+  return off;
+}
+
 /** A number for the line: JSON has no NaN or Infinity, so those are written as text. */
 const shown = (x) => (Number.isFinite(x) ? x : String(x));
 
@@ -251,11 +302,22 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
   const size = box.getSize(new THREE.Vector3()).length();
   // The copy's box from the bounds GLTFLoader stored (what the viewer frames and culls with) and from every
   // vertex: a NaN in either makes it NaN.
-  const copySize = new THREE.Box3().setFromObject(b).union(new THREE.Box3().setFromObject(b, true)).getSize(new THREE.Vector3()).length();
+  const diagonal = (box) => box.getSize(new THREE.Vector3()).length();
+  const copyVertices = new THREE.Box3().setFromObject(b, true);
+  const copySize = diagonal(new THREE.Box3().setFromObject(b).union(copyVertices));
   const visible = visibleTriangles(a);
   const expected = visible <= maxExactTriangles ? 'exact' : 'merged';
   const mode = info?.mode ?? null;
   const tol = (mode === 'merged' ? MERGED_TOLERANCE : EXACT_TOLERANCE) * size;
+  // The copy's size against the original's. An exact copy keeps the loader's nodes, so its boxes are the
+  // original's, each a mesh's box through its node's matrix (larger than the vertices where a turned part is
+  // curved): the same size. A merged copy's `join` re-expresses the parts it merges in one node's frame, so
+  // a turned curved part's box there is not the original's, larger or smaller (measured: 23.6 against 23.2).
+  // What must agree is the box of the vertices, and each stored box with its own vertices (boundsOff), so
+  // that the box the viewer frames is the true box of what is drawn, through the nodes' (checked) matrices.
+  const copySizeFits = mode === 'merged'
+    ? near(diagonal(copyVertices), diagonal(new THREE.Box3().setFromObject(a, true)), tol)
+    : near(copySize, size, tol);
   const normals = format !== 'stl';
   const ia = await drawnItems(a, { normals });
   const ib = await drawnItems(b, { normals });
@@ -268,6 +330,7 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
     expected,
     size: shown(size),
     copySize: shown(copySize),
+    boundsOff: storedBoundsOff(b, tol),
     triangles: [triangleCount(ia), triangleCount(ib)],
     materials: [ia.materials, ib.materials],
     objects: mode === 'exact' ? [drawableCount(a), drawableCount(b)] : null,
@@ -288,7 +351,7 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
     ['of', result.of === format],
     ['mode', mode === expected],
     ['size', Number.isFinite(size) && size > 0],
-    ['copy size', Number.isFinite(copySize)],
+    ['copy size', Number.isFinite(copySize) && copySizeFits && result.boundsOff === 0],
     ['reference', trueReference(reference)],
     ['triangles', result.triangles[0] === result.triangles[1]],
     ['materials', result.materials[0] === result.materials[1]],

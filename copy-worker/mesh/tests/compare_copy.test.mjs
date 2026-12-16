@@ -146,6 +146,75 @@ test('a NaN in the copy fails, in the items and in its own size', async () => {
   }
 });
 
+/** Four boxes, spread out; and, tilted under turned parents, spheres whose boxes are larger than they are. */
+function spread(tilted = false) {
+  const root = new THREE.Group();
+  for (let k = 0; k < 4; k++) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1, 4, 4, 4), new THREE.MeshStandardMaterial({ color: 0x223344 * (k + 1) }));
+    m.position.set(3 * k, k, -k);
+    root.add(m);
+  }
+  if (tilted) {
+    const parent = new THREE.Group();
+    parent.rotation.set(0.5, 0.3, 0.7);
+    parent.position.set(-6, 1, 2);
+    // Two balls of one material (a merged copy joins them, and bakes their turns into its vertices) and one
+    // of its own (a merged copy leaves it a node of its own).
+    const shared = new THREE.MeshStandardMaterial({ color: 0x884422 });
+    for (const [k, material] of [shared, shared, new THREE.MeshStandardMaterial({ color: 0x228844 })].entries()) {
+      const ball = new THREE.Mesh(new THREE.SphereGeometry(1.5, 16, 12), material);
+      ball.rotation.set(0.9 + k, 0.2 * k, 0.4);
+      ball.position.set(5 * k, 0, 0);
+      parent.add(ball);
+    }
+    root.add(parent);
+  }
+  return root;
+}
+
+test('the copy’s size: a stored box that is wrong fails in both modes, as does a copy of another size (copy size)', async () => {
+  // The viewer frames and culls with the box GLTFLoader stored, so it has to be the box of the vertices.
+  const tampers = {
+    'a stored box 1000 times too big': (g) => { for (const m of meshesOf(g.scene)) { m.geometry.computeBoundingBox(); m.geometry.boundingBox.min.multiplyScalar(1000); m.geometry.boundingBox.max.multiplyScalar(1000); } },
+    'a stored box shifted, same size': (g) => { for (const m of meshesOf(g.scene)) { m.geometry.computeBoundingBox(); m.geometry.boundingBox.translate(new THREE.Vector3(0.01, 0, 0)); } },
+    'one stored box a little too big': (g) => { const m = meshesOf(g.scene)[0]; m.geometry.computeBoundingBox(); m.geometry.boundingBox.max.addScalar(0.01); },
+    'a stored box shrunk to a point': (g) => { for (const m of meshesOf(g.scene)) m.geometry.boundingBox = new THREE.Box3(new THREE.Vector3(), new THREE.Vector3()); },
+    'the whole copy twice the size': (g) => { g.scene.scale.setScalar(2); },
+  };
+  for (const [mode, max] of MODES) {
+    const control = await compareCopy('obj', { root: spread(), by: 'three' }, await copyOf(spread(), max, 'obj'), { maxExactTriangles: max });
+    assert.equal(control.ok, true, `${mode}: ${JSON.stringify(control)}`);
+    for (const [name, tamper] of Object.entries(tampers)) {
+      const gltf = await copyOf(spread(), max, 'obj');
+      tamper(gltf);
+      const result = await compareCopy('obj', { root: spread(), by: 'three' }, gltf, { maxExactTriangles: max });
+      assert.equal(result.ok, false, `${name}, ${mode}: ${JSON.stringify(result)}`);
+      assert.ok(result.failed.includes('copy size'), `${name}, ${mode}: ${result.failed}`);
+    }
+    // The number of meshes whose stored box is wrong is on the line: none for the control.
+    const gltf = await copyOf(spread(), max, 'obj');
+    tampers['a stored box shifted, same size'](gltf);
+    const shifted = await compareCopy('obj', { root: spread(), by: 'three' }, gltf, { maxExactTriangles: max });
+    assert.equal(shifted.boundsOff, meshesOf(gltf.scene).length, mode);
+    assert.equal(control.boundsOff, 0, mode);
+  }
+});
+
+test('the copy’s size: a turned curved part, whose box is larger than its vertices, still passes', async () => {
+  // An exact copy keeps the loader's nodes, so its boxes are the original's. A merged copy joins parts
+  // into one node's frame, where a turned curved part's box is another box (23.6 against 23.2 here, so
+  // larger than the original's): what has to agree is the box of the vertices. Both draw the same part.
+  for (const [mode, max] of MODES) {
+    const original = spread(true);
+    original.updateMatrixWorld(true);
+    const loose = new THREE.Box3().setFromObject(original).getSize(new THREE.Vector3()).length();
+    const tight = new THREE.Box3().setFromObject(original, true).getSize(new THREE.Vector3()).length();
+    assert.ok(loose - tight > 1e-3 * loose, `the scene has boxes larger than its vertices: ${loose} against ${tight}`);
+    const result = await compareCopy('obj', { root: spread(true), by: 'three' }, await copyOf(spread(true), max, 'obj'), { maxExactTriangles: max });
+    assert.equal(result.ok, true, `${mode}: ${JSON.stringify(result)}`);
+  }
+});
+
 test('an STL copy with normals fails: the viewer would draw it smooth, not flat (normals)', async () => {
   const path = join(dir, 'flat.stl');
   writeFileSync(path, fixtures.stlBinary());
@@ -224,6 +293,71 @@ test('lights: a merged copy’s rounding passes; a moved light and the known dif
   }
 });
 
+/** Lights and a camera at a large size (the box's diagonal is about 7e6), one of each kind that carries an aim or a panel. */
+function litBig(scale = 1e6) {
+  const root = new THREE.Group();
+  root.add(new THREE.Mesh(new THREE.BoxGeometry(4 * scale, 4 * scale, 4 * scale, 2, 2, 2), new THREE.MeshStandardMaterial()));
+  const sun = new THREE.DirectionalLight(0xffeedd, 2);
+  sun.name = 'sun';
+  sun.position.set(scale, scale, 5 * scale);
+  const spot = new THREE.SpotLight(0xffffff, 3, 0, 0.4, 0.2, 2);
+  spot.name = 'spot';
+  spot.position.set(-scale, 2 * scale, scale);
+  const aim = new THREE.Object3D();
+  aim.position.set(0.5 * scale, 0, 0);
+  spot.target = aim;
+  const bulb = new THREE.PointLight(0xffffff, 1);
+  bulb.name = 'bulb';
+  bulb.position.set(scale, -scale, scale);
+  const area = new THREE.RectAreaLight(0xffffff, 5, 2, 1); // a panel: its turn is drawn
+  area.name = 'area';
+  area.position.set(0, 0, 3 * scale);
+  area.rotation.set(0.2, -0.4, 0.1);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+  camera.name = 'cam';
+  camera.position.set(0, 0, 10 * scale);
+  root.add(sun, spot, aim, bulb, area, camera);
+  return root;
+}
+
+test('lights: a turn or a scale is judged as a unit axis and a relative length, not by the size of the model', async () => {
+  const tampers = {
+    'a turned sun': (l) => { l.sun.rotation.x += 1e-4; },
+    'a turned spot': (l) => { l.spot.rotation.y += 1e-4; },
+    'a turned bulb': (l) => { l.bulb.rotation.z += 1e-4; },
+    'a turned panel (RectAreaLight)': (l) => { l.area.rotation.y += 1e-4; },
+    'a turned camera': (l) => { l.cam.rotation.y += 1e-4; },
+    'a scaled sun': (l) => { l.sun.scale.multiplyScalar(1.0001); },
+    'a scaled bulb': (l) => { l.bulb.scale.set(0.2, 0.2, 0.2); },
+    'a panel scaled on one axis': (l) => { l.area.scale.x *= 1.0001; },
+    'a turn of a quarter, and a scale of 3': (l) => { l.sun.rotation.x += Math.PI / 2; l.sun.scale.set(3, 3, 3); },
+  };
+  const lightsOf = (gltf) => {
+    const out = {};
+    gltf.scene.traverse((o) => { if (o.isLight || o.isCamera) out[o.name] = o; });
+    return out;
+  };
+  for (const [mode, max] of MODES) {
+    const check = async (tamper) => {
+      const gltf = await copyOf(litBig(), max);
+      tamper?.(lightsOf(gltf));
+      return compareCopy('fbx', { root: litBig(), by: 'three' }, gltf, { maxExactTriangles: max });
+    };
+    const control = await check();
+    assert.equal(control.lights, 'same', `${mode}: ${JSON.stringify(control)}`);
+    assert.equal(control.ok, true, `${mode}: ${control.failed}`);
+    assert.ok(control.size > 6e6, `a large model: ${control.size}`);
+    // A turn and a scale far below any of these still pass: they are inside 1e-6.
+    const tiny = await check((l) => { l.area.rotation.y += 1e-8; l.sun.scale.multiplyScalar(1 + 1e-8); });
+    assert.equal(tiny.lights, 'same', `${mode}, a turn of 1e-8: ${JSON.stringify(tiny)}`);
+    for (const [name, tamper] of Object.entries(tampers)) {
+      const result = await check(tamper);
+      assert.equal(result.lights, 'differ', `${name}, ${mode}`);
+      assert.ok(result.failed.includes('lights'), `${name}, ${mode}: ${result.failed}`);
+    }
+  }
+});
+
 test('the reference: three’s own loader, a stand-in forced or by size; any other stand-in fails', async () => {
   // The errors V8 and Node really throw at their limits, and others that are not.
   let tooLong;
@@ -231,7 +365,21 @@ test('the reference: three’s own loader, a stand-in forced or by size; any oth
   const thrown = (fn) => { try { fn(); } catch (e) { return e; } return null; };
   assert.equal(isSizeLimit(tooLong), true, 'Buffer#toString past the string limit');
   assert.equal(isSizeLimit(thrown(() => 'x'.repeat(2 ** 30))), true, 'a string past the limit');
-  assert.equal(isSizeLimit(thrown(() => new Array(2 ** 32))), true, 'an array past the limit');
+  // Only a string too long is a size limit, for a file of 520 MiB or less. An array or typed array length
+  // error also comes from a negative length and from a view past its buffer's end (the classic truncated-file
+  // loader bug), and such a line would compare the worker's reader with itself.
+  const notLimits = {
+    'an array past the limit': () => new Array(2 ** 32),
+    'a negative typed array length': () => new Float32Array(-3),
+    'a view past its buffer’s end': () => new Uint8Array(new ArrayBuffer(8), 0, 99),
+    'a negative array length': () => new Array(-1),
+    'a negative array length set': () => { const a = []; a.length = -1; },
+  };
+  for (const [what, fn] of Object.entries(notLimits)) {
+    const e = thrown(fn);
+    assert.ok(e instanceof RangeError, `${what} throws a RangeError`);
+    assert.equal(isSizeLimit(e), false, what);
+  }
   const deep = () => deep();
   for (const e of [thrown(deep), new TypeError('x'), new Error('x'), new RangeError('Array buffer allocation failed'), null]) {
     assert.equal(isSizeLimit(e), false, String(e?.message));
@@ -264,6 +412,11 @@ test('the reference: three’s own loader, a stand-in forced or by size; any oth
   assert.ok(!JSON.stringify(broken).includes('a name from the file'));
   const nothing = await run(() => null);
   assert.deepEqual([nothing.fallback, nothing.ok, nothing.failed], ['no scene', false, ['reference']]);
+  // Each of those RangeErrors, thrown from the loader, fails the line: the stand-in is no true reference.
+  for (const [what, fn] of Object.entries(notLimits)) {
+    const line = await run(fn);
+    assert.deepEqual([line.reference, line.fallback, line.ok, line.failed], ['stream', 'RangeError', false, ['reference']], what);
+  }
 });
 
 /** A mesh drawn in two groups, the second with material slot 1. */
