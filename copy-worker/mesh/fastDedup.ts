@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { PropertyType, type Accessor, type Document, type Transform } from '@gltf-transform/core';
+import { PropertyType, type Accessor, type Document, type Mesh, type Transform } from '@gltf-transform/core';
 import { dedup } from '@gltf-transform/functions';
 
 /**
@@ -115,3 +115,36 @@ export function unshareAccessors(): Transform {
   };
 }
 
+/**
+ * Run right before join(). After dedup, every copy of one part (a model's bolts, a 3MF plate's
+ * repeated objects) is a node drawing the same Mesh. join() asks that mesh for listParents()
+ * once per node, and each of its primitives for listParents() once per copy, to decide what to
+ * clone: quadratic — 10 s at 20k copies, 45 s at 40k, past the worker's time limit long before
+ * a few hundred thousand.
+ *
+ * join() compacts every primitive it joins into new arrays before moving it, so a mesh and
+ * primitives of their own per node change nothing in its output. Their accessors SHARE the
+ * typed arrays, as unshareAccessors' copies do: join only reads them.
+ */
+export function unshareMeshes(): Transform {
+  return (document: Document) => {
+    const own = (a: Accessor): Accessor => document.createAccessor(a.getName()).setType(a.getType()).setArray(a.getArray())
+      .setNormalized(a.getNormalized()).setBuffer(a.getBuffer()).setExtras({ ...a.getExtras() });
+    const seen = new Set<Mesh>();
+    for (const node of document.getRoot().listNodes()) {
+      const mesh = node.getMesh();
+      if (!mesh) continue;
+      if (!seen.has(mesh)) { seen.add(mesh); continue; }
+      const copy = mesh.clone();
+      for (const prim of copy.listPrimitives()) {
+        const mine = prim.clone();
+        for (const semantic of mine.listSemantics()) mine.setAttribute(semantic, own(mine.getAttribute(semantic)!));
+        const idx = mine.getIndices();
+        if (idx) mine.setIndices(own(idx));
+        // Removed and added in turn, so the primitives keep their order.
+        copy.removePrimitive(prim).addPrimitive(mine);
+      }
+      node.setMesh(copy);
+    }
+  };
+}

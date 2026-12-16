@@ -44,6 +44,35 @@ test('merged: the same triangles, segments and points, materials and hidden flag
   assert.deepEqual(lightsAndCameras(await sceneSummary(loaded.scene)), lightsAndCameras(await sceneSummary(root)));
 });
 
+// A turned part under a parent scaled unevenly is drawn sheared. A glTF node holds only translation,
+// rotation and scale, so flatten cannot carry that shear; a merged copy must still draw the same shape.
+test('both modes: a turned part under an unevenly scaled parent keeps its sheared shape, mirrored or not', async () => {
+  const make = () => {
+    const root = new THREE.Group();
+    const parent = new THREE.Group();
+    parent.scale.set(1, 1, 3);
+    parent.position.set(2, 0, 0);
+    const part = new THREE.Mesh(new THREE.BoxGeometry(1, 2, 1), new THREE.MeshStandardMaterial());
+    part.rotation.set(0.4, 0.3, 0);
+    const mirrored = part.clone();
+    mirrored.scale.x = -1;
+    mirrored.position.x = 3;
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(part.geometry), new THREE.LineBasicMaterial());
+    outline.rotation.copy(part.rotation);
+    parent.add(part, mirrored, outline);
+    root.add(parent);
+    return root;
+  };
+  for (const [maxExactTriangles, mode, tolerance] of [[undefined, 'exact', 1e-7], [0, 'merged', 1e-6]]) {
+    const root = make();
+    const copy = await sceneToCopy(root, { of: 'fbx', maxExactTriangles });
+    assert.equal(copy.mode, mode);
+    const loaded = await loadCopy(copy.glb);
+    const tol = tolerance * worldSize(root);
+    assert.deepEqual(await primitiveMismatches(root, loaded.scene, tol), { original: 0, copy: 0 }, mode);
+  }
+});
+
 test('the comparison sees a moved triangle and a missing one, and allows rounding', async () => {
   const make = (shift, drop = false, flip = false) => {
     const positions = [0, 0, 0, 1, 0, 0, 0, 1, 0, 2, 0, 0, 3, 0, 0, 2, 1, 0];

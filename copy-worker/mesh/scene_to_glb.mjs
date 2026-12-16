@@ -3,9 +3,13 @@
 //          its attributes, its index and its groups, in the loader's own order. Nothing is merged or
 //          reordered, so Stiko's crease edges and clicks see exactly what they see on the original.
 //   merged (above): one primitive per drawn group, then dedup, flatten, weld and join (the steps of
-//          optimizeGlb's unsegmented mode, with the linear fastDedup / unshareAccessors), then reorder.
+//          optimizeGlb's unsegmented mode, kept linear by fastDedup, unshareAccessors and unshareMeshes),
+//          then reorder.
 //          Line strips and loops are written as segments: joined strips would need primitive restart,
 //          which GLTFLoader refuses. Hidden flags travel on placeholder materials, as join merges nodes.
+//          A part drawn sheared (turned under an unevenly scaled parent) is written in world space on a
+//          node of its own: a glTF node holds only translation, rotation and scale, so flatten would
+//          drop the shear.
 // Both are compressed losslessly: EXT_meshopt_compression on the original floats, no quantization.
 // Images are the original bytes. Names stay in the copy (it is the customer's own file); none are logged.
 import { Document, NodeIO, PropertyType } from '@gltf-transform/core';
@@ -13,7 +17,7 @@ import { EXTMeshoptCompression } from '@gltf-transform/extensions';
 import { flatten, join, prune, reorder, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 import { THREE, imageBytes } from './three_env.mjs';
-import { fastDedup, unshareAccessors } from './fastDedup.ts';
+import { fastDedup, unshareAccessors, unshareMeshes } from './fastDedup.ts';
 import { EDGE_MAX_TRIANGLES } from '../../lib/model/buildEdges.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../lib/model/upAxis.ts';
 import {
@@ -126,6 +130,40 @@ function bakeSkinnedMeshes(root) {
 function inTree(object, root) {
   for (let p = object; p; p = p.parent) if (p === root) return true;
   return false;
+}
+
+// Axes this close to right angles (cosine of the angle between them) count as unsheared: the shear a
+// translation, rotation and scale would drop is then far under the copy's 1e-6 × size tolerance.
+const SHEAR_TOLERANCE = 1e-9;
+
+/** Can a glTF node's translation, rotation and scale hold this matrix: are its axes at right angles? */
+function holdsAsTRS(matrix) {
+  const e = matrix.elements;
+  const axes = [[e[0], e[1], e[2]], [e[4], e[5], e[6]], [e[8], e[9], e[10]]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  for (const [i, j] of [[0, 1], [0, 2], [1, 2]]) {
+    const limit = SHEAR_TOLERANCE * Math.sqrt(dot(axes[i], axes[i]) * dot(axes[j], axes[j]));
+    if (Math.abs(dot(axes[i], axes[j])) > limit) return false;
+  }
+  return true;
+}
+
+/**
+ * A copy of a drawable's geometry in world space, as three draws it: three's own applyMatrix4 (positions
+ * through the world matrix, normals through its normal matrix, tangents as directions). Three turns a
+ * mirrored mesh's front faces; here its triangles are wound the other way instead, as join does.
+ */
+function worldGeometry(object) {
+  const g = object.geometry.clone();
+  g.applyMatrix4(object.matrixWorld);
+  if (object.isMesh && object.matrixWorld.determinant() < 0) {
+    const count = g.index ? g.index.count : g.attributes.position.count;
+    const index = new Uint32Array(count);
+    for (let k = 0; k < count; k++) index[k] = g.index ? g.index.getX(k) : k;
+    for (let k = 0; k + 2 < count; k += 3) [index[k + 1], index[k + 2]] = [index[k + 2], index[k + 1]];
+    g.setIndex(new THREE.BufferAttribute(index, 1));
+  }
+  return g;
 }
 
 export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = false, maxExactTriangles = EDGE_MAX_TRIANGLES } = {}) {
@@ -267,9 +305,11 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
     for (let k = start; k < last; k++) pairs.push(at(k), at(k + 1 < end ? k + 1 : start));
     return Uint32Array.from(pairs);
   }
-  /** One primitive per drawn range: three draws each group with its own material only when the material is an array. */
-  function mergedMesh(object, kind, hidden) {
-    const g = object.geometry;
+  /**
+   * One primitive per drawn range of `g` (the object's geometry, or its world-space copy): three draws
+   * each group with its own material only when the material is an array.
+   */
+  function mergedMesh(object, g, kind, hidden) {
     const total = g.index ? g.index.count : g.attributes.position.count;
     const array = Array.isArray(object.material);
     const ranges = array ? g.groups : [{ start: 0, count: total, materialIndex: 0 }];
@@ -303,6 +343,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
   });
   const fresh = new Map(); // class → a new instance, for recordProps
   const freshOf = (Class) => fresh.get(Class) ?? fresh.set(Class, new Class()).get(Class);
+  const worldNodes = []; // merged copies: sheared parts, in world space, for the top of the scene
 
   function node(object, hiddenAbove) {
     const hidden = hiddenAbove || !object.visible;
@@ -328,9 +369,16 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
       if (hidden) extras.stikoHidden = true;
     }
     if (targetIds.has(object)) extras.stikoId = targetIds.get(object);
-    if (kind) {
-      const mesh = mode === 'exact' ? exactMesh(object, kind) : mergedMesh(object, kind, hidden);
+    if (kind && mode === 'exact') {
+      n.setMesh(exactMesh(object, kind));
+    } else if (kind && holdsAsTRS(object.matrixWorld)) {
+      const mesh = mergedMesh(object, object.geometry, kind, hidden);
       if (mesh) n.setMesh(mesh);
+    } else if (kind) {
+      // Drawn sheared: flatten would set this node's world matrix as a translation, rotation and scale,
+      // dropping the shear. The part goes in world space on a node of its own; n still holds its children.
+      const mesh = mergedMesh(object, worldGeometry(object), kind, hidden);
+      if (mesh) worldNodes.push(doc.createNode(object.name || '').setMesh(mesh));
     }
     if (Object.keys(extras).length) n.setExtras(extras);
     for (const child of object.children) n.addChild(node(child, hidden));
@@ -339,6 +387,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
 
   const scene = doc.createScene('');
   scene.addChild(node(root, false));
+  for (const n of worldNodes) scene.addChild(n);
   doc.getRoot().setDefaultScene(scene);
 
   if (mode === 'merged') {
@@ -350,6 +399,7 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
       fastDedup(),
       unshareAccessors(),
       weld(),
+      unshareMeshes(),
       join({ keepNamed: false, cleanup: false }),
       // Only geometry is pruned: the images are used by no glTF material. keepIndices: an index is never
       // dropped, so what is drawn is never re-derived.
