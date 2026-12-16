@@ -165,6 +165,41 @@ test('3MF: a > inside an attribute value does not end the tag', async () => {
   assert.deepEqual(unnamed(ours), unnamed(await sceneSummary(new ThreeMFLoader().parse(bytes(path)))));
 });
 
+test('3MF: a vertex or triangle outside a mesh (a slice stack) is ignored, as ThreeMFLoader ignores it', async () => {
+  // The slice extension's polygons have vertices of their own, in a slicestack beside the objects; an
+  // extension can put other elements inside an object, outside its mesh. ThreeMFLoader reads only a mesh's
+  // 'vertices vertex' and 'triangles triangle'.
+  const slices = '<s:slicestack id="10" zbottom="0"><s:slice ztop="1"><s:vertices><s:vertex x="0" y="0"/><s:vertex x="9" y="0"/><s:vertex x="0" y="9"/></s:vertices>'
+    + '<s:polygon startv="0"><s:segment v2="1"/><s:segment v2="2"/><s:segment v2="0"/></s:polygon></s:slice></s:slicestack>';
+  const model = fixtures.model3mf()
+    .replace('xmlns="', 'xmlns:s="http://schemas.microsoft.com/3dmanufacturing/slice/2015/07" xmlns:x="urn:x" xmlns="')
+    .replace('<resources>', `<resources>${slices}`)
+    .replace('<object id="1" type="model" name="secret-part-name">', '<object id="1" type="model" name="secret-part-name"><x:extra><x:vertex x="5" y="5" z="5"/><x:triangle v1="0" v2="1" v3="2"/></x:extra>');
+  const path = join(dir, 'slices.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(model));
+  const streamed = read3mf(path);
+  assert.ok(streamed.root, `the streaming reader covers this file: ${streamed.unsupported}`);
+  const summary = await sceneSummary(streamed.root);
+  assert.deepEqual(summary, await sceneSummary(withLocalNames(() => new ThreeMFLoader().parse(bytes(path)))));
+  assert.deepEqual(summary, await sceneSummary(new ThreeMFLoader().parse(bytes('h.3mf'))));
+  assert.ok((await readMesh(path, '3mf')).root);
+});
+
+test('3MF: a transform written with tabs and line ends reads as a browser reads it, in the stream and in three’s loader', async () => {
+  // A browser's XML parser turns each tab, line feed and carriage return (CR LF as one) in an attribute
+  // value into a space (XML 1.0, 3.3.3); linkedom does not, so three_env does it for linkedom.
+  const plain = fixtures.model3mf();
+  const spaced = plain.replace('transform="0 1 0 -1 0 0 0 0 1 0 0 3"', 'transform="0\t1\t0\n-1 0 0\r\n0 0 1\r0 0 3"');
+  assert.notEqual(spaced, plain);
+  const path = join(dir, 'tabs.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(spaced));
+  const expected = await sceneSummary(new ThreeMFLoader().parse(bytes('h.3mf')));
+  const streamed = read3mf(path);
+  assert.ok(streamed.root, 'the streaming reader covers this file');
+  assert.deepEqual(await sceneSummary(streamed.root), expected, 'the stream');
+  assert.deepEqual(await sceneSummary(withLocalNames(() => new ThreeMFLoader().parse(bytes(path)))), expected, 'three’s loader through linkedom');
+});
+
 test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {
   const r = await readMesh(files['o.dae'], 'dae');
   const maps = [];

@@ -167,8 +167,10 @@ Out:
     files both can read. A coloured or textured 3MF whose model XML is past the string limit is refused,
     as the browser refuses it.
   - A 3MF's XML is read with element prefixes stripped, as Chrome matches `<m:colorgroup>` by its local
-    name and linkedom does not (`withLocalNames` in `three_env.mjs`). The gate's reference reads it the
-    same way.
+    name and linkedom does not (`withLocalNames` in `three_env.mjs`), and with each tab and line end in an
+    attribute value read as a space, as a browser's parser hands it over and linkedom does not (a transform
+    written across lines). The gate's reference reads it the same way. The stream reader does the same, and
+    ignores a vertex or triangle outside a mesh (a slice stack's), as ThreeMFLoader does.
   - PLY gets the same `computeVertexNormals()` the viewer runs.
   - STL drops its per-face normals and welds its positions (identical positions; a third of the bytes).
   - A skinned mesh is baked into a plain mesh, in the pose the viewer draws it in.

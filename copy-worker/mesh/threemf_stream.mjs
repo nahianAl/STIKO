@@ -13,10 +13,12 @@
 // Elements are matched by local name (<m:colorgroup> is a colorgroup), as a browser's querySelectorAll
 // matches them for ThreeMFLoader. Attributes are read as getAttribute returns them: in either quote
 // style, with any space around '=', and a '>' inside a quoted value is part of the value. Values are
-// not entity-decoded.
+// not entity-decoded; their tabs and line ends read as spaces, as a browser's parser hands them over
+// (normalizeAttributeValue). A vertex or triangle outside a mesh (a slice stack's, an extension's) is
+// ignored, as ThreeMFLoader, which reads only a mesh's 'vertices vertex' and 'triangles triangle', ignores it.
 import { openSync, readSync, closeSync } from 'node:fs';
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
-import { THREE } from './three_env.mjs';
+import { THREE, normalizeAttributeValue } from './three_env.mjs';
 
 class Grow {
   constructor(T) { this.T = T; this.a = new T(1 << 16); this.n = 0; }
@@ -39,6 +41,7 @@ const RELS_PART = /_rels\/.rels$/;
 const MODEL_PART = /^3D\/.*\.model$/;
 
 const isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
+const SPACED = /[\t\n\r]/;
 const GT = 62, SLASH = 47, EQ = 61, DQ = 34, SQ = 39, BANG = 33, QUERY = 63;
 
 /**
@@ -116,7 +119,8 @@ class TagScanner {
       const v1 = text.indexOf(c === DQ ? '"' : "'", i + 1);
       if (v1 < 0) return -1;
       this.keys[this.count] = text.slice(k0, k1);
-      this.values[this.count++] = text.slice(i + 1, v1);
+      const value = text.slice(i + 1, v1);
+      this.values[this.count++] = SPACED.test(value) ? normalizeAttributeValue(value) : value;
       i = v1 + 1;
     }
   }
@@ -143,10 +147,12 @@ export function read3mf(path) {
     }
     switch (name) {
       case 'vertex':
+        if (!verts) break; // outside a mesh (see the top)
         // ThreeMFLoader: parseFloat(getAttribute('x')) etc., stored as Float32Array
         verts.push3(parseFloat(tags.get('x')), parseFloat(tags.get('y')), parseFloat(tags.get('z')));
         break;
       case 'triangle': {
+        if (!tris) break; // outside a mesh
         let v1, v2, v3;
         for (let k = 0; k < tags.count; k++) {
           const key = tags.keys[k];

@@ -107,10 +107,31 @@ function sniff(bytes) {
 const ELEMENT_PREFIX = /<(\/?)[^\s<>/!?:="']+:(?=[^\s<>/:])/g;
 
 /**
+ * An attribute value as a browser's XML parser hands it over (XML 1.0, sections 2.11 and 3.3.3): a line end
+ * (CR LF, or a lone CR) and every tab, line feed or carriage return reads as one space. linkedom keeps them,
+ * so ThreeMFLoader's split(' ') of a transform written with tabs or across lines would read other numbers
+ * than a browser's. The streaming 3MF reader (threemf_stream.mjs) uses this too.
+ */
+export const normalizeAttributeValue = (value) => value.replace(/\r\n|[\t\n\r]/g, ' ');
+
+// Is there a quoted value holding a tab, line feed or carriage return? A quick test first: most files have none.
+const SPACED_VALUE = /=\s*(?:"[^"<]*[\t\n\r]|'[^'<]*[\t\n\r])/;
+// A start tag, quoted values and all: a value never holds a '<', but may hold a '>'.
+const START_TAG = /<[^\s<>/!?][^<>"']*(?:(?:"[^"<]*"|'[^'<]*')[^<>"']*)*>/g;
+const QUOTED = /"[^"]*"|'[^']*'/g;
+
+/** XML text with every attribute value normalized as a browser's parser normalizes it (normalizeAttributeValue). */
+function normalizeAttributes(text) {
+  if (!SPACED_VALUE.test(text)) return text;
+  return text.replace(START_TAG, (tag) => (/[\t\n\r]/.test(tag) ? tag.replace(QUOTED, normalizeAttributeValue) : tag));
+}
+
+/**
  * Runs fn (synchronous) with a DOMParser that matches elements by local name, as a browser's does:
  * Chrome's querySelectorAll('colorgroup') finds <m:colorgroup>, linkedom's does not, so under linkedom
  * alone ThreeMFLoader drops every mesh coloured or textured through the usual m: prefix. The prefixes
  * are taken off the element names before parsing; attributes keep theirs, as getAttribute needs them.
+ * Attribute values are normalized as a browser's parser normalizes them (normalizeAttributeValue).
  * For 3MF only: ColladaLoader matches by nodeName, and there a browser keeps the prefix too.
  */
 export function withLocalNames(fn) {
@@ -118,7 +139,7 @@ export function withLocalNames(fn) {
   const Parser = globalThis.DOMParser;
   class LocalNameDOMParser {
     parseFromString(text, type) {
-      return new Parser().parseFromString(text.replace(ELEMENT_PREFIX, '<$1'), type);
+      return new Parser().parseFromString(normalizeAttributes(text.replace(ELEMENT_PREFIX, '<$1')), type);
     }
   }
   Object.defineProperty(globalThis, 'DOMParser', { configurable: true, writable: true, value: LocalNameDOMParser });
