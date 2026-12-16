@@ -386,7 +386,6 @@ test('both modes: the copy keeps the box the viewer centres on, vertices nothing
     for (const max of [undefined, 0]) {
       const original = make();
       if (zUp) original.rotation.x = Z_UP_TO_Y_UP_X_ROTATION;
-      new THREE.Group().add(original);
       const of = zUp ? '3mf' : 'fbx';
       const copy = await sceneToCopy(make(), { of, zUp, maxExactTriangles: max });
       const result = await compareCopy(of, { root: original, by: 'three' }, await loadCopy(copy.glb), { maxExactTriangles: max });
