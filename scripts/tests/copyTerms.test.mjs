@@ -33,6 +33,9 @@ const ALLOWED = [
   (file, text) => /this version needs\. Run `npm run migrate`/.test(text),
   // The change feed's entity key: an identifier that happens to be a string.
   (file, text) => file === 'lib/portalActivity.ts' && text === 'versions',
+  // three.js's own change counter on a Material or Texture: a property name the copy layout
+  // skips when it records them, never shown to anyone.
+  (file, text) => file === 'lib/model/meshCopy.ts' && text === 'version',
   // "Version control", the general idea, on /pricing (a compare-table group and
   // the marketing site's FAQ question), asked for by the stiko team 2026-12-06.
   // Any other "version" in the same string still fails.
