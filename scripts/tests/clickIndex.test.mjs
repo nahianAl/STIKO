@@ -114,11 +114,23 @@ test('the worker input is private copies in float32', () => {
   const g = knot();
   const src = chunkSource(g, { start: 100, count: 50 });
   assert.ok(src.positions instanceof Float32Array);
-  assert.equal(src.positions.length, g.attributes.position.count * 3);
-  assert.notEqual(src.positions.buffer, g.attributes.position.array.buffer);
+  assert.ok(src.index instanceof Uint32Array);
   assert.equal(src.index.length, 150);
-  assert.equal(src.index[0], g.index.getX(300));
+  assert.notEqual(src.positions.buffer, g.attributes.position.array.buffer);
   assert.notEqual(src.index.buffer, g.index.array.buffer);
+  // Only the vertices these 50 triangles use, each once, numbered in order of first use.
+  const used = new Set();
+  for (let i = 300; i < 450; i++) used.add(g.index.getX(i));
+  assert.equal(src.positions.length, used.size * 3);
+  assert.ok(src.positions.length < g.attributes.position.count * 3);
+  for (let k = 0; k < 150; k++) {
+    const v = g.index.getX(300 + k);
+    const local = src.index[k];
+    assert.equal(src.positions[local * 3], g.attributes.position.getX(v));
+    assert.equal(src.positions[local * 3 + 1], g.attributes.position.getY(v));
+    assert.equal(src.positions[local * 3 + 2], g.attributes.position.getZ(v));
+  }
+  assert.equal(src.index[0], 0);
 
   const soup = knot().toNonIndexed();
   const s2 = chunkSource(soup, { start: 10, count: 5 });
@@ -130,6 +142,30 @@ test('the worker input is private copies in float32', () => {
   quantized.setAttribute('position', new THREE.BufferAttribute(new Int16Array([32767, 0, 0, 0, 32767, 0, 0, 0, 32767]), 3, true));
   const s3 = chunkSource(quantized, { start: 0, count: 1 });
   assert.equal(s3.positions[0], 1);
+});
+
+test('an indexed chunk over interleaved or quantized positions reads them the way three does', () => {
+  // Two triangles over four vertices; the chunk is the second triangle only (vertices 1, 3, 2).
+  const index = new Uint16Array([0, 1, 2, 1, 3, 2]);
+  const interleaved = new THREE.BufferGeometry();
+  const buffer = new THREE.InterleavedBuffer(new Float32Array([
+    0, 0, 0, 9, 1, 0, 0, 9, 0, 1, 0, 9, 1, 1, 0, 9,
+  ]), 4);
+  interleaved.setAttribute('position', new THREE.InterleavedBufferAttribute(buffer, 3, 0));
+  interleaved.setIndex(new THREE.BufferAttribute(index, 1));
+  const a = chunkSource(interleaved, { start: 1, count: 1 });
+  assert.ok(a.index instanceof Uint32Array);
+  assert.deepEqual(Array.from(a.index), [0, 1, 2]);
+  assert.deepEqual(Array.from(a.positions), [1, 0, 0, 1, 1, 0, 0, 1, 0]);
+
+  const quantized = new THREE.BufferGeometry();
+  quantized.setAttribute('position', new THREE.BufferAttribute(new Int16Array([
+    0, 0, 0, 32767, 0, 0, 0, 32767, 0, 32767, 32767, 0,
+  ]), 3, true));
+  quantized.setIndex(new THREE.BufferAttribute(index, 1));
+  const b = chunkSource(quantized, { start: 1, count: 1 });
+  assert.deepEqual(Array.from(b.index), [0, 1, 2]);
+  assert.deepEqual(Array.from(b.positions), [1, 0, 0, 1, 1, 0, 0, 1, 0]);
 });
 
 test('collecting finds each candidate geometry once and skips the rest', () => {
