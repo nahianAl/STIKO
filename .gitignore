@@ -46,3 +46,4 @@ next-env.d.ts
 # Python (drawing converter)
 __pycache__/
 *.pyc
+/copy-worker/node_modules/
