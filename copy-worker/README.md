@@ -128,13 +128,23 @@ node copy-worker/mesh/gen/make_big.mjs 3mf $G/full/big.3mf 150
 node copy-worker/mesh/gen/make_big.mjs 3ds $G/full/big.3ds 200
 node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
+cp $G/seed.fbx $G/full/exact.fbx   # the seed itself, 65,536 triangles: an exact FBX copy
 /tmp/copyw-venv/bin/python copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/full/big.fbx 300   # numpy: the venv from "Tests"
 modal run copy-worker/app.py::mesh_fidelity --samples $G/full
 ```
 
-Every line's `compare` must end `"ok": true`. Each line also records how long the copy took and how much
-memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or 24 GiB is a warning for
-larger real files. One run costs about $1–3. `compare_copy.mjs` documents each check.
+That is 9 files (about 2.1 GB, measured 2026-12-16), so 9 lines: `exact.obj` and `exact.fbx` get exact
+copies, the seven `big.*` files merged ones. `exact.fbx` is there for its node transforms, which an OBJ
+does not have: Blender leaves a turn of about 3.8e-8 rad on its models, which glTF Transform's writer once
+dropped (`exactNodeTransforms` in `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko itself would never send
+it, but the gate runs the worker directly, and an FBX over 100 MiB with at most 1.5M triangles (textures,
+say) gets the same exact copy.
+
+Every line's `compare` must end `"ok": true`. A line with `"error"` fails: a verdict on the file, or
+`"crashed"` with the error's class (a crash, an out-of-memory kill or a timeout, in the copy, the
+comparison or Modal). Each line also records how long the copy took and how much memory it used
+(`build.seconds`, `build.peakRssGiB`): a copy near 720 s or 24 GiB is a warning for larger real files.
+One run costs about $1–3. `compare_copy.mjs` documents each check.
 
 ## Secret and deploy
 

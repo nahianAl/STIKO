@@ -4851,7 +4851,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 
 - [ ] **Step 9: Run the gate locally, on files this laptop can hold (16 GiB)**
 
-The sizes below give 2–5 million triangles each, so every copy is merged except `exact.obj`. The full sizes run on Modal (Step 12).
+The sizes below give 2–5 million triangles each, so every copy is merged except `exact.obj` and `exact.fbx` (the Blender seed itself, 65,536 triangles: an exact FBX, for its node transforms). The full sizes run on Modal (Step 12).
 
 ```bash
 cd /Users/user/Desktop/STIKO-large-mesh-copies
@@ -4867,6 +4867,7 @@ node copy-worker/mesh/gen/make_big.mjs 3mf $G/local/big.3mf 20
 node copy-worker/mesh/gen/make_big.mjs 3ds $G/local/big.3ds 60
 node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
+cp $G/seed.fbx $G/local/exact.fbx
 $PY copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/local/big.fbx 60
 for f in $G/local/*; do
   ext=${f##*.}; base=$(basename $f)
@@ -4877,7 +4878,7 @@ done 2>&1 | tee $G/local-results.txt
 ```
 
 Expected, for every file:
-- a `build_mesh` line with `"mode":"merged"` (`"exact"` for `exact.obj`);
+- a `build_mesh` line with `"mode":"merged"` (`"exact"` for `exact.obj` and `exact.fbx`);
 - a compare line ending `"ok":true`.
 
 `"reference":"stream"` is expected where three's own loader cannot hold the file. Say which files those were.
@@ -4983,7 +4984,7 @@ git commit -m "feat(copy-worker): run the mesh fidelity gate on Modal
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
 ```
 
-Then stop and report the local results (Step 9) to the controller. **The implementer does not run Modal.** The controller asks the user for the Modal run. The run uses an ephemeral app on the shared Modal workspace, 8 synthetic files of about 2 GB in all, and costs about $1–3.
+Then stop and report the local results (Step 9) to the controller. **The implementer does not run Modal.** The controller asks the user for the Modal run. The run uses an ephemeral app on the shared Modal workspace, 9 synthetic files of about 2 GB in all, and costs about $1–3.
 
 - [ ] **Step 12 (after the user's go, controller only): the full-size gate on Modal**
 
@@ -4994,7 +4995,7 @@ G=/private/tmp/claude-501/s/420706267724/scratchpad/mesh-gate
 modal run copy-worker/app.py::mesh_fidelity --samples $G/full 2>&1 | tee $G/modal-results.txt
 ```
 
-Expected: 8 lines, each with `"ok": True` in its `compare`, and each build within 720 s. Record every line in the ledger. A failing line blocks switching that format on. It is reported to the user with the line, and then fixed or the format is left off. The tolerances are not loosened.
+Expected: 9 lines (`exact.obj`, `exact.fbx` and the seven `big.*` files), each with `"ok": True` in its `compare`, and each build within 720 s. A line with `'error'` fails, including `'error': 'crashed'` with its error's `'class'`. Record every line in the ledger. A failing line blocks switching that format on. It is reported to the user with the line, and then fixed or the format is left off. The tolerances are not loosened.
 
 ---
 
