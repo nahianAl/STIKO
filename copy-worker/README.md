@@ -152,9 +152,9 @@ That is 12 files (about 2.5 GB, measured 2026-12-16), so 12 lines and the verdic
   so hidden objects are checked by the unit tests only.
 - `colour.3mf` (108 MiB, model XML 442 MiB) is coloured and textured under the `m:` prefix, with a
   component object and mirrored and turned build items. Its XML is under V8's string limit, so three's own
-  loader reads it, through linkedom: the gate's heaviest read. Measured here up to 81 MiB of XML, that
-  takes about 40 MB of heap per MiB, so about 17 GiB (the copy's heap is 24 GiB, the comparison's 28 GiB),
-  and an estimated 1.5–2 minutes per read.
+  loader reads it, through linkedom: the gate's heaviest read. Measured here at 42, 81 and 162 MiB of XML,
+  that takes about 40 MB of heap per MiB, so about 17.5 GiB (the copy's heap is 24 GiB, the comparison's
+  28 GiB), and an estimated 1.5–3.5 minutes per read. Its full size has not run yet: it needs Modal.
 
 The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
 (`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
