@@ -19,16 +19,6 @@ import { CUBE, CUBE_TRIANGLES, FAR_ORPHANS, farOrphanScene } from './scene_fixtu
 
 console.warn = console.info = console.error = () => {};
 const dir = mkdtempSync(join(tmpdir(), 'mesh-gate-'));
-const FIXTURES = [
-  ['obj', fixtures.objText()], ['stl', fixtures.stlBinary()], ['ply', fixtures.plyBinary()],
-  ['dae', fixtures.daeText()], ['3mf', fixtures.threeMf()], ['3mf', fixtures.threeMf(true)],
-  ['3ds', fixtures.tds()], ['fbx', fixtures.fbxAscii()],
-  // The materials extension, with and without the m: prefix most exporters write; attributes in single
-  // quotes; a texture the file names but does not hold; ASCII and point-only PLY; ASCII and coloured STL.
-  ['3mf', fixtures.threeMfMaterials('m:')], ['3mf', fixtures.threeMfMaterials('')], ['3mf', fixtures.threeMfQuoted()],
-  ['dae', fixtures.daeText('tex.png')], ['ply', fixtures.plyAscii()], ['ply', fixtures.plyPoints()],
-  ['stl', fixtures.stlAscii()], ['stl', fixtures.stlColoured()],
-];
 const MODES = [['exact', undefined], ['merged', 0]];
 
 /** The worker's copy of an in-memory scene, opened as the viewer opens it. */
@@ -62,7 +52,7 @@ test('in order, every item out of place counts; in any order, none does', async 
 });
 
 test('every fixture’s copy passes the gate, exact and merged', async () => {
-  for (const [k, [format, data]] of FIXTURES.entries()) {
+  for (const [k, [format, data]] of fixtures.FIXTURE_FILES.entries()) {
     const path = join(dir, `f${k}.${format}`);
     writeFileSync(path, data);
     for (const max of [undefined, 0]) {

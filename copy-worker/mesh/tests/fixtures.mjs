@@ -317,3 +317,15 @@ Connections:  {
 }
 `;
 }
+
+/** One file of every format and shape the fixtures cover, as [format, bytes or text]. */
+export const FIXTURE_FILES = [
+  ['obj', objText()], ['stl', stlBinary()], ['ply', plyBinary()],
+  ['dae', daeText()], ['3mf', threeMf()], ['3mf', threeMf(true)],
+  ['3ds', tds()], ['fbx', fbxAscii()],
+  // The materials extension, with and without the m: prefix most exporters write; attributes in single
+  // quotes; a texture the file names but does not hold; ASCII and point-only PLY; ASCII and coloured STL.
+  ['3mf', threeMfMaterials('m:')], ['3mf', threeMfMaterials('')], ['3mf', threeMfQuoted()],
+  ['dae', daeText('tex.png')], ['ply', plyAscii()], ['ply', plyPoints()],
+  ['stl', stlAscii()], ['stl', stlColoured()],
+];

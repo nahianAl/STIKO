@@ -408,6 +408,58 @@ test('both modes: the copy keeps the box the viewer centres on, vertices nothing
   }
 });
 
+// The reader (applyProps) sets a recorded key its target lacks only if it is one of two, each of its own kind:
+// ABSENT in lib/model/meshCopy.ts, which does not export it, so it is repeated here. The writer (recordProps)
+// records EVERY own plain key that differs from a fresh instance, so a loader that left any other on its
+// objects would be recorded and then dropped on every restore. Copies of every fixture scene, in both modes:
+// each key recorded where the restore target has none is one of the two, of its kind.
+const ABSENT = { ID: 'number', flatShading: 'boolean' };
+
+test('every key a copy records where its target has none is one the reader accepts, of its kind', async () => {
+  const scenes = [
+    ['rich scene', richScene],
+    ...FAR_ORPHANS.flatMap((far) => [[`undrawn ${far}`, () => undrawnScene(far)], [`far orphan ${far}`, () => farOrphanScene(far)]]),
+  ];
+  const files = fixtures.FIXTURE_FILES.map(([format, data], k) => {
+    const src = join(dir, `absent-${k}.${format}`);
+    writeFileSync(src, data);
+    return [`${format} file ${k}`, format, src];
+  });
+  const seen = new Set();
+  const strays = [];
+  const check = (where, props, fresh) => {
+    for (const [key, value] of Object.entries(props ?? {})) {
+      if (key in fresh) continue;
+      seen.add(key);
+      if (!Object.hasOwn(ABSENT, key) || ABSENT[key] !== typeof value) strays.push(`${where}: ${key} is a ${typeof value}`);
+    }
+  };
+  for (const max of [undefined, 0]) {
+    const copies = [];
+    for (const [label, make] of scenes) copies.push([label, await sceneToCopy(make(), { of: 'fbx', maxExactTriangles: max })]);
+    for (const [label, of, src] of files) {
+      const read = await readMesh(src, of);
+      copies.push([label, await sceneToCopy(read.root, { of, zUp: read.zUp, defaultMaterial: read.defaultMaterial, maxExactTriangles: max })]);
+    }
+    for (const [label, copy] of copies) {
+      const where = `${label}, ${copy.mode}`;
+      const loaded = await loadCopy(copy.glb);
+      const info = meshCopyInfo(loaded.scene);
+      for (const m of info.materials) check(`${where}, ${m.type}`, m.props, new (THREE[m.type] ?? THREE.MeshStandardMaterial)());
+      for (const t of info.textures) check(`${where}, ${t.type}`, t.props, new THREE[t.type === 'DataTexture' ? 'DataTexture' : 'Texture']());
+      // A node's target is the object GLTFLoader built, of the class it now has (restoring sets props, not classes).
+      loaded.scene.traverse((o) => { if (o.userData.stikoProps) check(`${where}, ${o.type} node`, o.userData.stikoProps, new o.constructor()); });
+      for (const n of glbJson(copy.glb).nodes ?? []) {
+        const record = n.extras?.stikoObject;
+        if (record) check(`${where}, ${record.type}`, record.props, new THREE[record.type]());
+      }
+    }
+  }
+  assert.deepEqual(strays, []);
+  // Not vacuous: the fixtures do record both, so a writer that stopped would be noticed here, not silently pass.
+  assert.deepEqual([...seen].sort(), Object.keys(ABSENT).sort());
+});
+
 test('an image that never reached the loader is recorded as none, and counted', async () => {
   const lost = new THREE.TextureLoader().load('next-to-the-file.png');
   const root = new THREE.Mesh(new THREE.BoxGeometry(), new THREE.MeshPhongMaterial({ map: lost }));
