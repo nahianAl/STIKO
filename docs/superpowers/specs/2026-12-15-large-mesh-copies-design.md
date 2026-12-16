@@ -164,10 +164,10 @@ Out:
     - a PLY scan past the length of a plain JS array.
 
     The OBJ and DAE streaming loaders and the typed-array PLY loader are derived mechanically from three's
-    own loaders by scripts kept with the worker (`mesh/gen/`); the 3MF stream reader is hand-written, and declines anything three
-    would colour or texture, which three's own loader then reads. Each must give identical results on
-    files both can read. A coloured or textured 3MF whose model XML is past the string limit is refused,
-    as the browser refuses it.
+    own loaders by scripts kept with the worker (`mesh/gen/`); the 3MF stream reader is hand-written, and
+    declines anything three would colour or texture, which three's own loader then reads. Each must give
+    identical results on files both can read. A coloured or textured 3MF whose model XML is past the string
+    limit is refused, as the browser refuses it.
   - A 3MF's XML is read with element prefixes stripped, as Chrome matches `<m:colorgroup>` by its local
     name and linkedom does not (`withLocalNames` in `three_env.mjs`), and with each tab and line end in an
     attribute value read as a space, as a browser's parser hands it over and linkedom does not (a transform
