@@ -23,13 +23,14 @@ export function configureCopyLoader(loader: GLTFLoader): void {
 /**
  * What the viewer draws from a load. For an STL or PLY copy, that is its one geometry, drawn the way
  * those originals are. Anything else is the load itself (a copy of another format arrives already
- * restored).
+ * restored). An STL or PLY marker on a scene with no mesh (only a crafted GLB has one) has nothing for
+ * that branch to draw, which would throw a TypeError on it, so it is shown as the plain GLB it is.
  */
 export function openedModel(loaded: unknown): { copyOf: MeshCopySource | null; data: unknown } {
   const copyOf = meshCopySource(loaded);
   if (copyOf === 'stl' || copyOf === 'ply') {
     const geometry = meshCopyGeometry((loaded as { scene: THREE.Object3D }).scene);
-    if (geometry) return { copyOf, data: geometry };
+    return geometry ? { copyOf, data: geometry } : { copyOf: null, data: loaded };
   }
   return { copyOf, data: loaded };
 }

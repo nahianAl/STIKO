@@ -37,6 +37,12 @@ test('other copies, ordinary GLBs and other loaders’ results pass through as l
   assert.deepEqual([openedModel(plain).copyOf, openedModel(plain).data === plain], [null, true]);
   const stlOriginal = new THREE.BufferGeometry(); // STLLoader resolves a geometry, not a GLTF
   assert.deepEqual([openedModel(stlOriginal).copyOf, openedModel(stlOriginal).data === stlOriginal], [null, true]);
+  // A crafted STL or PLY marker on a scene with no mesh has no geometry to draw: shown as the plain GLB it
+  // is (empty), never handed to the STL branch, which would throw a TypeError on it.
+  for (const of of ['stl', 'ply']) {
+    const empty = { scene: copyScene(of, new THREE.Group()) };
+    assert.deepEqual([openedModel(empty).copyOf, openedModel(empty).data === empty], [null, true], of);
+  }
   const stale = { scene: copyScene('stl', new THREE.Mesh()) };
   stale.scene.userData.stikoCopy.version = 2; // a layout this viewer does not know: shown as plain GLB
   assert.equal(openedModel(stale).copyOf, null);

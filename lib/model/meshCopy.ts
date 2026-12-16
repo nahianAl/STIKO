@@ -143,27 +143,58 @@ export function recordProps(instance: object, fresh: object, skip: ReadonlySet<s
   return props;
 }
 
-function vectorOf(a: number[]): THREE.Vector2 | THREE.Vector3 | THREE.Vector4 {
-  if (a.length === 2) return new THREE.Vector2().fromArray(a);
-  return a.length === 3 ? new THREE.Vector3().fromArray(a) : new THREE.Vector4().fromArray(a);
-}
-
 /** Keys a recorded prop must never name: a crafted GLB's extras could use them to change the target's prototype. */
 const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
 
-/** Sets recorded props back. Colours and vectors are written into the target's own instances. */
-export function applyProps(target: object, props: RecordProps): void {
+/**
+ * The props three leaves null until they are set, that take a plain value, and its kind. Every other null
+ * on a fresh instance is a slot for an object, a callback or a texture (parent, clippingPlanes, onUpdate,
+ * view, the maps), which a record never fills.
+ */
+const NULLABLE: Readonly<Record<string, 'number' | 'string'>> = {
+  blendSrcAlpha: 'number', blendDstAlpha: 'number', blendEquationAlpha: 'number', shadowSide: 'number',
+  precision: 'string', internalFormat: 'string',
+};
+
+/** How many numbers a Vector2, 3 or 4 holds; 0 for anything else. */
+function vectorSize(value: unknown): number {
+  const v = value as { isVector2?: boolean; isVector3?: boolean; isVector4?: boolean } | null | undefined;
+  return v?.isVector2 ? 2 : v?.isVector3 ? 3 : v?.isVector4 ? 4 : 0;
+}
+
+const finiteNumbers = (a: unknown, n: number): a is number[] =>
+  Array.isArray(a) && a.length === n && a.every((x) => typeof x === 'number' && Number.isFinite(x));
+
+/**
+ * Sets recorded props back, accepting only what recordProps writes, so a crafted GLB's extras can set
+ * nothing else: never a key of `skip` (the writer's), a type flag (isMesh, …) or a prototype key; a colour
+ * or vector only into the Color or Vector the target already holds there, with as many finite numbers; a
+ * number, boolean or string only where the target holds the same kind, or a null that takes that kind
+ * (NULLABLE); and a number or boolean, never a string, under a key the target lacks (FBXLoader's numeric ID
+ * on objects and textures; OBJLoader's flatShading on line and point materials). So never into a method, an
+ * object, a callback slot or the parent, and never shader code.
+ */
+export function applyProps(target: object, props: RecordProps, skip: ReadonlySet<string>): void {
+  if (!props || typeof props !== 'object') return;
   const t = target as Record<string, unknown>;
-  for (const [key, value] of Object.entries(props)) {
-    if (UNSAFE_KEYS.has(key)) continue;
-    if (typeof value !== 'object') {
-      t[key] = value;
+  for (const [key, value] of Object.entries(props as Record<string, unknown>)) {
+    if (UNSAFE_KEYS.has(key) || skip.has(key) || /^is[A-Z]/.test(key)) continue;
+    const current = t[key];
+    if (value !== null && typeof value === 'object') {
+      const { color, vector } = value as { color?: unknown; vector?: unknown };
+      if ((current as THREE.Color | null | undefined)?.isColor) {
+        if (finiteNumbers(color, 3)) (current as THREE.Color).fromArray(color);
+      } else if (vectorSize(current) && finiteNumbers(vector, vectorSize(current))) {
+        (current as THREE.Vector4).fromArray(vector);
+      }
       continue;
     }
-    const array = 'color' in value ? value.color : value.vector;
-    const current = t[key] as { fromArray?: (a: number[]) => unknown } | null | undefined;
-    if (current && typeof current.fromArray === 'function') current.fromArray(array);
-    else t[key] = 'color' in value ? new THREE.Color().fromArray(array) : vectorOf(array);
+    const kind = typeof value;
+    if (kind !== 'number' && kind !== 'boolean' && kind !== 'string') continue;
+    const fits = typeof current === kind
+      || (current === null && Object.hasOwn(NULLABLE, key) && NULLABLE[key] === kind)
+      || (current === undefined && kind !== 'string' && !(key in t));
+    if (fits) t[key] = value;
   }
 }
 
@@ -177,12 +208,21 @@ export function recordMaterial(material: THREE.Material, textureIndex: (texture:
   return { type: material.type, props: recordProps(material, fresh, MATERIAL_SKIP), maps };
 }
 
+/** Is `index` a position in `list`: an integer from 0 to its length − 1? */
+const inRange = (index: unknown, list: readonly unknown[]): index is number =>
+  Number.isInteger(index) && (index as number) >= 0 && (index as number) < list.length;
+
+/** A map goes only into a slot that holds a texture, or the null of an empty one, and only from an index of `textures`. */
 export function buildMaterial(record: MaterialRecord, textures: readonly THREE.Texture[]): THREE.Material {
   const Known = Object.hasOwn(MATERIAL_TYPES, record.type) ? MATERIAL_TYPES[record.type] : THREE.MeshStandardMaterial;
   const material = new Known();
-  applyProps(material, record.props);
-  for (const [key, index] of Object.entries(record.maps)) {
-    (material as unknown as Record<string, unknown>)[key] = textures[index] ?? null;
+  applyProps(material, record.props, MATERIAL_SKIP);
+  const m = material as unknown as Record<string, unknown>;
+  const maps = record.maps && typeof record.maps === 'object' ? record.maps : {};
+  for (const [key, index] of Object.entries(maps)) {
+    if (UNSAFE_KEYS.has(key)) continue;
+    const slot = m[key] as THREE.Texture | null | undefined;
+    if ((slot === null || slot?.isTexture === true) && inRange(index, textures)) m[key] = textures[index];
   }
   return material;
 }
@@ -264,7 +304,7 @@ function setGroups(drawable: THREE.Mesh, groups: (number | null)[][]): void {
 function buildObject(record: ObjectRecord, byId: ReadonlyMap<number, THREE.Object3D>): THREE.Object3D {
   const Known = Object.hasOwn(OBJECT_TYPES, record.type) ? OBJECT_TYPES[record.type] : THREE.Object3D;
   const object = new Known();
-  applyProps(object, record.props);
+  applyProps(object, record.props, OBJECT_SKIP);
   const light = object as THREE.DirectionalLight;
   if (record.target && light.target) {
     if ('node' in record.target) {
@@ -308,10 +348,14 @@ export function restoreMeshCopy(scene: THREE.Object3D, textures: readonly THREE.
   if (!info || scene.userData.stikoRestored) return false;
   scene.userData.stikoRestored = true;
   const built = new Map<number, THREE.Material>();
-  const material = (index: number | null): THREE.Material | undefined => {
-    if (index === null || !info.materials[index]) return undefined;
+  // A material record by its index: an integer in range naming an object. Anything else (null for an empty
+  // slot, or what a crafted GLB put there) is no material.
+  const material = (index: unknown): THREE.Material | undefined => {
+    if (!inRange(index, info.materials)) return undefined;
+    const record = info.materials[index];
+    if (!record || typeof record !== 'object') return undefined;
     let m = built.get(index);
-    if (!m) built.set(index, (m = buildMaterial(info.materials[index], textures)));
+    if (!m) built.set(index, (m = buildMaterial(record, textures)));
     return m;
   };
   const byId = new Map<number, THREE.Object3D>();
@@ -324,21 +368,25 @@ export function restoreMeshCopy(scene: THREE.Object3D, textures: readonly THREE.
       object.name = typeof data.name === 'string' ? data.name : '';
       delete data.name;
     }
-    if (data.stikoProps) applyProps(object, data.stikoProps as RecordProps);
+    if (data.stikoProps) applyProps(object, data.stikoProps as RecordProps, OBJECT_SKIP);
     if (data.stikoHidden) object.visible = false;
     if (data.stikoObject) swaps.push([object, data.stikoObject as ObjectRecord]);
     const drawable = object as THREE.Mesh;
     if (!drawable.isMesh && !(object as THREE.Line).isLine && !(object as THREE.Points).isPoints) return;
+    // An array keeps its empty slots, where three draws nothing, as the original's array did. A single slot
+    // with no material keeps the loader's, rather than leaving a mesh three cannot draw.
     if (Array.isArray(data.stikoMaterials)) {
-      const slots = (data.stikoMaterials as (number | null)[]).map(material);
-      drawable.material = (data.stikoMaterialArray ? slots : slots[0]) as THREE.Material | THREE.Material[];
+      const slots = (data.stikoMaterials as unknown[]).map(material);
+      if (data.stikoMaterialArray) drawable.material = slots as THREE.Material[];
+      else if (slots[0]) drawable.material = slots[0];
       if (Array.isArray(data.stikoGroups)) setGroups(drawable, data.stikoGroups as (number | null)[][]);
       return;
     }
     const placeholder = drawable.material as THREE.Material;
     const index = placeholder?.userData?.stikoMaterial;
     if (typeof index === 'number') {
-      drawable.material = material(index) as THREE.Material;
+      const restored = material(index);
+      if (restored) drawable.material = restored;
       if (placeholder.userData.stikoHidden) drawable.visible = false;
     }
   });
@@ -368,7 +416,7 @@ export function meshCopyPlugin(makeTexture: MakeTexture): (parser: GLTFParser) =
       const textures = await Promise.all(
         info.textures.map(async (record, i) => {
           const texture = await makeTexture(record, bytes[i]);
-          applyProps(texture, record.props);
+          applyProps(texture, record.props, TEXTURE_SKIP);
           return texture;
         })
       );

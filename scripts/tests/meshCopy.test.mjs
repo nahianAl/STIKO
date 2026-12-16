@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import * as THREE from 'three';
 import {
-  MATERIAL_SKIP, MESH_COPY_SOURCES, MESH_COPY_VERSION, applyProps, buildMaterial, encodeGroups, meshCopyGeometry, meshCopyInfo,
+  MATERIAL_SKIP, MESH_COPY_SOURCES, MESH_COPY_VERSION, OBJECT_SKIP, TEXTURE_SKIP, applyProps, buildMaterial, encodeGroups, meshCopyGeometry, meshCopyInfo,
   meshCopyPlugin, meshCopySource, recordMaterial, recordObject, recordProps, recordTexture, restoreMeshCopy,
 } from '../../lib/model/meshCopy.ts';
 import { browserTexture } from '../../lib/model/meshCopyTextures.ts';
@@ -228,14 +228,144 @@ test('a crafted record type that is an Object.prototype name falls back like an 
 });
 
 test('applyProps skips __proto__, constructor and prototype keys', () => {
-  const target = {};
+  const target = new THREE.MeshBasicMaterial();
   const props = JSON.parse('{"__proto__": {"color": 1}, "constructor": {"vector": [1, 2]}, "prototype": 5, "name": "x"}');
   assert.ok(Object.hasOwn(props, '__proto__'), 'the crafted key is an own property');
-  applyProps(target, props);
-  assert.equal(Object.getPrototypeOf(target), Object.prototype);
+  applyProps(target, props, MATERIAL_SKIP);
+  assert.equal(Object.getPrototypeOf(target), THREE.MeshBasicMaterial.prototype);
   assert.equal(Object.hasOwn(target, 'constructor'), false);
   assert.equal(Object.hasOwn(target, 'prototype'), false);
   assert.equal(target.name, 'x');
+});
+
+// Every uploaded GLB goes through the copy plugin, so a crafted one can put anything in the extras.
+test('a crafted material record gives a plain material of its class, with none of the injected keys', () => {
+  const record = JSON.parse('{"type":"MeshStandardMaterial","props":{"type":"Evil","isShaderMaterial":true,"vertexShader":"void main(){}","onBeforeCompile":"x"},"maps":{"__proto__":0}}');
+  const texture = new THREE.Texture();
+  const m = buildMaterial(record, [texture]);
+  assert.equal(Object.getPrototypeOf(m), THREE.MeshStandardMaterial.prototype);
+  assert.equal(m.type, 'MeshStandardMaterial');
+  assert.equal(m.isShaderMaterial, undefined);
+  assert.equal(Object.hasOwn(m, 'vertexShader'), false);
+  assert.equal(m.onBeforeCompile, THREE.Material.prototype.onBeforeCompile);
+  assert.equal(m.map, null);
+  // Not even a broken record throws: no props, no maps, a record that is not an object.
+  for (const broken of [{ type: 'MeshPhongMaterial' }, { type: 'MeshPhongMaterial', props: 'x', maps: 7 }]) {
+    assert.equal(buildMaterial(broken, []).type, 'MeshPhongMaterial');
+  }
+});
+
+test('applyProps sets only what the writer records: a plain value where the fresh instance has that kind, a colour or vector into its own', () => {
+  const m = new THREE.MeshPhongMaterial();
+  const color = m.color;
+  applyProps(m, {
+    color: 5, // a number where a Color lives
+    emissive: { color: [1, 'x', 0] }, // not three numbers
+    normalScale: { vector: [1, 2, 3] }, // a Vector2 given three
+    specular: { vector: [0.5, 0.5, 0.5] }, // a vector where a Color lives
+    side: 'x', // a string where a number lives
+    transparent: 1, // a number where a boolean lives
+    clippingPlanes: 5, // null until set, and only ever an array
+    onBeforeRender: 3, // a method
+    defines: 2, // an object
+    isMeshPhongMaterial: false, // a type flag
+    version: 9, uuid: 'u', userData: 4, // the skip set
+    shininess: 12, flatShading: true, name: 'steel', // as recorded
+    precision: 'mediump', blendSrcAlpha: 3, // null until set: a string, a number
+    ID: 7, // a key the fresh instance lacks (FBXLoader's): a number
+    note: 'x', // a key the fresh instance lacks: not a string
+  }, MATERIAL_SKIP);
+  assert.equal(m.color, color);
+  assert.deepEqual(m.color.toArray(), new THREE.MeshPhongMaterial().color.toArray());
+  assert.deepEqual(m.emissive.toArray(), [0, 0, 0]);
+  assert.deepEqual(m.normalScale.toArray(), [1, 1]);
+  assert.ok(m.specular.isColor);
+  assert.equal(m.side, THREE.FrontSide);
+  assert.equal(m.transparent, false);
+  assert.equal(m.clippingPlanes, null);
+  assert.equal(m.onBeforeRender, THREE.Material.prototype.onBeforeRender);
+  assert.equal(m.isMeshPhongMaterial, true);
+  assert.notEqual(m.version, 9);
+  assert.notEqual(m.uuid, 'u');
+  assert.deepEqual(m.userData, {});
+  assert.deepEqual([m.shininess, m.flatShading, m.name, m.precision, m.blendSrcAlpha, m.ID], [12, true, 'steel', 'mediump', 3, 7]);
+  assert.equal(Object.hasOwn(m, 'note'), false);
+  // OBJLoader sets flatShading on every material it makes, line materials too, which have none of their own.
+  const line = new THREE.LineBasicMaterial();
+  applyProps(line, { flatShading: false, vertexShader: 'void main(){}' }, MATERIAL_SKIP);
+  assert.deepEqual([Object.hasOwn(line, 'flatShading'), line.flatShading, Object.hasOwn(line, 'vertexShader')], [true, false, false]);
+  // An object: its parent is null until it has one, and is never a number. A texture: onUpdate is a callback.
+  const o = new THREE.PointLight();
+  applyProps(o, { parent: 5, intensity: 3, color: { color: [1, 0, 0] } }, OBJECT_SKIP);
+  assert.deepEqual([o.parent, o.intensity, o.color.toArray()], [null, 3, [1, 0, 0]]);
+  const t = new THREE.Texture();
+  applyProps(t, { onUpdate: 1, internalFormat: 'RGBA8', repeat: { vector: [2, 3] }, flipY: false }, TEXTURE_SKIP);
+  assert.deepEqual([t.onUpdate, t.internalFormat, t.repeat.toArray(), t.flipY], [null, 'RGBA8', [2, 3], false]);
+  // Props that are not an object at all are nothing to set.
+  for (const props of [null, undefined, 'abc', 5]) applyProps(new THREE.MeshBasicMaterial(), props, MATERIAL_SKIP);
+});
+
+test('a map is set only into a texture slot, from an index in range', () => {
+  const textures = [new THREE.Texture(), new THREE.Texture()];
+  const m = buildMaterial({
+    type: 'MeshPhongMaterial', props: {},
+    maps: { map: 1, emissiveMap: 2, bumpMap: -1, normalMap: 0.5, aoMap: '0', color: 0, onBeforeCompile: 0, defines: 0, ghostMap: 0 },
+  }, textures);
+  assert.equal(m.map, textures[1]);
+  for (const key of ['emissiveMap', 'bumpMap', 'normalMap', 'aoMap']) assert.equal(m[key], null, key);
+  assert.ok(m.color.isColor);
+  assert.equal(m.onBeforeCompile, THREE.Material.prototype.onBeforeCompile);
+  assert.deepEqual(m.defines, new THREE.MeshPhongMaterial().defines);
+  assert.equal(Object.hasOwn(m, 'ghostMap'), false);
+});
+
+test('material indices are used only as integers in range; anything else leaves the loader’s material, and never throws', () => {
+  const scene = new THREE.Group();
+  scene.userData.stikoCopy = {
+    version: 1, of: 'obj', textures: [],
+    materials: [{ type: 'MeshPhongMaterial', props: {}, maps: {} }, 'not a record'],
+  };
+  const g = new THREE.BufferGeometry();
+  const loaderMaterial = () => new THREE.MeshStandardMaterial();
+  const array = new THREE.Mesh(g, loaderMaterial());
+  array.userData = { stikoMaterials: [0, '__proto__', 0.5, -1, 9, '0', null, 1], stikoMaterialArray: true };
+  const singles = ['__proto__', 'constructor', 1.5, -1, 2, 1, null, '0'].map((index) => {
+    const mesh = new THREE.Mesh(g, loaderMaterial());
+    mesh.userData = { stikoMaterials: [index] };
+    return mesh;
+  });
+  const merged = [99, 0.25, -3, 1].map((index) => {
+    const placeholder = loaderMaterial();
+    placeholder.userData = { stikoMaterial: index, stikoHidden: true };
+    return new THREE.Mesh(g, placeholder);
+  });
+  const before = [...singles, ...merged].map((mesh) => mesh.material);
+  scene.add(array, ...singles, ...merged);
+  assert.equal(restoreMeshCopy(scene, []), true);
+  assert.equal(array.material[0].type, 'MeshPhongMaterial');
+  assert.deepEqual(array.material.slice(1), Array(7).fill(undefined));
+  [...singles, ...merged].forEach((mesh, i) => {
+    assert.equal(mesh.material, before[i], `mesh ${i} keeps the loader’s material`);
+    assert.equal(Object.getPrototypeOf(mesh), THREE.Mesh.prototype);
+  });
+  for (const mesh of merged) assert.equal(mesh.visible, false, 'a merged copy’s hidden flag still applies');
+});
+
+test('crafted node props set nothing three reads as structure or code', () => {
+  const scene = new THREE.Group();
+  scene.userData.stikoCopy = { version: 1, of: 'obj', materials: [], textures: [] };
+  const node = new THREE.Object3D();
+  node.userData.stikoProps = { parent: 5, onBeforeRender: 'x', isObject3D: false, children: 1, renderOrder: 4 };
+  const odd = new THREE.Object3D();
+  odd.userData.stikoProps = 'castShadow';
+  scene.add(node, odd);
+  restoreMeshCopy(scene, []);
+  assert.equal(node.parent, scene);
+  assert.equal(node.onBeforeRender, THREE.Object3D.prototype.onBeforeRender);
+  assert.equal(node.isObject3D, true);
+  assert.deepEqual(node.children, []);
+  assert.equal(node.renderOrder, 4);
+  assert.equal(odd.castShadow, false);
 });
 
 test('a copy whose materials or textures are not arrays is not a copy', () => {
