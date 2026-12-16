@@ -28,7 +28,8 @@ Worker, Rhino), so Rhino files keep the 100 MB limit and open in the browser as 
    expected, the build stops and asks before going further. It was built as a probe (plan Task 11), which
    stopped and asked: Rhino stays out of this release until the user decides.
 3. Approved as presented: copies only for files over 100 MB; an old big file with no copy coming opens
-   in the browser as today; one switch per format; a fidelity gate before release.
+   in the browser as today; one switch per format; a fidelity gate before release. (The 2026-12-16 user
+   decision refines this: the "200 MB" rule below caps how big that browser open can be.)
 4. Standing decisions carried over: fidelity is a hard requirement (2026-12-13); compression is lossless;
    the bigger limit is for the admins in `LARGE_MODEL_EMAILS` only, until the tiers (piece 4).
 
@@ -43,13 +44,13 @@ Worker, Rhino), so Rhino files keep the 100 MB limit and open in the browser as 
 - **Over 100 MiB, no copy yet:** the viewer never fetches the original. It shows "Preparing model…" /
   "Large files take a few minutes." (the 2b-A lines) and opens the copy when it lands; later opens load
   the stored copy.
-- **Over 100 MiB, no copy coming** (the format is switched off, the worker is not configured, or the
-  monthly cap is used up): the viewer opens the original in the browser, exactly as today, up to 210 MiB
-  (`BROWSER_FALLBACK_MAX_BYTES`, the "200 MB" rule: about 200 MiB opens in a browser, slowly; bigger files
-  freeze or crash the tab). Above 210 MiB it shows the failure view below. The exception: a format that is
-  switched off (the start route answers `disabled`) opens in the browser at any size, as today. This is
-  what happens to files uploaded before the 100 MB limit (2026-12-01), such as a 217 MB Rhino file in
-  production, when their format is off.
+- **Over 100 MiB, no copy coming:** the viewer opens the original in the browser, as today, in these cases.
+  - The format is switched off (the start route answers `disabled`): it opens at any size. This is what
+    happens to files uploaded before the 100 MB limit (2026-12-01), such as a 217 MB Rhino file in
+    production, when their format is off.
+  - The worker is not configured, or the monthly cap is used up: it opens up to 210 MiB
+    (`BROWSER_FALLBACK_MAX_BYTES`, the "200 MB" rule: about 200 MiB opens in a browser, slowly; bigger
+    files freeze or crash the tab). Above 210 MiB it shows the failure view below.
 - **Over 100 MiB, copy failed:** the failure view, as for STEP: "This model is too large to open in the
   browser, and Stiko couldn't prepare a viewing copy." / "Try opening it again later, or download it."
 - **On the copy:** the original's materials; 3MF and Rhino stand upright as today; STL and PLY get the same

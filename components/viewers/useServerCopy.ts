@@ -77,8 +77,8 @@ export function useServerCopy({
   const skip = useRef(skipBrowser);
   const copied = useRef(onCopy);
   const noCopy = useRef(onNoCopy);
-  // Fixed per file, but kept in a ref like the rest so the start effect still runs once per file: a
-  // refreshed file list that restated the size must not restart the copy request.
+  // Read through a ref like the effect's other values (skip, noCopy), so the copy request depends only on
+  // fileId, filename and candidate.
   const size = useRef(fileSize);
   useEffect(() => {
     size.current = fileSize;

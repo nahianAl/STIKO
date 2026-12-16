@@ -134,8 +134,8 @@ interface ViewerContainerProps {
    * A big mesh-family file (OBJ, FBX, … over 100 MB) whose copy is not coming opens in the browser
    * after all (noCopyOutcome in lib/serverCopy.ts): up to BROWSER_FALLBACK_MAX_BYTES (the "200 MB"
    * rule), or at any size when its format's copies are switched off. Above that it shows the failure
-   * view instead. The page keeps the answer per file for this visit
-   * and passes it back here, so the original loads.
+   * view instead. The page keeps the answer per file for this visit and passes it back here, so the
+   * original loads.
    */
   browserFallback?: boolean;
   onBrowserFallback?: (fileId: string) => void;

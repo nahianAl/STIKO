@@ -8,6 +8,7 @@ import {
   serverCopyKey, skipsBrowser, wantsServerCopy,
 } from '../../lib/serverCopy.ts';
 
+const MIB = 1024 * 1024;
 const NOW = new Date('2026-12-13T10:00:00.000Z');
 const ago = (ms) => new Date(NOW.getTime() - ms);
 
@@ -31,7 +32,6 @@ test('families: STEP, IGES and BREP are cad; the eight are mesh', () => {
 });
 
 test('a cad file wants a copy at every size; a mesh file only over 100 MiB', () => {
-  const MIB = 1024 * 1024;
   for (const name of ['a.step', 'b.igs', 'c.brep']) {
     assert.equal(wantsServerCopy(name, 1), true, name);
     assert.equal(wantsServerCopy(name, 300 * MIB), true, name);
@@ -44,7 +44,6 @@ test('a cad file wants a copy at every size; a mesh file only over 100 MiB', () 
 });
 
 test('no copy coming: cad files fail; mesh files open in the browser unless their copy failed for good', () => {
-  const MIB = 1024 * 1024;
   const size = 150 * MIB; // under the browser ceiling: these assertions are about the answer, not the size
   const failed = { conversionStatus: 'failed', convertedStorageKey: null };
   const capped = { conversionStatus: null, convertedStorageKey: null, reason: 'capped' };
@@ -65,7 +64,6 @@ test('the browser ceiling is 210 MiB: the 200 MB promise plus the tiers\' hidden
 });
 
 test('a mesh file with no copy coming opens in the browser up to the ceiling, and fails above it', () => {
-  const MIB = 1024 * 1024;
   const at = BROWSER_FALLBACK_MAX_BYTES;
   const answers = {
     capped: [true, { conversionStatus: null, convertedStorageKey: null, reason: 'capped' }],
@@ -85,16 +83,16 @@ test('a mesh file with no copy coming opens in the browser up to the ceiling, an
 });
 
 test('copies switched off (503 disabled) opens a mesh file in the browser at any size', () => {
-  const MIB = 1024 * 1024;
   const disabled = { conversionStatus: null, convertedStorageKey: null, reason: 'disabled' };
   for (const size of [BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB, 2048 * MIB]) {
     assert.equal(noCopyOutcome('m.obj', size, false, disabled), 'browser', String(size));
     assert.equal(noCopyOutcome('m.stl', size, true, disabled), 'browser', String(size)); // whatever the status
   }
+  // The spec's named case: the 217 MiB Rhino file in production, its format switched off.
+  assert.equal(noCopyOutcome('r.3dm', 217 * MIB, false, disabled), 'browser');
 });
 
 test('a mesh file whose copy failed for good fails at any size', () => {
-  const MIB = 1024 * 1024;
   const failed = { conversionStatus: 'failed', convertedStorageKey: null };
   for (const size of [1, 100 * MIB + 1, BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
     assert.equal(noCopyOutcome('m.obj', size, true, failed), 'failed', String(size));
@@ -102,7 +100,6 @@ test('a mesh file whose copy failed for good fails at any size', () => {
 });
 
 test('a cad file with no copy coming fails at every size and for every answer', () => {
-  const MIB = 1024 * 1024;
   const bodies = [
     null,
     { conversionStatus: 'failed', convertedStorageKey: null },
@@ -202,7 +199,6 @@ test('while a copy is expected: swap before the model shows or after the browser
 });
 
 test('a STEP, IGES or BREP file over 100 MB with no copy skips the browser, whether or not copies are on', () => {
-  const MIB = 1024 * 1024;
   const saved = process.env.SERVER_COPY_FORMATS;
   delete process.env.SERVER_COPY_FORMATS;
   try {
