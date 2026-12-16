@@ -123,8 +123,11 @@ export function unshareAccessors(): Transform {
  * a few hundred thousand.
  *
  * join() compacts every primitive it joins into new arrays before moving it, so a mesh and
- * primitives of their own per node change nothing in its output. Their accessors SHARE the
- * typed arrays, as unshareAccessors' copies do: join only reads them.
+ * primitives of their own per node change nothing that is drawn: the scene's node order and
+ * every draw stay the same. They can change the order of the meshes in the written GLB, because
+ * meshes are listed in the order they were created and these copies are created in between the
+ * others. Their accessors SHARE the typed arrays, as unshareAccessors' copies do: join only
+ * reads them.
  */
 export function unshareMeshes(): Transform {
   return (document: Document) => {
