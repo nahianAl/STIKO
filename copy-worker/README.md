@@ -189,8 +189,9 @@ the reader would only be compared with itself.
 - **Vercel** (Production, server-only, redeploy after changing):
   - `COPY_WORKER_URL`: the `start` URL.
   - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
-  - `SERVER_COPY_FORMATS=step,iges,brep`. Mesh formats (`obj`, `fbx`, `3mf`, `stl`, `ply`, `dae`, `3ds`)
-    are added one at a time, each only after it passes the fidelity gate. `3dm` (Rhino) is ignored there
+  - `SERVER_COPY_FORMATS=step,iges,brep`. The seven mesh formats (`obj`, `fbx`, `3mf`, `stl`, `ply`,
+    `dae`, `3ds`) are added together once the mesh gate has run on Modal, keeping the STEP formats; a
+    format whose gate line failed stays off. `3dm` (Rhino) is ignored there
     (`parseServerCopyFormats` in `lib/serverCopy.ts`): the worker refuses it until its own build passes
     the gate, and lifting that is part of the Rhino route.
   - optional `COPY_MONTHLY_CAP` (default 1000). Start low, for example 150, for the first days (see Cost).

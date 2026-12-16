@@ -1,5 +1,6 @@
 // The fidelity gate's check of one mesh copy against its original (spec "Fidelity gate"; plan Task 10).
-//   node --max-old-space-size=12288 copy-worker/mesh/compare_copy.mjs <format> <original> <copy.glb> [--stream]
+//   node --max-old-space-size=28672 copy-worker/mesh/compare_copy.mjs <format> <original> <copy.glb> [--stream]
+// (copy_core.COMPARE_HEAP_MB: the heap the worker gives it)
 // The original is read by three's OWN loader, as a browser reads it, with the viewer's own steps (PLY
 // normals, 3MF upright; STL and PLY drawn with one shared material). The copy is opened as the viewer
 // opens it: GLTFLoader with the meshopt decoder and the copy plugin.

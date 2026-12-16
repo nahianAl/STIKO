@@ -30,7 +30,8 @@ THREE.ImageLoader.prototype.load = function (url, onLoad) {
   if (onLoad) queueMicrotask(() => onLoad(image));
   return image;
 };
-// FBX may also go through ImageBitmapLoader when createImageBitmap exists; it does not under Node.
+// The source loaders here read images through TextureLoader and so this ImageLoader. GLTFLoader, which
+// opens the copy (load_copy.mjs), would use ImageBitmapLoader where createImageBitmap exists; Node has none.
 
 // Under Node, three's FileLoader throws at once on a relative URL (`new Request('tex.tga')`), which aborts
 // the whole read, and would fetch an absolute one. A browser opens the file, and only that texture's fetch

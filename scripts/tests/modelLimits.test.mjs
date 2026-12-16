@@ -31,9 +31,10 @@ test('someone on the list gets the large limit for every format with copies swit
   assert.deepEqual(uploadLimitsFor(' ADMIN@example.COM ', LIST, ALL), admin);
 });
 
-test('the large formats follow the copy switch, always in the order STEP, IGES, BREP', () => {
+test('the large formats follow the copy switch, always in the order STEP, IGES, BREP, OBJ, FBX, 3MF, STL, PLY, DAE, 3DS', () => {
   assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, 'brep, STEP').largeModelFormats, ['step', 'brep']);
   assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, 'step').largeModelFormats, ['step']);
+  assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, '3ds dae ply stl 3mf fbx obj brep').largeModelFormats, ['brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
 });
 
 test('with copies switched off, nobody gets the large limit', () => {

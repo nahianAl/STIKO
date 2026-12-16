@@ -163,8 +163,8 @@ Out:
     - OBJ, DAE and uncoloured 3MF text past V8's ~512 MiB string limit;
     - a PLY scan past the length of a plain JS array.
 
-    The OBJ, DAE and PLY streaming loaders are derived mechanically from three's own loaders by scripts
-    kept with the worker (`mesh/gen/`); the 3MF stream reader is hand-written, and declines anything three
+    The OBJ and DAE streaming loaders and the typed-array PLY loader are derived mechanically from three's
+    own loaders by scripts kept with the worker (`mesh/gen/`); the 3MF stream reader is hand-written, and declines anything three
     would colour or texture, which three's own loader then reads. Each must give identical results on
     files both can read. A coloured or textured 3MF whose model XML is past the string limit is refused,
     as the browser refuses it.
