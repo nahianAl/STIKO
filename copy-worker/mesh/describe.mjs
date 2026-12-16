@@ -117,6 +117,31 @@ function drawnRanges(o) {
     : [[0, total, o.material]];
 }
 
+/**
+ * Which of the geometry's vertices does this object draw: a Uint8Array with a 1 for every vertex some drawn
+ * item has as a corner, or null when every vertex is drawn. A vertex no drawn item uses (an orphan: real PLY,
+ * 3DS and 3MF files have them; also a range with no material, or the corners left over after the last whole
+ * item) is not drawn, and a copy that welds drops it. Agrees with drawnItems: same ranges, same corners
+ * (itemCount, cornerLists). Only for an object with a drawable type and a position attribute.
+ */
+export function drawnVertices(o) {
+  const kind = drawableType(o);
+  const g = o.geometry;
+  const mask = new Uint8Array(g.attributes.position.count);
+  for (const [start, end, material] of drawnRanges(o)) {
+    if (!material) continue;
+    const n = Math.max(end - start, 0);
+    // The corners an item uses end where the last whole item does (see itemCount).
+    const last = kind === 'Mesh' ? start + 3 * Math.floor(n / 3)
+      : kind === 'LineSegments' ? start + 2 * Math.floor(n / 2)
+        : kind === 'Line' ? (n >= 2 ? start + n : start)
+          : start + n; // Points, LineLoop
+    if (g.index) for (let k = start; k < last; k++) mask[g.index.array[k]] = 1;
+    else mask.fill(1, start, last);
+  }
+  return mask.includes(0) ? mask : null;
+}
+
 /** [items, corners] a range draws; must agree with cornerLists. */
 function itemCount(kind, start, end) {
   const n = Math.max(end - start, 0);

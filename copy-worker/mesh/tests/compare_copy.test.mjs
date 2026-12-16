@@ -11,8 +11,8 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { readMesh } from '../read_mesh.mjs';
 import { sceneToCopy } from '../scene_to_glb.mjs';
 import { loadCopy } from '../load_copy.mjs';
-import { drawnItems, orderedMismatches, unmatchedItems } from '../describe.mjs';
-import { compareCopy, isSizeLimit, referenceScene } from '../compare_copy.mjs';
+import { drawnItems, drawnVertices, orderedMismatches, unmatchedItems } from '../describe.mjs';
+import { compareCopy, isSizeLimit, referenceScene, vertexBoxes } from '../compare_copy.mjs';
 import { meshCopyGeometry } from '../../../lib/model/meshCopy.ts';
 import * as fixtures from './fixtures.mjs';
 
@@ -215,6 +215,191 @@ test('the copy’s size: a turned curved part, whose box is larger than its vert
   }
 });
 
+// The cube's 8 corners, its 12 triangles and its 12 edges, as indices.
+const CUBE = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+const CUBE_TRIANGLES = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 2, 3, 7, 2, 7, 6, 1, 2, 6, 1, 6, 5, 3, 0, 4, 3, 4, 7];
+const CUBE_EDGES = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
+
+/**
+ * A cube drawn as `kind`, and `orphans`: vertices after its own that no index refers to. Real PLY, 3DS and 3MF
+ * files have them; three's loaders keep them in the position attribute, so the original's boxes count them,
+ * and nothing draws them.
+ */
+function orphaned(kind, orphans = []) {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([...CUBE, ...orphans].flat(), 3));
+  const drawn = {
+    Mesh: [CUBE_TRIANGLES, () => new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: 0x3366cc }))],
+    LineSegments: [CUBE_EDGES, () => new THREE.LineSegments(g, new THREE.LineBasicMaterial({ color: 0xcc3366 }))],
+    Line: [[0, 1, 2, 3, 7, 6, 5, 4], () => new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xcc3366 }))],
+    LineLoop: [[0, 1, 2, 3, 7, 6], () => new THREE.LineLoop(g, new THREE.LineBasicMaterial({ color: 0xcc3366 }))],
+    Points: [[0, 1, 2, 3, 4, 5, 6, 7], () => new THREE.Points(g, new THREE.PointsMaterial({ size: 0.1 }))],
+  }[kind];
+  g.setIndex(drawn[0]);
+  const root = new THREE.Group();
+  root.add(drawn[1]());
+  return root;
+}
+const STRAY = [[50, 0, 0], [1.3, 0.5, 0.5], [0.5, 0.5, 0.5]]; // far off; just outside the cube; inside it
+
+/** An ASCII PLY: a cube and `orphans`, which no face uses. */
+const plyWith = (orphans) => {
+  const v = [...CUBE, ...orphans];
+  const f = Array.from({ length: 12 }, (_, t) => CUBE_TRIANGLES.slice(3 * t, 3 * t + 3));
+  return `ply\nformat ascii 1.0\nelement vertex ${v.length}\nproperty float x\nproperty float y\nproperty float z\nelement face ${f.length}\nproperty list uchar int vertex_indices\nend_header\n`
+    + v.map((p) => p.join(' ')).join('\n') + '\n' + f.map((t) => `3 ${t.join(' ')}`).join('\n') + '\n';
+};
+
+test('orphan vertices, which nothing draws, do not count toward the size: a PLY cube with one passes in both modes', async () => {
+  for (const [label, orphans] of [['none', []], ['far off', [STRAY[0]]], ['just outside', [STRAY[1]]], ['inside', [STRAY[2]]], ['three', STRAY]]) {
+    const path = join(dir, 'orphan.ply');
+    writeFileSync(path, plyWith(orphans));
+    for (const [mode, max] of MODES) {
+      const result = await gate('ply', path, max);
+      assert.equal(result.ok, true, `${label}, ${mode}: ${JSON.stringify(result)}`);
+      assert.deepEqual(result.failed, [], `${label}, ${mode}`);
+      assert.equal(result.mode, mode);
+      // The size, which the tolerances are fractions of, is the cube's, not the orphan's.
+      assert.ok(Math.abs(result.size - Math.sqrt(3)) < 1e-6, `${label}, ${mode}: ${result.size}`);
+    }
+  }
+});
+
+test('orphan vertices of every drawable type: the copy passes in both modes', async () => {
+  for (const kind of ['Mesh', 'LineSegments', 'Line', 'LineLoop', 'Points']) {
+    for (const [mode, max] of MODES) {
+      for (const orphans of [[STRAY[0]], STRAY]) {
+        const result = await compareCopy('fbx', { root: orphaned(kind, orphans), by: 'three' }, await copyOf(orphaned(kind, orphans), max), { maxExactTriangles: max });
+        assert.equal(result.ok, true, `${kind}, ${orphans.length} orphans, ${mode}: ${JSON.stringify(result)}`);
+        assert.ok(Math.abs(result.size - Math.sqrt(3)) < 1e-6, `${kind}, ${mode}: ${result.size}`);
+      }
+    }
+  }
+});
+
+test('drawnVertices and vertexBoxes: what is drawn, and three’s own boxes where everything is', () => {
+  // The cube's 8 corners are indexed (the loop leaves out 4 and 5); the 3 orphans after them are not.
+  const masks = {
+    Mesh: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0],
+    LineSegments: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0],
+    Line: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0],
+    LineLoop: [1, 1, 1, 1, 0, 0, 1, 1, 0, 0, 0],
+    Points: [1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0],
+  };
+  for (const [kind, expected] of Object.entries(masks)) {
+    assert.deepEqual(Array.from(drawnVertices(orphaned(kind, STRAY).children[0])), expected, kind);
+    assert.equal(drawnVertices(orphaned(kind).children[0]) === null, kind !== 'LineLoop', `${kind}: null when every vertex is drawn`);
+  }
+  // A range no material draws, and corners left over after the last whole item, draw nothing.
+  const g = new THREE.BoxGeometry(1, 1, 1);
+  g.clearGroups();
+  g.addGroup(0, 6, 0);
+  g.addGroup(6, g.index.count - 6, 1);
+  const slotted = new THREE.Mesh(g, [new THREE.MeshBasicMaterial(), undefined]);
+  assert.equal(drawnVertices(slotted).filter(Boolean).length, new Set(Array.from(g.index.array).slice(0, 6)).size);
+  const loose = new THREE.Mesh(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(Array(15).fill(1), 3)), new THREE.MeshBasicMaterial());
+  assert.deepEqual(Array.from(drawnVertices(loose)), [1, 1, 1, 0, 0]);
+  // Where every vertex is drawn the boxes are three's, to the bit, loose and precise.
+  for (const make of [() => spread(), () => spread(true), () => orphaned('Mesh'), () => orphaned('LineSegments')]) {
+    const root = make();
+    root.updateMatrixWorld(true);
+    for (const precise of [false, true]) {
+      const three = new THREE.Box3().setFromObject(root, precise);
+      const { drawn, all } = vertexBoxes(root, precise);
+      assert.deepEqual([drawn.min.toArray(), drawn.max.toArray()], [three.min.toArray(), three.max.toArray()], `drawn, precise ${precise}`);
+      assert.deepEqual([all.min.toArray(), all.max.toArray()], [three.min.toArray(), three.max.toArray()], `all, precise ${precise}`);
+    }
+  }
+  const root = orphaned('Mesh', [STRAY[0]]);
+  root.updateMatrixWorld(true);
+  for (const precise of [false, true]) {
+    const { drawn, all } = vertexBoxes(root, precise);
+    assert.deepEqual([drawn.max.x, all.max.x], [1, 50], `an orphan at x = 50, precise ${precise}`);
+  }
+});
+
+/** Adds a vertex to a loaded copy's geometry, its stored box made to agree (so only the size can tell). Returns its index. */
+function addVertex(g, point) {
+  const old = g.attributes.position;
+  const array = new Float32Array(old.array.length + 3);
+  array.set(old.array);
+  array.set(point, old.array.length);
+  g.setAttribute('position', new THREE.BufferAttribute(array, 3));
+  g.computeBoundingBox();
+  g.computeBoundingSphere();
+  return old.count;
+}
+
+test('the size still fails a copy that is bigger, or has stray geometry the original lacks, orphans or not', async () => {
+  const drawTo = (g, vertex) => g.setIndex([...Array.from(g.index.array), 0, 1, vertex]);
+  const tampers = {
+    'a stray vertex far off': (g) => addVertex(g, [200, 0, 0]),
+    'a drawn triangle that reaches out': (g) => drawTo(g, addVertex(g, [3, 3, 3])),
+    'the copy twice the size': (g, gltf) => gltf.scene.scale.setScalar(2),
+    // A vertex outside the cube is outside the original's vertices only if its orphan is not out there too.
+    'a stray vertex just outside the cube': (g, gltf, orphans) => { if (orphans.length && orphans[0] !== STRAY[2]) return false; addVertex(g, [1.3, 0.5, 0.5]); return true; },
+    // The copy draws what the original keeps unused: the orphan (which, inside the cube, adds nothing to the size).
+    'a triangle to the original’s orphan': (g, gltf, orphans) => { if (!orphans.length || orphans[0] === STRAY[2]) return false; drawTo(g, g.attributes.position.count > 8 ? 8 : addVertex(g, orphans[0])); return true; },
+  };
+  let tampered = 0;
+  // Originals: a plain cube; a cube with an orphan inside it, just outside it, far off.
+  for (const [label, orphans] of [['no orphan', []], ['an orphan inside', [STRAY[2]]], ['an orphan just outside', [STRAY[1]]], ['an orphan far off', [STRAY[0]]]]) {
+    for (const [mode, max] of MODES) {
+      const control = await compareCopy('fbx', { root: orphaned('Mesh', orphans), by: 'three' }, await copyOf(orphaned('Mesh', orphans), max), { maxExactTriangles: max });
+      assert.equal(control.ok, true, `${label}, ${mode}: ${JSON.stringify(control)}`);
+      for (const [name, tamper] of Object.entries(tampers)) {
+        const gltf = await copyOf(orphaned('Mesh', orphans), max);
+        if (tamper(meshesOf(gltf.scene)[0].geometry, gltf, orphans) === false) continue;
+        tampered++;
+        const result = await compareCopy('fbx', { root: orphaned('Mesh', orphans), by: 'three' }, gltf, { maxExactTriangles: max });
+        assert.equal(result.ok, false, `${name}, ${label}, ${mode}: ${JSON.stringify(result)}`);
+        assert.ok(result.failed.includes('copy size'), `${name}, ${label}, ${mode}: ${result.failed}`);
+      }
+    }
+  }
+  assert.ok(tampered >= 30, `${tampered} tampered copies`);
+});
+
+test('the rays: a hit in a sheared part is a hit on both sides, and a part really shifted is not', async () => {
+  // Under a parent scaled (3, 0.5, 1) over a turned child the world matrix is sheared. three scales a mesh's
+  // bounding sphere by the largest column length, which is too small then, so a sphere built from the
+  // vertices (the original's) culled a true hit that one built from the box (the copy's) did not.
+  const sheared = () => {
+    const root = new THREE.Group();
+    const parent = new THREE.Group();
+    parent.scale.set(3, 0.5, 1);
+    const child = new THREE.Group();
+    child.rotation.set(0.6, 0.4, 0.9);
+    child.position.set(1, 2, 0);
+    const ball = new THREE.Mesh(new THREE.SphereGeometry(1.5, 24, 16), new THREE.MeshStandardMaterial({ color: 0x884422 }));
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(6, 0.7, 0.7, 6, 1, 1), new THREE.MeshStandardMaterial({ color: 0x228844 }));
+    bar.position.set(0, 3, 0);
+    child.add(ball, bar);
+    parent.add(child);
+    root.add(parent);
+    return root;
+  };
+  const spheres = (root) => meshesOf(root).map((m) => m.geometry.boundingSphere);
+  for (const [mode, max] of MODES) {
+    const original = sheared();
+    const gltf = await copyOf(sheared(), max);
+    const before = [spheres(original), spheres(gltf.scene)];
+    const result = await compareCopy('fbx', { root: original, by: 'three' }, gltf, { maxExactTriangles: max });
+    assert.equal(result.ok, true, `${mode}: ${JSON.stringify(result)}`);
+    assert.ok(result.rays.hits >= 20 && result.rays.mismatches === 0, `${mode}: ${JSON.stringify(result.rays)}`);
+    // What the check set for the rays is put back: the bounding spheres are as they were.
+    assert.deepEqual([spheres(original), spheres(gltf.scene)], before, `${mode}: bounding spheres restored`);
+    // A part shifted by 0.01 (across its long side, so that its faces move: 4e-4 of the model) still fails,
+    // and its rays say so.
+    const shifted = await copyOf(sheared(), max);
+    meshesOf(shifted.scene).find((m) => m.material.color.getHex() === 0x228844).position.y += 0.01;
+    const bad = await compareCopy('fbx', { root: sheared(), by: 'three' }, shifted, { maxExactTriangles: max });
+    assert.equal(bad.ok, false, mode);
+    assert.ok(bad.failed.includes('rays') && bad.failed.includes('items'), `${mode}: ${bad.failed}`);
+    assert.ok(bad.rays.mismatches > 0, mode);
+  }
+});
+
 test('an STL copy with normals fails: the viewer would draw it smooth, not flat (normals)', async () => {
   const path = join(dir, 'flat.stl');
   writeFileSync(path, fixtures.stlBinary());
@@ -231,12 +416,12 @@ test('an STL copy with normals fails: the viewer would draw it smooth, not flat 
   }
 });
 
-/** Lights in each of the places a merged copy's flatten can put them. */
-function lit(where, k = 1) {
+/** Lights in each of the places a merged copy's flatten can put them; `s` scales the model's size and every position. */
+function lit(where, k = 1, s = 1) {
   const root = new THREE.Group();
-  root.add(new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4, 2, 2, 2), new THREE.MeshStandardMaterial()));
+  root.add(new THREE.Mesh(new THREE.BoxGeometry(4 * s, 4 * s, 4 * s, 2, 2, 2), new THREE.MeshStandardMaterial()));
   const parent = new THREE.Group();
-  parent.position.set(1, 2, 3);
+  parent.position.set(1 * s, 2 * s, 3 * s);
   root.add(parent);
   if (where === 'turned') parent.rotation.set(0.3 * k, 0.2, 0.1 * k);
   if (where === 'sheared') {
@@ -251,14 +436,14 @@ function lit(where, k = 1) {
   const holder = where === 'sheared' ? parent.children[0] : parent;
   const sun = new THREE.DirectionalLight(0xffeedd, 2);
   sun.name = 'sun';
-  sun.position.set(1, 1, 5);
+  sun.position.set(1 * s, 1 * s, 5 * s);
   sun.rotation.set(0.01 * k, 0.1 * k, 0);
   const aim = new THREE.Object3D();
-  aim.position.set(0.5, -0.5, 0);
+  aim.position.set(0.5 * s, -0.5 * s, 0);
   sun.target = aim;
   holder.add(sun, aim);
   const bulb = new THREE.PointLight(0xffffff, 1);
-  bulb.position.set(k, 2 * k, -k);
+  bulb.position.set(k * s, 2 * k * s, -k * s);
   bulb.rotation.set(-Math.PI / 2 + 0.01 * k, 0.1 * k, 0);
   root.add(bulb);
   return root;
@@ -290,6 +475,37 @@ test('lights: a merged copy’s rounding passes; a moved light and the known dif
     const merged = await compareCopy('fbx', { root: lit(where), by: 'three' }, await copyOf(lit(where), 0), { maxExactTriangles: 0 });
     assert.equal(merged.lights, 'differ', `${where}, merged: a known difference stays one`);
     assert.equal(merged.ok, false, where);
+  }
+});
+
+test('lights: at a small size the turn and scale tolerance is no looser than the size’s own', async () => {
+  // The unit-axis and relative-length tolerance is 1e-6 at most, and the mode's own (1e-7 or 1e-6 of the size)
+  // where that is smaller: at a size of 7e-3 a turn of 3e-7 is 40 times the exact tolerance and 400 times the
+  // merged one (7e-9), yet below 1e-6, which is all the tolerance a model of that size was given before.
+  for (const s of [1e-3, 1e-5]) {
+    for (const [mode, max] of MODES) {
+      // Rounding, about 1e-16, passes at every size.
+      for (let k = 0; k < 12; k++) {
+        const result = await compareCopy('fbx', { root: lit('turned', k, s), by: 'three' }, await copyOf(lit('turned', k, s), max), { maxExactTriangles: max });
+        assert.equal(result.lights, 'same', `turned lights, k ${k}, size ${s}, ${mode}: ${JSON.stringify(result)}`);
+        assert.equal(result.ok, true, `k ${k}, size ${s}, ${mode}: ${result.failed}`);
+      }
+      const tampers = {
+        'a turned sun': (l) => { l.sun.rotation.x += 3e-7; },
+        'a turned bulb': (l) => { l.bulb.rotation.z += 3e-7; },
+        'a scaled sun': (l) => { l.sun.scale.multiplyScalar(1 + 1e-7); },
+        'a scaled bulb': (l) => { l.bulb.scale.x *= 1 + 1e-7; },
+      };
+      for (const [name, tamper] of Object.entries(tampers)) {
+        const gltf = await copyOf(lit('turned', 3, s), max);
+        const l = {};
+        gltf.scene.traverse((o) => { if (o.isDirectionalLight) l.sun = o; if (o.isPointLight) l.bulb = o; });
+        tamper(l);
+        const result = await compareCopy('fbx', { root: lit('turned', 3, s), by: 'three' }, gltf, { maxExactTriangles: max });
+        assert.equal(result.lights, 'differ', `${name}, size ${s}, ${mode}`);
+        assert.ok(result.failed.includes('lights'), `${name}, size ${s}, ${mode}: ${result.failed}`);
+      }
+    }
   }
 });
 

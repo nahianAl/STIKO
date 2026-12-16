@@ -11,14 +11,18 @@
 // Checks, all of which must pass; the names of those that do not are in "failed":
 //   of, mode   the copy is of this format, exact when the original's visible triangles are within
 //              EDGE_MAX_TRIANGLES, else merged
-//   size       the original's bounding box diagonal is a number over 0 (every tolerance is a fraction of
-//              it; with a NaN or Infinity every comparison would pass)
+//   size       the original's bounding box diagonal, from the vertices it DRAWS, is a number over 0 (every
+//              tolerance is a fraction of it; with a NaN or Infinity every comparison would pass). An orphan,
+//              a vertex no triangle, segment or point uses (real PLY, 3DS and 3MF files have them), is not
+//              drawn, and a merged copy drops it, so it is not part of the size
 //   copy size  the copy's is a number, from its stored bounds (what the viewer frames and culls with) and
-//              from every vertex; an exact copy's is the original's within the tolerance; a merged copy's
-//              box of vertices is the original's box of vertices (its stored boxes can differ from the
-//              original's where a turned curved part is joined into another node's frame, which is why
-//              they are not compared with it); and every stored box is the box of its own vertices
-//              (boundsOff counts those that are not), in world space within the same tolerance
+//              from every vertex; its drawn vertices have the original's extent within the tolerance (an
+//              exact copy's through its nodes' stored boxes; a merged copy's as a box of vertices: its stored
+//              boxes can differ from the original's where a turned curved part is joined into another node's
+//              frame, which is why they are not compared with it); no vertex of the copy lies outside the
+//              original's vertices (an exact copy keeps the original's orphans, a merged one has none); and
+//              every stored box is the box of its own vertices (boundsOff counts those that are not), in
+//              world space within the same tolerance
 //   reference  three's own loader read the original, or the stand-in was forced or a size limit (above)
 //   counts     drawn triangles and materials equal; drawable objects too for an exact copy
 //   items      every triangle, segment and point: an exact copy in order within 1e-7 × size (a triangle's
@@ -28,11 +32,13 @@
 //   normals    STL only: the copy has no normals, so the viewer draws it flat, as it draws the original
 //   lights     lights and cameras, in order: type, name, visible and props exactly; the world position and
 //              the target's world position within the items' tolerance (a merged copy's flatten rounds
-//              them); the world matrix's three unit axes within NORMAL_TOLERANCE, and its three axis lengths
-//              within a relative NORMAL_TOLERANCE, not by the size of the model
+//              them); the world matrix's three unit axes within min(that tolerance, NORMAL_TOLERANCE), and its
+//              three axis lengths within a relative min(that tolerance, NORMAL_TOLERANCE): by tol only where
+//              tol is smaller, never by the size of a large model
 //   edges      exact copies: the viewer's crease edges, as segment sets within the same tolerance
 //   rays       64 fixed rays at the visible meshes, both sides double-sided as the viewer makes them: both
-//              miss, or both hit within the tolerance
+//              miss, or both hit within the tolerance. Without three's sphere culling on either side (see
+//              withoutSphereCulling); the local box test, which is exact, stays
 // A NaN never passes a tolerance (describe.mjs `near`). Prints one JSON line of numbers and verdicts, never
 // a name. Exit 0 pass, 1 fail, 2 could not compare.
 import { readFileSync } from 'node:fs';
@@ -48,7 +54,7 @@ import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from './read_mesh.mjs';
 import { loadCopy } from './load_copy.mjs';
 import { drawableCount, visibleTriangles } from './scene_to_glb.mjs';
-import { NORMAL_TOLERANCE, drawnItems, near, orderedMismatches, sceneSummary, segmentItems, unmatchedItems } from './describe.mjs';
+import { NORMAL_TOLERANCE, drawableType, drawnItems, drawnVertices, near, orderedMismatches, sceneSummary, segmentItems, unmatchedItems } from './describe.mjs';
 import { meshCopyGeometry, meshCopyInfo } from '../../lib/model/meshCopy.ts';
 import { EDGE_MAX_TRIANGLES, collectEdgeSourcesForObject } from '../../lib/model/buildEdges.ts';
 import { CREASE_THRESHOLD_DEG, extractCreaseEdges } from '../../lib/model/creaseEdges.ts';
@@ -153,13 +159,14 @@ async function lightsAndCameras(root) {
 /**
  * The same lights and cameras, in order: type, name, own visibility and props exactly; the world position,
  * and the target's world position (a light aims at where its target is), within tol, the items' tolerance;
- * the world matrix's orientation and scale not by tol, which is a fraction of the model's size (0.58 on one
- * of 5.8e5), and has nothing to do with a turn or a scale: its three unit axes (the columns divided by their
- * lengths) within NORMAL_TOLERANCE on each component, as normals are, and its three axis lengths within a
- * relative NORMAL_TOLERANCE. A RectAreaLight's turn is drawn, and a camera's is what it sees. A merged copy's
- * flatten turns each into world space in float64, which rounds by about 1e-16. Known differences still
- * differ: under a sheared parent flatten drops the shear, under a parent scaled to 0 it leaves the light at
- * the origin, and under a hidden parent the light itself is hidden.
+ * the world matrix's orientation and scale by tol only where tol is small: tol is a fraction of the model's
+ * size (0.58 on one of 5.8e5), which has nothing to do with a turn or a scale, so it is capped at
+ * NORMAL_TOLERANCE, as normals are. That is, the three unit axes (the columns divided by their lengths)
+ * within min(tol, NORMAL_TOLERANCE) on each component, and the three axis lengths within a relative
+ * min(tol, NORMAL_TOLERANCE): never looser than tol was, at any size. A RectAreaLight's turn is drawn, and a
+ * camera's is what it sees. A merged copy's flatten turns each into world space in float64, which rounds by
+ * about 1e-16. Known differences still differ: under a sheared parent flatten drops the shear, under a
+ * parent scaled to 0 it leaves the light at the origin, and under a hidden parent the light itself is hidden.
  */
 export function sameLights(a, b, tol) {
   if (a.length !== b.length) return false;
@@ -175,17 +182,19 @@ export function sameLights(a, b, tol) {
 
 /**
  * Two world matrices (column-major, as Matrix4#toArray): the position within tol; the bottom row (0, 0, 0, 1)
- * and, per axis, the length (relative) and the unit direction within NORMAL_TOLERANCE. An axis of length 0
- * has no direction: two such axes agree, and one against a longer one does not (their lengths differ).
+ * and, per axis, the length (relative) and the unit direction within min(tol, NORMAL_TOLERANCE): never looser
+ * than the model's own tolerance, which for a small model is far below 1e-6. An axis of length 0 has no
+ * direction: two such axes agree, and one against a longer one does not (their lengths differ).
  */
 function sameOrientation(m, n, tol) {
   if (![12, 13, 14].every((k) => near(m[k], n[k], tol))) return false;
-  if (![3, 7, 11, 15].every((k) => near(m[k], n[k], NORMAL_TOLERANCE))) return false;
+  const fine = Math.min(tol, NORMAL_TOLERANCE);
+  if (![3, 7, 11, 15].every((k) => near(m[k], n[k], fine))) return false;
   return [0, 4, 8].every((c) => {
     const p = Math.hypot(m[c], m[c + 1], m[c + 2]);
     const q = Math.hypot(n[c], n[c + 1], n[c + 2]);
-    if (!near(p, q, NORMAL_TOLERANCE * Math.max(p, q))) return false;
-    return !(p > 0 && q > 0) || [0, 1, 2].every((k) => near(m[c + k] / p, n[c + k] / q, NORMAL_TOLERANCE));
+    if (!near(p, q, fine * Math.max(p, q))) return false;
+    return !(p > 0 && q > 0) || [0, 1, 2].every((k) => near(m[c + k] / p, n[c + k] / q, fine));
   });
 }
 
@@ -236,6 +245,31 @@ function withEmptySlotsFilled(meshes, fn) {
   }
 }
 
+/**
+ * Runs fn with every mesh's bounding sphere replaced by one that holds every ray's origin, then puts the
+ * spheres back. three culls a ray against a mesh's sphere (the geometry's, through the node's matrix scaled by
+ * the largest column's length) before it looks at the mesh's box, and that is wrong under a sheared matrix
+ * (a parent scaled unevenly over a turned child), where the real extent is larger: a sphere built from the
+ * original's vertices then culls a true hit that the copy's, built from its stored box, does not. Culling is
+ * only a shortcut, and the two sides' spheres are not built alike, so neither side uses one. The exact box
+ * test that follows it, in the mesh's own space, stays.
+ */
+function withoutSphereCulling(meshes, fn) {
+  const saved = new Map();
+  for (const mesh of meshes) {
+    const geometry = mesh.geometry;
+    if (saved.has(geometry)) continue;
+    saved.set(geometry, geometry.boundingSphere);
+    geometry.boundingSphere = EVERYWHERE; // three copies it before it transforms it, so one object is shared
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [geometry, sphere] of saved) geometry.boundingSphere = sphere;
+  }
+}
+const EVERYWHERE = new THREE.Sphere(new THREE.Vector3(), Number.MAX_VALUE);
+
 const drawnHit = (hits) => hits.find((h) => (Array.isArray(h.object.material) ? h.object.material[h.face?.materialIndex ?? 0] : h.object.material) !== EMPTY_SLOT);
 
 /** 64 fixed rays, from directions on a Fibonacci sphere, each aimed at a point of the original's box. */
@@ -250,7 +284,8 @@ function rayMismatches(a, b, box, size, tol) {
   const next = () => (seed = (Math.imul(seed, 1103515245) + 12345) >>> 0) / 2 ** 32;
   let hits = 0;
   let mismatches = 0;
-  withEmptySlotsFilled([...meshesA, ...meshesB], () => {
+  const meshes = [...meshesA, ...meshesB];
+  withEmptySlotsFilled(meshes, () => withoutSphereCulling(meshes, () => {
     for (let i = 0; i < RAYS; i++) {
       const y = 1 - (2 * i + 1) / RAYS;
       const r = Math.sqrt(1 - y * y);
@@ -264,7 +299,7 @@ function rayMismatches(a, b, box, size, tol) {
       hits++;
       if (!hitA || !hitB || ['x', 'y', 'z'].some((k) => !near(hitA.point[k], hitB.point[k], tol))) mismatches++;
     }
-  });
+  }));
   return { hits, mismatches };
 }
 
@@ -289,6 +324,55 @@ export function storedBoundsOff(root, tol) {
   return off;
 }
 
+/**
+ * Two boxes of what `root` holds, in world space: `all`, of every vertex of every geometry (the box three's
+ * Box3#setFromObject makes, to the bit: from each geometry's stored box, or, when `precise`, from every vertex,
+ * as the viewer's own scene would show it), and `drawn`, of the vertices something draws (describe.mjs
+ * drawnVertices) for each kind of drawable. The viewer frames and draws only what is drawn; the stored box of
+ * a geometry with orphans still counts them. The two differ only where a geometry has orphans.
+ */
+export function vertexBoxes(root, precise) {
+  root.updateMatrixWorld(true);
+  const all = new THREE.Box3();
+  const drawn = new THREE.Box3();
+  const box = new THREE.Box3();
+  const point = new THREE.Vector3();
+  root.traverse((o) => {
+    const geometry = o.geometry;
+    if (geometry === undefined) return;
+    const position = geometry.getAttribute('position');
+    const mask = position !== undefined && drawableType(o) ? drawnVertices(o) : null;
+    if (precise && position !== undefined && o.isInstancedMesh !== true) {
+      for (let i = 0; i < position.count; i++) {
+        if (o.isMesh === true) o.getVertexPosition(i, point);
+        else point.fromBufferAttribute(position, i);
+        point.applyMatrix4(o.matrixWorld);
+        all.expandByPoint(point);
+        if (!mask || mask[i]) drawn.expandByPoint(point);
+      }
+      return;
+    }
+    // Conservative, as three does it: an object's own box (an InstancedMesh) or its geometry's, through the node.
+    if (o.boundingBox !== undefined) {
+      if (o.boundingBox === null) o.computeBoundingBox();
+      box.copy(o.boundingBox);
+    } else {
+      if (geometry.boundingBox === null) geometry.computeBoundingBox();
+      box.copy(geometry.boundingBox);
+    }
+    all.union(box.applyMatrix4(o.matrixWorld));
+    if (!mask || o.boundingBox !== undefined) {
+      drawn.union(box);
+      return;
+    }
+    // A geometry with orphans: the box of the vertices drawn, through the node.
+    box.makeEmpty();
+    for (let i = 0; i < position.count; i++) if (mask[i]) box.expandByPoint(point.fromBufferAttribute(position, i));
+    drawn.union(box.applyMatrix4(o.matrixWorld));
+  });
+  return { all, drawn };
+}
+
 /** A number for the line: JSON has no NaN or Infinity, so those are written as text. */
 const shown = (x) => (Number.isFinite(x) ? x : String(x));
 
@@ -298,26 +382,37 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
   const b = copyScene(format, gltf);
   a.updateMatrixWorld(true);
   b.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(a);
-  const size = box.getSize(new THREE.Vector3()).length();
+  // The original's box and size are of the vertices it draws (vertexBoxes): an orphan is in no triangle, and
+  // a merged copy drops it. The tolerances and the rays' aim come from this box.
+  const original = vertexBoxes(a, false);
+  const box = original.drawn;
+  const diagonal = (x) => x.getSize(new THREE.Vector3()).length();
+  const size = diagonal(box);
   // The copy's box from the bounds GLTFLoader stored (what the viewer frames and culls with) and from every
   // vertex: a NaN in either makes it NaN.
-  const diagonal = (box) => box.getSize(new THREE.Vector3()).length();
-  const copyVertices = new THREE.Box3().setFromObject(b, true);
+  const copyBoxes = vertexBoxes(b, true);
+  const copyVertices = copyBoxes.all;
   const copySize = diagonal(new THREE.Box3().setFromObject(b).union(copyVertices));
   const visible = visibleTriangles(a);
   const expected = visible <= maxExactTriangles ? 'exact' : 'merged';
   const mode = info?.mode ?? null;
   const tol = (mode === 'merged' ? MERGED_TOLERANCE : EXACT_TOLERANCE) * size;
-  // The copy's size against the original's. An exact copy keeps the loader's nodes, so its boxes are the
-  // original's, each a mesh's box through its node's matrix (larger than the vertices where a turned part is
-  // curved): the same size. A merged copy's `join` re-expresses the parts it merges in one node's frame, so
-  // a turned curved part's box there is not the original's, larger or smaller (measured: 23.6 against 23.2).
-  // What must agree is the box of the vertices, and each stored box with its own vertices (boundsOff), so
-  // that the box the viewer frames is the true box of what is drawn, through the nodes' (checked) matrices.
-  const copySizeFits = mode === 'merged'
-    ? near(diagonal(copyVertices), diagonal(new THREE.Box3().setFromObject(a, true)), tol)
-    : near(copySize, size, tol);
+  // The copy's size against the original's, in two parts. What is drawn: an exact copy keeps the loader's
+  // nodes, so its boxes are the original's, each a mesh's box through its node's matrix (larger than the
+  // vertices where a turned part is curved): the same size. A merged copy's `join` re-expresses the parts it
+  // merges in one node's frame, where a turned curved part's box is another box (measured: 23.6 against
+  // 23.2), so what must agree is the box of the drawn vertices. And what is held: no vertex of the copy lies
+  // outside the box of the original's vertices, orphans included (an exact copy keeps them, a merged one
+  // drops them), so that a stray vertex, or a box bigger than the original's, cannot pass. Each stored box
+  // being the box of its own vertices is boundsOff, below, so the box the viewer frames is the true box of
+  // what is drawn, through the nodes' (checked) matrices.
+  let copySizeFits;
+  if (mode === 'merged') {
+    const precise = vertexBoxes(a, true);
+    copySizeFits = near(diagonal(copyBoxes.drawn), diagonal(precise.drawn), tol) && diagonal(copyVertices) <= diagonal(precise.all) + tol;
+  } else {
+    copySizeFits = near(diagonal(vertexBoxes(b, false).drawn), size, tol) && diagonal(copyVertices) <= diagonal(original.all) + tol;
+  }
   const normals = format !== 'stl';
   const ia = await drawnItems(a, { normals });
   const ib = await drawnItems(b, { normals });
