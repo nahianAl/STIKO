@@ -5,7 +5,7 @@ import type { UploadItem } from '@/components/ui/UploadProgress';
 import { prepareViewerVariant, shouldOptimize } from '@/lib/model/runOptimize';
 import { isDrawingFilename } from '@/lib/drawingConversion';
 import { cadFormatEnabled } from '@/lib/cadConversion';
-import { isServerCopyFilename } from '@/lib/serverCopy';
+import { wantsServerCopy } from '@/lib/serverCopy';
 import { openUpgradeDialog, readPlanLimit } from '@/lib/planLimitClient';
 import { REQUEST_TIMEOUT_MS } from '@/lib/uploadRetry';
 import { slots, sleep, waitForOnline } from '@/lib/browserTransfer';
@@ -21,7 +21,7 @@ import { deviceDetails, sendClientReports } from '@/lib/sendClientReports';
  * mirrors its rows into React.
  */
 
-function afterRegistered(fileId: string, filename: string) {
+function afterRegistered(fileId: string, filename: string, bytes: number) {
   // DWG/DXF: start the PDF conversion now so it is usually ready before anyone opens the file.
   // Nothing waits on it; the viewer triggers it again if this is lost.
   if (isDrawingFilename(filename)) {
@@ -31,10 +31,11 @@ function afterRegistered(fileId: string, filename: string) {
   if (cadFormatEnabled(filename)) {
     fetch(`/api/files/${fileId}/convert-cad`, { method: 'POST', keepalive: true }).catch(() => {});
   }
-  // STEP / IGES / BREP: start the server's viewing copy now (lib/serverCopy.ts), so it is usually
-  // ready before anyone opens the file. Nothing waits on it; the viewer asks again if this is lost,
-  // and the route answers 503 at once while the switch is off.
-  if (isServerCopyFilename(filename)) {
+  // A server viewing copy (lib/serverCopy.ts): every STEP / IGES / BREP file, and an OBJ, FBX, 3MF, STL,
+  // PLY, DAE, 3DS or Rhino file over 100 MB. Started now so it is usually ready before anyone opens the
+  // file. Nothing waits on it; the viewer asks again if this is lost, and the route answers 503 at once
+  // while the format is switched off.
+  if (wantsServerCopy(filename, bytes)) {
     fetch(`/api/files/${fileId}/server-copy`, { method: 'POST', keepalive: true }).catch(() => {});
   }
 }

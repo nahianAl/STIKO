@@ -755,10 +755,19 @@ export default function PortalPage() {
   const selectedIsPendingCad =
     !!selectedFile && isPendingCad(selectedFile.filename, selectedFile.convertedStorageKey);
 
-  // A STEP / IGES / BREP file over 100 MB with no copy yet: the viewer waits for the server's copy and
-  // shows a message, not a model, so there is nothing to mark up until the copy opens.
+  // Big mesh-family files (OBJ, FBX, … over 100 MB) whose copy is not coming: they open in the browser
+  // after all (lib/serverCopy.ts, noCopyOutcome) when they are up to BROWSER_FALLBACK_MAX_BYTES (the
+  // "200 MB" rule) or their format's copies are switched off; bigger ones show the failure view.
+  // Kept for this visit only.
+  const [browserFallbackIds, setBrowserFallbackIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  // A file over 100 MB with no copy yet (STEP / IGES / BREP, or a mesh-family file not falling back to
+  // the browser): the viewer waits for the server's copy and shows a message, not a model, so there is
+  // nothing to mark up until the copy opens.
   const selectedSkipsBrowser =
-    !!selectedFile && skipsBrowser(selectedFile.filename, selectedFile.fileSize, selectedFile.convertedStorageKey);
+    !!selectedFile &&
+    !browserFallbackIds.has(selectedFile.id) &&
+    skipsBrowser(selectedFile.filename, selectedFile.fileSize, selectedFile.convertedStorageKey);
 
   /**
    * Positive, not exclusion: is the selected file one of the extensions the image viewer opens.
@@ -1049,6 +1058,14 @@ export default function PortalPage() {
     // "Opening file…". A preparer can have released it already (CadPreparer does, while a part
     // converts); for a drawing this is a no-op. Only for the file on screen: a late answer for a
     // file the person has since left must not cover the one they are looking at.
+    if (fileId === currentFileIdRef.current) setViewerReady(false);
+  }, []);
+
+  // A big mesh-family file's copy is not coming and noCopyOutcome allows it: its original opens in the
+  // browser instead. The waiting view already released the page indicator; the original still has to
+  // load, so it returns, only for the file on screen (as in handleDrawingConverted).
+  const handleBrowserFallback = useCallback((fileId: string) => {
+    setBrowserFallbackIds((prev) => (prev.has(fileId) ? prev : new Set(prev).add(fileId)));
     if (fileId === currentFileIdRef.current) setViewerReady(false);
   }, []);
 
@@ -2548,6 +2565,8 @@ export default function PortalPage() {
             onSelectionChange={handleSelectionChange}
             onReady={handleViewerReady}
             onDrawingConverted={handleDrawingConverted}
+            browserFallback={browserFallbackIds.has(selectedFile.id)}
+            onBrowserFallback={handleBrowserFallback}
             partColors={partColors}
             hiddenParts={hiddenParts}
             highlightedPart={hoveredPart}

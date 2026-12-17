@@ -9,38 +9,72 @@ import {
   type ClaimRules,
   type ConversionStatus,
 } from './cadConversion.ts';
-import { MAX_MODEL_BYTES } from './fileFormats.ts';
+import { MAX_MODEL_BYTES, extensionOf } from './fileFormats.ts';
 
 /**
- * Server viewing copies: a STEP, IGES or BREP file gets a GLB made once by the copy worker
- * (copy-worker/, on Modal), stored as its converted_storage_key, so no browser has to convert it
- * on every open. Spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md.
+ * Server viewing copies: a file gets a GLB made once by the copy worker (copy-worker/, on Modal),
+ * stored as its converted_storage_key, so no browser has to convert or parse it on every open.
+ * Two families:
+ *   cad   STEP, IGES, BREP: copied at every size (spec 2026-12-13-step-server-copies-design.md)
+ *   mesh  OBJ, FBX, 3MF, STL, PLY, DAE, 3DS, Rhino: copied only over MAX_MODEL_BYTES, the files a
+ *         browser is never given (spec 2026-12-15-large-mesh-copies-design.md)
  *
  * Every rule lives here, pure, so the start and callback routes, the uploader and the viewer share
  * one definition and `node --test` covers it. Relative imports only (tested by node --test).
  */
 
-export type ServerCopyFormat = OcctFormat;
+/** The formats without a Parts panel, by extension. Rhino's label is "Rhino" (lib/modelLimits.ts). */
+export const MESH_COPY_FORMATS = ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm'] as const;
+export type MeshCopyFormat = (typeof MESH_COPY_FORMATS)[number];
+export type ServerCopyFormat = OcctFormat | MeshCopyFormat;
+export type CopyFamily = 'cad' | 'mesh';
 
-const FORMATS: readonly ServerCopyFormat[] = ['step', 'iges', 'brep'];
+/** Every server-copy format, in the order messages name them. */
+export const SERVER_COPY_FORMAT_ORDER: readonly ServerCopyFormat[] = ['step', 'iges', 'brep', ...MESH_COPY_FORMATS];
 
-/** 'a.stp' → 'step', 'b.igs' → 'iges', 'c.brep' → 'brep'; null for anything else. */
+const MESH_SET: ReadonlySet<string> = new Set(MESH_COPY_FORMATS);
+
+/** 'a.stp' → 'step', 'b.igs' → 'iges', 'c.brep' → 'brep', 'd.OBJ' → 'obj', …; null for anything else. */
 export function serverCopyFormatOf(filename: string): ServerCopyFormat | null {
-  return occtFormatOf(filename);
+  const occt = occtFormatOf(filename);
+  if (occt) return occt;
+  const ext = extensionOf(filename);
+  return MESH_SET.has(ext) ? (ext as MeshCopyFormat) : null;
 }
 
 export function isServerCopyFilename(filename: string): boolean {
   return serverCopyFormatOf(filename) !== null;
 }
 
+export function copyFamilyOf(format: ServerCopyFormat): CopyFamily {
+  return MESH_SET.has(format) ? 'mesh' : 'cad';
+}
+
 /**
- * SERVER_COPY_FORMATS, e.g. 'step,iges,brep': lenient about separators and case. Only the
- * canonical names count; anything else is dropped. Unset or empty is off.
+ * Whether this file gets a server copy at all: every STEP / IGES / BREP file, and a mesh-format file
+ * over MAX_MODEL_BYTES. The one question the viewer, the uploader and the start route ask.
+ */
+export function wantsServerCopy(filename: string, fileSize: number): boolean {
+  const format = serverCopyFormatOf(filename);
+  if (!format) return false;
+  return copyFamilyOf(format) === 'cad' || fileSize > MAX_MODEL_BYTES;
+}
+
+/**
+ * The formats the switch ignores: the worker refuses Rhino (copy-worker/copy_core.py) until its own
+ * route passes its own gate, so a `3dm` in SERVER_COPY_FORMATS would only fail every big Rhino file
+ * and raise the admins' Rhino limit past what the browser's rhino3dm.js can open (~250–300 MiB).
+ */
+const NOT_SWITCHABLE: ReadonlySet<ServerCopyFormat> = new Set<ServerCopyFormat>(['3dm']);
+
+/**
+ * SERVER_COPY_FORMATS, e.g. 'step,iges,brep,obj': lenient about separators and case. Only the
+ * canonical names count; anything else, and `3dm` (NOT_SWITCHABLE), is dropped. Unset or empty is off.
  */
 export function parseServerCopyFormats(value: string | undefined): ServerCopyFormat[] {
   const formats: ServerCopyFormat[] = [];
   for (const part of (value ?? '').toLowerCase().split(/[\s,;|]+/)) {
-    const format = FORMATS.find((f) => f === part);
+    const format = SERVER_COPY_FORMAT_ORDER.find((f) => f === part && !NOT_SWITCHABLE.has(f));
     if (format && !formats.includes(format)) formats.push(format);
   }
   return formats;
@@ -110,10 +144,10 @@ export const COPY_WAIT_LIMIT_MS = 5 * 60_000;
 export const LARGE_COPY_WAIT_LIMIT_MS = 15 * 60_000;
 
 /**
- * A STEP / IGES / BREP file over MAX_MODEL_BYTES with no copy yet: the browser never tries it (only
- * the admins can upload one; spec 2026-12-15-large-cad-uploads-for-admins-design.md), and the viewer
- * waits for the server copy instead. By format alone, whether or not copies are switched on: the
- * browser cannot read SERVER_COPY_FORMATS, and the start route says when no copy is coming.
+ * A server-copy format over MAX_MODEL_BYTES with no copy yet: the browser never tries it (only the
+ * admins can upload one now; older uploads predate the limit), and the viewer waits for the server
+ * copy instead. By format alone, whether or not copies are switched on: the browser cannot read
+ * SERVER_COPY_FORMATS, and the start route says when no copy is coming (see noCopyOutcome).
  */
 export function skipsBrowser(filename: string, fileSize: number, convertedStorageKey: string | null): boolean {
   return isServerCopyFilename(filename) && !convertedStorageKey && fileSize > MAX_MODEL_BYTES;
@@ -133,6 +167,43 @@ export interface CopyStatusBody {
 export function copyExpected(ok: boolean, body: CopyStatusBody | null): boolean {
   if (!ok || !body || body.reason) return false;
   return !!body.convertedStorageKey || body.conversionStatus === 'processing';
+}
+
+/**
+ * The biggest mesh-family file (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS) the viewer opens in the browser
+ * when no server copy is coming: the "200 MB" rule. Counted the way LARGE_MODEL_BYTES counts its
+ * "500 MB" (lib/modelLimits.ts): the promised size plus the tiers' hidden buffer. The planned tiers
+ * accept 100 / 210 / 520 MiB and advertise 100 / 200 / 500 MB, so any file the Standard tier accepts
+ * still falls back to the browser. Measured earlier: about 200 MiB opens in the browser, slowly;
+ * bigger files freeze or crash the tab. It lives here, not in modelLimits.ts, because modelLimits.ts
+ * imports this file (a second import the other way would be a cycle) and only noCopyOutcome uses it.
+ */
+export const BROWSER_FALLBACK_MAX_BYTES = 210 * 1024 * 1024;
+
+/**
+ * For a file the browser skips, when the start route says no copy is coming. 'failed' shows the
+ * failure view. 'browser' opens the original in the browser, as before copies existed.
+ *
+ * A STEP / IGES / BREP file always fails: the browser cannot convert it at this size. A mesh-format
+ * file is decided by what the route said:
+ *   - its copy failed for good (200, status 'failed', no reason): 'failed', at any size;
+ *   - copies switched off for its format (reason 'disabled', the route's 503): 'browser', at any size,
+ *     which is what happened to it before copies existed;
+ *   - any other no-copy answer (reason 'not-configured', 'capped' or 'retry', a refusal without one of
+ *     those, or no answer at all): 'browser' while the file is at most BROWSER_FALLBACK_MAX_BYTES,
+ *     'failed' above it, where the browser would freeze or crash.
+ */
+export function noCopyOutcome(
+  filename: string,
+  fileSize: number,
+  ok: boolean,
+  body: CopyStatusBody | null
+): 'failed' | 'browser' {
+  const format = serverCopyFormatOf(filename);
+  if (!format || copyFamilyOf(format) === 'cad') return 'failed';
+  if (ok && body?.conversionStatus === 'failed' && !body.reason) return 'failed';
+  if (body?.reason === 'disabled') return 'browser';
+  return fileSize <= BROWSER_FALLBACK_MAX_BYTES ? 'browser' : 'failed';
 }
 
 export type CopyPollStep = 'swap' | 'stop' | 'show-failed' | 'show-slow' | 'wait';

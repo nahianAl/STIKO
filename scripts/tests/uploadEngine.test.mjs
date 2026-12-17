@@ -76,6 +76,13 @@ test('a batch lands, every file is registered once, and each file says protocol 
   assert.ok(h.engine.allLanded());
 });
 
+test('afterRegistered gets the file id, name and size', async () => {
+  const calls = [];
+  const h = harness({ env: { afterRegistered: (id, name, bytes) => calls.push([id, name, bytes]) } });
+  assert.equal(await h.engine.start([entry('scan.obj', 2048)], CTX), true);
+  assert.deepEqual(calls, [['f1', 'scan.obj', 2048]]);
+});
+
 // The 2026-12-01 incident: 14 files in, one 100 MB OBJ going nowhere, nothing publishable.
 test('a stuck file can be skipped, and the rest can then be published', async () => {
   const h = harness({ xhr: (x) => (x.url.includes('villa') ? x.progress(1) : x.ok()) });

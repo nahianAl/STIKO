@@ -31,13 +31,14 @@ test('someone on the list gets the large limit for every format with copies swit
   assert.deepEqual(uploadLimitsFor(' ADMIN@example.COM ', LIST, ALL), admin);
 });
 
-test('the large formats follow the copy switch, always in the order STEP, IGES, BREP', () => {
+test('the large formats follow the copy switch, always in the order STEP, IGES, BREP, OBJ, FBX, 3MF, STL, PLY, DAE, 3DS', () => {
   assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, 'brep, STEP').largeModelFormats, ['step', 'brep']);
   assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, 'step').largeModelFormats, ['step']);
+  assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, '3ds dae ply stl 3mf fbx obj brep').largeModelFormats, ['brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
 });
 
 test('with copies switched off, nobody gets the large limit', () => {
-  for (const setting of [undefined, '', 'glb,obj']) {
+  for (const setting of [undefined, '', 'glb,gltf']) {
     assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, setting), DEFAULT_UPLOAD_LIMITS, String(setting));
   }
 });
@@ -141,4 +142,33 @@ test("a failed ask falls back to today's rule and is asked again next time", asy
     await load();
     assert.equal(asks, 2);
   }
+});
+
+test('mesh formats get the large limit only when switched on, and the message names them in order', () => {
+  const MESH = 'step,iges,brep,obj,fbx,3mf,stl,ply,dae,3ds,3dm';
+  const all = uploadLimitsFor('admin@example.com', LIST, MESH);
+  // 3dm in the switch is ignored (the worker refuses Rhino), so Rhino keeps the 100 MB limit.
+  assert.deepEqual(all.largeModelFormats, ['step', 'iges', 'brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
+  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds']) {
+    assert.equal(modelLimitFor(name, all), LARGE_MODEL_BYTES, name);
+  }
+  assert.equal(modelLimitFor('m.3dm', all), MAX_MODEL_BYTES);
+  assert.equal(modelLimitFor('d.glb', all), MAX_MODEL_BYTES);
+  assert.equal(
+    tooLargeMessage(all),
+    'STEP, IGES, BREP, OBJ, FBX, 3MF, STL, PLY, DAE and 3DS files can be up to 500 MB. Other 3D files can be up to 100 MB.'
+  );
+  // Once Rhino is taken, its label comes last.
+  const withRhino = parseUploadLimits({ maxModelBytes: MAX_MODEL_BYTES, largeModelBytes: LARGE_MODEL_BYTES, largeModelFormats: [...all.largeModelFormats, '3dm'] });
+  assert.equal(
+    tooLargeMessage(withRhino),
+    'STEP, IGES, BREP, OBJ, FBX, 3MF, STL, PLY, DAE, 3DS and Rhino files can be up to 500 MB. Other 3D files can be up to 100 MB.'
+  );
+  const some = uploadLimitsFor('admin@example.com', LIST, '3dm stl step');
+  assert.deepEqual(some.largeModelFormats, ['step', 'stl']);
+  assert.equal(tooLargeMessage(some), 'STEP and STL files can be up to 500 MB. Other 3D files can be up to 100 MB.');
+  assert.equal(modelLimitFor('m.obj', some), MAX_MODEL_BYTES);
+  assert.equal(modelLimitFor('m.3dm', some), MAX_MODEL_BYTES);
+  assert.deepEqual(parseUploadLimits({ maxModelBytes: MAX_MODEL_BYTES, largeModelBytes: LARGE_MODEL_BYTES, largeModelFormats: ['3dm', 'obj', 'step'] }).largeModelFormats, ['step', 'obj', '3dm']);
+  assert.equal(tooLargeMessage(uploadLimitsFor('someone@example.com', LIST, MESH)), '3D files can be up to 100 MB.');
 });

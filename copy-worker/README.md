@@ -1,7 +1,9 @@
 # Copy worker
 
-Makes the viewing copy (a GLB) of every STEP, IGES and BREP file, on CPUs, so no browser has to
-convert those files on every open. Spec: `docs/superpowers/specs/2026-12-13-step-server-copies-design.md`.
+Makes the viewing copy (a GLB) of every STEP, IGES and BREP file, and of OBJ, FBX, 3MF, STL, PLY, DAE
+and 3DS files over 100 MiB, on CPUs, so no browser has to convert or parse those files on every open.
+Specs: `docs/superpowers/specs/2026-12-13-step-server-copies-design.md` (CAD) and
+`docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md` (mesh files).
 
 The NVIDIA CAD worker (`cad-worker/`, Modal app `stiko-cad-worker`) is a different app. Deploying this
 one never touches it.
@@ -29,6 +31,18 @@ one never touches it.
 4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
    `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
 
+**Mesh files** (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS; Stiko only sends those over 100 MiB) take one route:
+`mesh/build_mesh.mjs` reads the file with three.js 0.169's own loaders in Node (OBJ, PLY and DAE
+through streaming versions generated from three's code by `mesh/gen/`, and uncoloured 3MF through a
+hand-written streaming reader, `mesh/threemf_stream.mjs`; each builds the same scene), adds only what the viewer adds (STL drops its face normals and is welded; PLY gets
+`computeVertexNormals()`; 3MF is stood upright), and writes the copy in layout v1
+(`lib/model/meshCopy.ts`): the original materials, textures, groups, hidden flags, lights and cameras
+are recorded in extras, and the viewer rebuilds the original's scene from them. Up to 1.5M triangles
+the copy keeps the loader's objects as built; above, it is merged (dedup, flatten, weld, join, reorder).
+Both are compressed losslessly (meshopt, no quantization). Limits: 12 minutes, 24 GiB of Node heap.
+Exit 2 is `unreadable`, exit 3 `no displayable geometry`; anything else (an out-of-memory kill) is
+transient. The log line holds counts only (`copy-worker: mesh copy {...}`).
+
 How failures are handled:
 - **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large, not a valid
   GLB) are reported and final.
@@ -47,16 +61,21 @@ How failures are handled:
 
 | File | What |
 |---|---|
-| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the gate) |
+| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the STEP / IGES / BREP gate), `mesh_gate` + `mesh_fidelity` (the mesh gate) |
 | `copy_core.py` | The job, free of Modal. Download, PUT and callback come from `cad-worker/worker_core.py` |
 | `cad_read.py` | OCP reader mirroring occt-import-js 0.0.23 |
 | `build_glb.mjs` | The browser's converter and the app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
 | `fidelity.mjs` | Compares copies with the browser's own conversion |
+| `mesh/` | The mesh route: `build_mesh.mjs` (the command), `read_mesh.mjs` (file → three's scene), `scene_to_glb.mjs` (scene → copy), the streaming loaders and their generators (`gen/`), and the gate's `compare_copy.mjs` |
 
 The image copies `lib/model/stepToGlb.ts`, `stepWireframe.ts` and `partTree.ts` when the worker is
 deployed, and installs `occt-import-js@0.0.23`. **After changing any of them, or upgrading
 occt-import-js in package.json (change the pin in `app.py` to match), redeploy the worker**, or the
 copies will drift from what browsers make.
+
+The image also copies lib/model/meshCopy.ts, buildEdges.ts and upAxis.ts, and installs three 0.169.0 and
+the glTF Transform packages: redeploy after changing any of them, or after upgrading three in package.json
+(change the pin in app.py to match), or mesh copies will drift from what browsers load.
 
 ## Tests (no Modal)
 
@@ -64,14 +83,21 @@ copies will drift from what browsers make.
 python3 -m venv /tmp/copyw-venv && /tmp/copyw-venv/bin/pip install -r copy-worker/requirements-dev.txt
 /tmp/copyw-venv/bin/python -m pytest -q cad-worker/tests/test_worker_core.py copy-worker/tests
 node --test scripts/tests/copyWorker.test.mjs
+(cd copy-worker && npm ci)          # linkedom, for the mesh tests
+node --test copy-worker/mesh/tests/*.test.mjs
 ```
 
 ## Fidelity gate
 
-Run it before the first release, and again after changing the occt-import-js or OCP pin, `cad_read.py`
-or the app's builder. Also run it after ANY rebuild of the copy image, not only after a pin change: the
-image's `npm install` has no lockfile, so a rebuild can pull different versions of the packages under
-the pinned ones.
+The gate compares copies made on Modal with what a browser makes of the same files. There are two: one
+for STEP, IGES and BREP files (next) and one for mesh files ("Mesh files", below). Run each before its
+formats are first switched on in `SERVER_COPY_FORMATS`, and again after the changes each one lists. Also
+run both after ANY rebuild of the copy image, not only after a pin change: the image's `npm install` has
+no lockfile, so a rebuild can pull different versions of the packages under the pinned ones.
+
+### STEP, IGES and BREP
+
+Run it again after changing the occt-import-js or OCP pin, `cad_read.py` or the app's builder.
 
 1. Put sample STEP, IGES and BREP files flat in one folder. The occt-import-js test files plus the NIST
    reference STEPs were used on 2026-12-13.
@@ -90,6 +116,67 @@ a different part tree blocks release. Bounding-box and triangle differences ther
 8.0 meshing some surfaces differently from the browser's 7.6.1: on 2026-12-13 only
 `conical-surface.step` differed (208 triangles against 286, one face unmeshed).
 
+### Mesh files
+
+Run it before switching any mesh format on in `SERVER_COPY_FORMATS`. Also run it again after changing
+anything under `copy-worker/mesh/`, `lib/model/meshCopy.ts`, the three pin, or the glTF Transform pins.
+The files are synthetic, written by `copy-worker/mesh/gen/` (`make_big.mjs`; for FBX, Blender's
+`blender_fbx.py`: a seed grown by `fbx_tile.py`, and a textured FBX whose images it makes in code). Never
+use customer files. Never use the spike's `gen_mesh.mjs` either: it tiles real exports.
+
+```bash
+G=<scratch folder>
+mkdir -p $G/full
+node copy-worker/mesh/gen/make_big.mjs obj-exact $G/full/exact.obj
+node copy-worker/mesh/gen/make_big.mjs dae-exact $G/full/exact.dae
+node copy-worker/mesh/gen/make_big.mjs 3mf-colour $G/full/colour.3mf
+for k in obj stl ply dae; do node copy-worker/mesh/gen/make_big.mjs $k $G/full/big.$k 300; done
+node copy-worker/mesh/gen/make_big.mjs 3mf $G/full/big.3mf 150
+node copy-worker/mesh/gen/make_big.mjs 3ds $G/full/big.3ds 200
+node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
+cp $G/seed.fbx $G/full/exact.fbx   # the seed itself, 65,536 triangles: an exact FBX copy
+/tmp/copyw-venv/bin/python copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/full/big.fbx 300   # numpy: the venv from "Tests"
+/Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/full/exact.obj $G/full/textured.fbx --textured
+modal run copy-worker/app.py::mesh_fidelity --samples $G/full
+```
+
+That is 12 files (about 2.5 GB, measured 2026-12-16), so 12 lines and the verdict. `exact.obj`,
+`exact.dae`, `exact.fbx` and `textured.fbx` get exact copies; `colour.3mf` (5.6M triangles) and the seven
+`big.*` files merged ones.
+- `exact.fbx` is there for its node transforms, which an OBJ does not have: Blender leaves a turn of
+  about 3.8e-8 rad on its models, which glTF Transform's writer once dropped (`exactNodeTransforms` in
+  `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko itself would never send it, but the gate runs the worker
+  directly.
+- `textured.fbx` (130 MiB, 1,474,560 triangles) is `exact.obj` with five materials per tile: three with
+  images made in code and embedded (about 100 MB of PNG), a fourth using the first one's image again,
+  and a plain colour.
+- `exact.dae` (137 MiB, 1,474,560 triangles) has per-input indices, RGB and RGBA vertex colours, two or
+  three materials per tile, quads, lines, two lights (one turned under a turned parent), and mirrored and
+  turned nodes. Its one node marked hidden is drawn: none of three's seven loaders sets `visible = false`,
+  so hidden objects are checked by the unit tests only.
+- `colour.3mf` (108 MiB, model XML 442 MiB) is coloured and textured under the `m:` prefix, with a
+  component object and mirrored and turned build items. Its XML is under V8's string limit, so three's own
+  loader reads it, through linkedom: the gate's heaviest read. Measured here at 42, 81 and 162 MiB of XML,
+  that takes about 40 MB of heap per MiB, so about 17.5 GiB (the copy's heap is 24 GiB, the comparison's
+  28 GiB), and an estimated 1.5–3.5 minutes per read. Its full size has not run yet: it needs Modal.
+
+The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
+(`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
+Every line's `compare` must end `"ok": true`; a failing one names its failed checks in `"failed"`. A line
+with `"error"` fails: a verdict on the file, or `"crashed"` with the error's class (a crash, an
+out-of-memory kill or a timeout, in the copy, the comparison or Modal). Each line also records how long
+the copy took and how much memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or
+24 GiB is a warning for larger real files. One run costs about $1.50–4 (an estimate: it has not run
+yet). `compare_copy.mjs` documents each check.
+
+Only `big.3mf` may say `"reference":"stream"`, with `"fallback":"size limit (Error ERR_STRING_TOO_LONG)"`:
+its model XML is about 1.2 GB, past V8's ~512 MiB string limit, so three's own loader cannot hold it (as
+a browser cannot) and the worker's streaming reader stands in. That line checks the writer and the
+copy's restore, not the reader against three. Every other line must say `"reference":"three"`. A stand-in
+for any other reason fails its line (`"failed":["reference"]`, with the error's class in `"fallback"`):
+the reader would only be compared with itself.
+
 ## Secret and deploy
 
 - **Modal secret `stiko-copy-worker`.**
@@ -97,10 +184,16 @@ a different part tree blocks release. Bounding-box and triangle differences ther
   - `WORKER_STORAGE_HOSTS=.r2.cloudflarestorage.com`
   - `WORKER_CALLBACK_HOSTS=app.stiko.design`
 - **Deploy** from the repo root: `modal deploy copy-worker/app.py`. The `start` URL is printed.
+  A deploy rebuilds the image, so after every one, rerun the STEP, IGES and BREP gate ("Fidelity gate"
+  above) before relying on it: STEP copies are live, and the image's `npm install` has no lockfile.
 - **Vercel** (Production, server-only, redeploy after changing):
   - `COPY_WORKER_URL`: the `start` URL.
   - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
-  - `SERVER_COPY_FORMATS=step,iges,brep`
+  - `SERVER_COPY_FORMATS=step,iges,brep`. The seven mesh formats (`obj`, `fbx`, `3mf`, `stl`, `ply`,
+    `dae`, `3ds`) are added together once the mesh gate has run on Modal, keeping the STEP formats; a
+    format whose gate line failed stays off. `3dm` (Rhino) is ignored there
+    (`parseServerCopyFormats` in `lib/serverCopy.ts`): the worker refuses it until its own build passes
+    the gate, and lifting that is part of the Rhino route.
   - optional `COPY_MONTHLY_CAP` (default 1000). Start low, for example 150, for the first days (see Cost).
 - Set the Modal workspace spending limit with both apps in mind (see Cost).
 - **If the saved `COPY_WORKER_SECRET` value is gone** (the scratchpad file that held it was cleared), make
@@ -116,8 +209,30 @@ a different part tree blocks release. Bounding-box and triangle differences ther
 ## Rollback
 
 Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. That is enough to stop
-new copies: they stop being started, and the browser goes back to keeping its own. Copies already
-attached keep opening: they are ordinary GLBs at `converted_storage_key`.
+new copies: they stop being started, the browser goes back to keeping its own STEP, IGES and BREP
+conversions, and a big mesh file with no copy opens in the browser. Copies already attached keep opening
+in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh copies are
+not.
+
+A mesh copy opens only in a viewer that has the copy plugin (`meshCopyPlugin` in `lib/model/meshCopy.ts`,
+which `configureCopyLoader` registers for `ModelViewerInner`).
+So never `git revert` the viewer while mesh copies are attached. A Vercel Instant Rollback, or a Promote
+of ANY deployment older than this merge, is the same as reverting the viewer: its GLTFLoader has no
+meshopt decoder, so every attached mesh copy fails to open. Before either, detach the mesh copies with
+the SQL below. If a full revert is unavoidable, first detach them the same way (through the project's
+usual `DATABASE_URL` procedure), so those files open as originals:
+
+```sql
+SELECT count(*) FROM files
+WHERE converted_storage_key = storage_key || '.glb'
+  AND lower(filename) ~ '\.(obj|fbx|3mf|stl|ply|dae|3ds)$';
+
+UPDATE files SET converted_storage_key = NULL, conversion_status = NULL, conversion_job_id = NULL
+WHERE converted_storage_key = storage_key || '.glb'
+  AND lower(filename) ~ '\.(obj|fbx|3mf|stl|ply|dae|3ds)$';
+```
+
+Browser-made variants end in `.optimized.glb` and are left alone.
 
 After a full revert (`git revert` of the merge), also stop the Modal app:
 `modal app stop stiko-copy-worker`.

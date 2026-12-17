@@ -1,0 +1,8 @@
+{
+  "name": "stiko-copy-worker",
+  "private": true,
+  "description": "Local runs of copy-worker/mesh only. three, glTF Transform, meshoptimizer and fflate come from the app's node_modules; the Modal image pins its own copies (copy-worker/app.py).",
+  "dependencies": {
+    "linkedom": "0.18.15"
+  }
+}

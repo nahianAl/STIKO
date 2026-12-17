@@ -7,7 +7,8 @@ import {
   LARGE_COPY_WAIT_LIMIT_MS,
   copyExpected,
   copyPollStep,
-  isServerCopyFilename,
+  noCopyOutcome,
+  wantsServerCopy,
   type CopyStatusBody,
 } from '@/lib/serverCopy';
 
@@ -23,6 +24,8 @@ const expectedByFile = new Map<string, boolean>();
 interface Options {
   fileId: string;
   filename: string;
+  /** Bytes: a mesh-family file wants a copy only over MAX_MODEL_BYTES (wantsServerCopy). */
+  fileSize: number;
   convertedStorageKey: string | null;
   /** The browser's own conversion of this file is on screen. */
   modelShown: boolean;
@@ -30,28 +33,41 @@ interface Options {
   browserFailed: boolean;
   /**
    * The browser never tries this file (skipsBrowser in lib/serverCopy.ts). It counts as failed from
-   * the start: a coming copy is waited for (LARGE_COPY_WAIT_LIMIT_MS before "still preparing"), and
-   * no copy coming shows the failure at once, since nothing else will open it.
+   * the start: a coming copy is waited for (LARGE_COPY_WAIT_LIMIT_MS before "still preparing"). When no
+   * copy is coming, a STEP / IGES / BREP file shows the failure at once, since nothing else will open
+   * it; a mesh-family file goes back to the browser through onNoCopy (noCopyOutcome) when it is at most
+   * BROWSER_FALLBACK_MAX_BYTES (the "200 MB" rule) or its format's copies are switched off, and shows
+   * the failure above that or when its copy failed for good.
    */
   skipBrowser?: boolean;
+  /**
+   * No copy is coming for a file the browser skips, and its original may open in the browser after all
+   * (noCopyOutcome: a mesh-family file up to BROWSER_FALLBACK_MAX_BYTES, or of a format whose copies are
+   * switched off). The parent stops skipping the browser for it. Without this, such a file shows the
+   * failure view.
+   */
+  onNoCopy?: () => void;
   /** The copy exists: the parent records it on the file, and the viewer reopens on it. */
   onCopy: (convertedStorageKey: string) => void;
 }
 
 /**
  * The viewer's side of server copies (spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md,
- * "Viewer"). For a STEP / IGES / BREP file with no copy: start one, then watch it while the browser
- * converts. A copy that lands before the model is on screen, or after the browser failed, goes to
- * onCopy. A model already on screen is never swapped. The decisions are copyExpected and copyPollStep
- * in lib/serverCopy.ts; this is only the fetching and the timers.
+ * "Viewer"). For a file that wants a copy (wantsServerCopy: a STEP / IGES / BREP file, or a mesh-family
+ * file over 100 MiB) with no copy: start one, then watch it while the browser converts, or, for a file
+ * the browser skips, instead of it. A copy that lands before the model is on screen, or after the
+ * browser failed, goes to onCopy. A model already on screen is never swapped. The decisions are
+ * copyExpected and copyPollStep in lib/serverCopy.ts; this is only the fetching and the timers.
  */
 export function useServerCopy({
   fileId,
   filename,
+  fileSize,
   convertedStorageKey,
   modelShown,
   browserFailed,
   skipBrowser = false,
+  onNoCopy,
   onCopy,
 }: Options): ServerCopyView {
   const [state, setState] = useState<{ fileId: string; view: ServerCopyView }>({ fileId, view: 'idle' });
@@ -60,14 +76,20 @@ export function useServerCopy({
   const failed = useRef(browserFailed || skipBrowser);
   const skip = useRef(skipBrowser);
   const copied = useRef(onCopy);
+  const noCopy = useRef(onNoCopy);
+  // Read through a ref like the effect's other values (skip, noCopy), so the copy request depends only on
+  // fileId, filename and candidate.
+  const size = useRef(fileSize);
   useEffect(() => {
+    size.current = fileSize;
     shown.current = modelShown;
     failed.current = browserFailed || skipBrowser;
     skip.current = skipBrowser;
     copied.current = onCopy;
+    noCopy.current = onNoCopy;
   });
 
-  const candidate = isServerCopyFilename(filename) && !convertedStorageKey;
+  const candidate = wantsServerCopy(filename, fileSize) && !convertedStorageKey;
 
   useEffect(() => {
     if (!candidate) return;
@@ -111,9 +133,11 @@ export function useServerCopy({
       // that crashed, and the route is idempotent. Everything else keeps the per-tab answer.
       let expected = skip.current ? undefined : expectedByFile.get(fileId);
       let first: CopyStatusBody | null = null;
+      let ok = false;
       if (expected === undefined) {
         try {
           const res = await fetch(`/api/files/${fileId}/server-copy`, { method: 'POST' });
+          ok = res.ok;
           first = (await res.json().catch(() => null)) as CopyStatusBody | null;
           expected = copyExpected(res.ok, first);
           if (res.ok) expectedByFile.set(fileId, expected);
@@ -123,8 +147,13 @@ export function useServerCopy({
       }
       if (cancelled) return;
       if (!expected) {
-        // No copy is coming. The browser may still be trying; for a file it skips, nothing is.
-        if (skip.current) show('failed');
+        // No copy is coming. The browser may still be trying. For a file it skips, a mesh-family file
+        // opens in the browser after all when noCopyOutcome allows it (up to BROWSER_FALLBACK_MAX_BYTES,
+        // or its format's copies are switched off); anything else shows the failure.
+        if (skip.current) {
+          if (noCopyOutcome(filename, size.current, ok, first) === 'browser' && noCopy.current) noCopy.current();
+          else show('failed');
+        }
         return;
       }
       if (first && settle(first)) return;
@@ -136,7 +165,7 @@ export function useServerCopy({
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [fileId, candidate]);
+  }, [fileId, filename, candidate]);
 
   return candidate && state.fileId === fileId ? state.view : 'idle';
 }

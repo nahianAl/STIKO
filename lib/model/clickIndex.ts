@@ -166,26 +166,71 @@ function floatPositions(attribute: PositionAttribute, from: number, to: number):
   return out;
 }
 
-function copyIndex(array: unknown, from: number, to: number): IndexArray {
-  if (array instanceof Uint32Array || array instanceof Uint16Array || array instanceof Uint8Array) {
-    return array.slice(from, to);
-  }
-  return Uint32Array.from(sub<ArrayLike<number>>(array, from, to));
-}
-
 /**
- * What the worker needs for one chunk, as private copies it may take (transferred, never shared):
- * all positions plus the chunk's index entries for indexed geometry; only the chunk's vertices for
- * triangle soup. Triangle numbering matches chunkView's, so the BVH built from this fits the view.
+ * What the worker needs for one chunk, as private copies it may take (transferred, never shared).
+ * Indexed geometry: only the vertices this chunk's triangles use, each once, numbered in order of
+ * first use, and the chunk's index renumbered to them. Triangle order is unchanged, so the BVH's
+ * chunk-local triangle numbers and bounds are exactly those of a build given every vertex (tested),
+ * and chunkView's numbering still fits. Before 2b-B every chunk carried ALL the mesh's positions:
+ * ten 1M-triangle chunks of a 10M-triangle scan copied the whole array ten times.
+ * An index entry that is not a vertex (past the positions) reads as NaN in three, which then never
+ * hits that triangle. Such a triangle keeps its number but is left as one point (all three corners on
+ * local vertex 0), so it adds no vertex and no area: the BVH never proposes it either.
+ * Triangle soup: only the chunk's own vertices, as before.
  */
 export function chunkSource(geometry: THREE.BufferGeometry, range: TriangleRange): ChunkSource {
   const position = geometry.getAttribute('position') as PositionAttribute;
   const from = range.start * 3;
   const to = (range.start + range.count) * 3;
-  if (geometry.index) {
-    return { positions: floatPositions(position, 0, position.count), index: copyIndex(geometry.index.array, from, to) };
+  if (!geometry.index) return { positions: floatPositions(position, from, to), index: null };
+  return compactChunk(position, geometry.index.array as ArrayLike<number>, from, to);
+}
+
+/** The chunk [from, to) of `source` (index entries) over its own vertices. See chunkSource. */
+function compactChunk(position: PositionAttribute, source: ArrayLike<number>, from: number, to: number): ChunkSource {
+  // local number + 1 per original vertex; 0 = not used by this chunk. Freed when this returns.
+  const local = new Uint32Array(position.count);
+  const index = new Uint32Array(to - from); // a skipped triangle stays (0, 0, 0)
+  let used = 0;
+  let skipped = false;
+  for (let i = from; i < to; i += 3) {
+    // local[v] is undefined for anything but a vertex number below position.count.
+    if (local[source[i]] === undefined || local[source[i + 1]] === undefined || local[source[i + 2]] === undefined) {
+      skipped = true;
+      continue;
+    }
+    for (let k = i; k < i + 3; k++) {
+      const v = source[k];
+      let n = local[v];
+      if (n === 0) n = local[v] = ++used;
+      index[k - from] = n - 1;
+    }
   }
-  return { positions: floatPositions(position, from, to), index: null };
+  // A chunk whose every triangle is skipped still needs the vertex 0 its points sit on.
+  const positions = new Float32Array((used === 0 && skipped ? 1 : used) * 3);
+  const plain = position as THREE.BufferAttribute;
+  const direct =
+    !(position as THREE.InterleavedBufferAttribute).isInterleavedBufferAttribute &&
+    plain.array instanceof Float32Array &&
+    plain.itemSize === 3 &&
+    !plain.normalized;
+  for (let i = from; i < to; i++) {
+    const v = source[i];
+    const n = local[v];
+    if (!n) continue; // a corner only a skipped triangle has
+    const o = (n - 1) * 3;
+    if (direct) {
+      const a = plain.array as Float32Array;
+      positions[o] = a[v * 3];
+      positions[o + 1] = a[v * 3 + 1];
+      positions[o + 2] = a[v * 3 + 2];
+    } else {
+      positions[o] = position.getX(v);
+      positions[o + 1] = position.getY(v);
+      positions[o + 2] = position.getZ(v);
+    }
+  }
+  return { positions, index };
 }
 
 /** Each candidate geometry under `target` once (a geometry can be shared by many meshes). */
