@@ -51,7 +51,8 @@ Controller (from reading the code, 2026-12-18):
    uploaded before the 100 MB limit (2026-12-01) may carry pins, measurements and calibrations made on the
    original, so the copy keeps the original's centring box exactly as mesh copies do (`keepCentringBox`):
    weld and join drop orphan vertices, which could otherwise move the centre and the pins with it.
-8. `KHR_mesh_quantization` is copied (three reads it with no decoder); every other required extension but
+8. `KHR_mesh_quantization` is copied (three reads it with no decoder): the worker dequantizes it while reading,
+   because `optimizeGlb` keeps no required extension. Every other required extension but
    `EXT_meshopt_compression` is refused. (Added 2026-12-18 while planning.)
 
 ## What users see
