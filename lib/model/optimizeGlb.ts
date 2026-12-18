@@ -206,9 +206,10 @@ export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: 
   // This is the ONLY "does this node carry geometry" helper in the file. It used to have a
   // byte-identical twin (`carriesGeometry`) backing the old namesAnything discriminator —
   // two copies whose *agreement* was the load-bearing invariant of the two-mode design, which
-  // made that agreement incidental rather than structural. The discriminator is now
-  // `before.parts < 2` (parts are counted directly, post-stamping), so there is exactly one
-  // definition of "carries geometry" left, and nothing can drift out of sync with it.
+  // made that agreement incidental rather than structural. The discriminator is now the part
+  // count (`before.parts < 2`, or more parts than `partsLine`; counted directly, post-stamping),
+  // so there is exactly one definition of "carries geometry" left, and nothing can drift out of
+  // sync with it.
   const carriesGeometry = (node: Node): boolean =>
     node.getMesh() !== null || node.listChildren().some(carriesGeometry);
 
@@ -314,15 +315,17 @@ export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: 
     // that names nothing (or names only a single ancestor with no sibling parts) gets exactly
     // the optimization it always got, the viewer reports no parts, and the panel says so. This
     // is also the path the 7,995-primitive Rhino reference file takes when its objects are
-    // unnamed, so its 26-draw-call result is preserved.
+    // unnamed, so its 26-draw-call result is preserved. A file over the part line comes out the
+    // same way, with no parts; its server copy records how many it dropped (stikoParts,
+    // lib/model/glbCopy.ts), and its Parts panel shows a note saying there are too many to list.
     //
     // Clear every PART_MARKER first. join() below merges each same-material group into the
-    // group's FIRST node and keeps THAT node's extras — so if the lone stamped node from above
-    // happens to land as a merge destination, its marker survives into a file this branch has
-    // already decided (via before.parts < 2) has no parts to protect, and the surviving node
-    // now also silently contains the geometry of everything merged into it. There is nothing
-    // downstream of this mode that can still need the marker, since the whole point of taking
-    // this branch is that there is nothing to differentiate.
+    // group's FIRST node and keeps THAT node's extras — so if a stamped node from above happens
+    // to land as a merge destination, its marker survives into a file this branch has already
+    // decided (via before.parts < 2, or more parts than partsLine) keeps no parts, and the
+    // surviving node now also silently contains the geometry of everything merged into it.
+    // There is nothing downstream of this mode that can still need a marker, since the whole
+    // point of taking this branch is that no part is kept apart.
     doc.getRoot().listNodes().forEach((node) => {
       const extras = node.getExtras();
       if (extras[PART_MARKER] === undefined) return;
@@ -411,9 +414,10 @@ export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: 
   // Belt-and-braces, in case some future primitive shape still tempts join() into a restart
   // merge despite the normalisation above: refuse to hand back a document that requires an
   // extension three.js cannot read, rather than silently store one the viewer would render
-  // wrong. optimizeGlb is only ever called from runOptimize, which treats any throw as
-  // "upload the original" — so this can only make a file fall back to unoptimized, never
-  // corrupt what gets stored.
+  // wrong. In the browser optimizeGlb is called from runOptimize, which treats any throw as
+  // "upload the original"; on the copy worker (copy-worker/gltf/gltf_copy.mjs) a throw is a
+  // failed copy, which build_gltf.mjs reports with exit 1 and the worker retries — so this can
+  // only make a file fall back to unoptimized or uncopied, never corrupt what gets stored.
   const requiredExtensions = doc.getRoot().listExtensionsRequired();
   if (requiredExtensions.length > 0) {
     throw new Error(
