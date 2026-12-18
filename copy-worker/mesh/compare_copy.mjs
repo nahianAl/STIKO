@@ -61,7 +61,7 @@ import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from './read_mesh.mjs';
 import { MODEL_PART } from './threemf_stream.mjs';
-import { zipEntrySizes } from './zip_directory.mjs';
+import { ZipFormatError, zipEntrySizes } from './zip_directory.mjs';
 import { loadCopy } from './load_copy.mjs';
 import { drawableCount, visibleTriangles } from './scene_to_glb.mjs';
 import { NORMAL_TOLERANCE, drawableType, drawnItems, drawnVertices, near, orderedMismatches, sceneSummary, segmentItems, unmatchedItems } from './describe.mjs';
@@ -82,14 +82,16 @@ export const MODEL_XML_LIMIT = 160 * MIB;
 /**
  * The model XML a 3MF holds once inflated, every model part's, from its zip's central directory; null when
  * the directory does not give it (no zip, a ZIP64 directory, or a model part's size left to a ZIP64 field).
- * Unknown counts as over the limit: three's loader could not hold a model that size anyway.
+ * Unknown counts as over the limit: three's loader could not hold a model that size anyway. A file that cannot
+ * be read at all (no such file, no permission) throws: it is no "unknown size".
  */
 export function modelXmlBytes(path) {
   let entries;
   try {
     entries = zipEntrySizes(path).filter((entry) => MODEL_PART.test(entry.name));
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof ZipFormatError) return null; // only a file the directory cannot describe is "size unknown"
+    throw error; // a failed read, or a bug, is not: a stand-in for any other reason must fail the line, not pass it
   }
   return entries.some((entry) => entry.size === null) ? null : entries.reduce((sum, entry) => sum + entry.size, 0);
 }

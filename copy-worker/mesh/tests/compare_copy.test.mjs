@@ -731,6 +731,11 @@ test('the reference: a 3MF whose model XML is over the limit is read by the stre
   writeFileSync(notZip, 'not a zip');
   assert.equal(modelXmlBytes(notZip), null);
   await assert.rejects(referenceScene('3mf', notZip));
+  // Only a file the directory cannot describe is "size unknown". A read that fails (here: no such file) is no
+  // reason for a stand-in: the line would compare the reader with itself and still pass.
+  const missing = join(dir, 'missing.3mf');
+  assert.throws(() => modelXmlBytes(missing), { code: 'ENOENT' });
+  await assert.rejects(referenceScene('3mf', missing), { code: 'ENOENT' });
 });
 
 function slotted(empty) {

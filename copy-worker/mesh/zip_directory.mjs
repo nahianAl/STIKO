@@ -3,6 +3,13 @@
 // it ends in a fatal V8 error, which nothing can catch.
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 
+/**
+ * A file the central directory cannot describe: not a zip, or a ZIP64 directory (which is not read). The only
+ * errors zipEntrySizes raises about a file's format; any other (no such file, no permission, an I/O error) is
+ * the read's own, so a caller can tell a bad file from a failed read.
+ */
+export class ZipFormatError extends Error {}
+
 const END = 0x06054b50; // end of central directory record
 const ENTRY = 0x02014b50; // central directory file header
 
@@ -14,7 +21,7 @@ function readAt(fd, position, length) {
 /**
  * [{ name, size }] for each entry, in the directory's order; size is the uncompressed size, or null where the
  * directory leaves it to a ZIP64 field (0xFFFFFFFF: an entry of 4 GiB or more, or a writer that always uses
- * one). ZIP64 is not read: a ZIP64 directory throws, as does a file that is not a zip.
+ * one). ZIP64 is not read: a ZIP64 directory throws a ZipFormatError, as does a file that is not a zip.
  */
 export function zipEntrySizes(path) {
   const fd = openSync(path, 'r');
@@ -29,15 +36,15 @@ export function zipEntrySizes(path) {
         break;
       }
     }
-    if (end < 0) throw new Error('not a zip');
+    if (end < 0) throw new ZipFormatError('not a zip');
     const count = tail.readUInt16LE(end + 10);
     const size = tail.readUInt32LE(end + 12);
     const offset = tail.readUInt32LE(end + 16);
-    if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) throw new Error('a ZIP64 directory');
+    if (count === 0xffff || size === 0xffffffff || offset === 0xffffffff) throw new ZipFormatError('a ZIP64 directory');
     const dir = readAt(fd, offset, size);
     const entries = [];
     for (let p = 0, k = 0; k < count; k++) {
-      if (p + 46 > dir.length || dir.readUInt32LE(p) !== ENTRY) throw new Error('not a zip');
+      if (p + 46 > dir.length || dir.readUInt32LE(p) !== ENTRY) throw new ZipFormatError('not a zip');
       const flags = dir.readUInt16LE(p + 8);
       const nameLength = dir.readUInt16LE(p + 28);
       const name = dir.subarray(p + 46, p + 46 + nameLength);
