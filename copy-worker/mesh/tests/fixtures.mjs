@@ -171,6 +171,27 @@ export function model3mf(colored) {
 </model>`;
 }
 
+/**
+ * A 3MF model of rings, one object each, the k-th's build item moving it 12 × k along x, after `resources`
+ * (XML; '' for none). objects: [{ attrs, props }]: attrs, the object's own extra attributes (' pid="7"');
+ * props(a, b, c, i), the extra attributes of its i-th triangle, whose corners are a, b and c. Each object is
+ * named 'secret-part-name-<its id>'. The materials namespace is declared under the m: prefix.
+ */
+export function ringsModel(resources, objects) {
+  const { v, f } = ring();
+  const vertices = v.map(([x, y, z]) => `<vertex x="${x}" y="${y}" z="${z}"/>`).join('');
+  const object = ({ attrs = '', props = () => '' }, k) => `<object id="${k + 1}" type="model" name="secret-part-name-${k + 1}"${attrs}><mesh>`
+    + `<vertices>${vertices}</vertices><triangles>${f.map(([a, b, c], i) => `<triangle v1="${a}" v2="${b}" v3="${c}"${props(a, b, c, i)}/>`).join('')}</triangles></mesh></object>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">
+  <resources>
+    ${resources}
+    ${objects.map(object).join('\n    ')}
+  </resources>
+  <build>${objects.map((_, k) => `<item objectid="${k + 1}" transform="1 0 0 0 1 0 0 0 1 ${12 * k} 0 0"/>`).join('')}</build>
+</model>`;
+}
+
 const CONTENT_TYPES_3MF = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>';
 const RELS_3MF = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 

@@ -13,11 +13,11 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from '../read_mesh.mjs';
-import { read3mf } from '../threemf_stream.mjs';
+import { MAX_PIDS, read3mf } from '../threemf_stream.mjs';
 import { expandedPositions, sceneSummary, textureBytes } from '../describe.mjs';
 import * as fixtures from './fixtures.mjs';
 
-console.warn = console.info = console.debug = () => {}; // the loaders' own chatter
+console.warn = console.info = console.debug = console.error = () => {}; // the loaders' own chatter (ThreeMFLoader logs "Unsupported resource type." for each group it skips)
 const files = {};
 let dir;
 before(() => {
@@ -47,6 +47,56 @@ async function same(ours, three) {
   assert.ok(drawn(a) > 0, 'the fixture has something to draw');
   assert.deepEqual(a, await sceneSummary(three));
 }
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0)); // images arrive a task later (three_env)
+
+/** For each mesh, in traversal order: its material and its map, numbered by first use. A copy shares what the loader shares. */
+function sharing(root) {
+  const materials = new Map();
+  const textures = new Map();
+  const number = (seen, x) => {
+    if (!seen.has(x)) seen.set(x, seen.size);
+    return seen.get(x);
+  };
+  const out = [];
+  root.traverse((o) => {
+    if (o.isMesh) out.push([number(materials, o.material), o.material.map ? number(textures, o.material.map) : null]);
+  });
+  return out;
+}
+
+/**
+ * Writes the 3MF and checks that the streaming reader covers it and builds what ThreeMFLoader builds (as a
+ * browser runs it: elements by local name), sharing included. Returns the streamed root.
+ */
+async function streamsAsThree(name, data) {
+  const path = join(dir, name);
+  writeFileSync(path, data);
+  const streamed = read3mf(path);
+  assert.ok(streamed.root, `the streaming reader covers ${name}: ${streamed.unsupported}`);
+  const three = withLocalNames(() => new ThreeMFLoader().parse(bytes(path)));
+  await tick();
+  await same(streamed.root, three);
+  assert.deepEqual(sharing(streamed.root), sharing(three), `${name}: the same materials and textures shared`);
+  return streamed.root;
+}
+
+/** Writes the 3MF and checks that the streaming reader declines it, for this reason. Returns its path. */
+function declines(name, data, reason) {
+  const path = join(dir, name);
+  writeFileSync(path, data);
+  const streamed = read3mf(path);
+  assert.equal(streamed.root, null, name);
+  assert.ok(streamed.unsupported.includes(reason), `${name}: ${streamed.unsupported}`);
+  return path;
+}
+
+/** The meshes under root, in traversal order. */
+const meshesOf = (root) => {
+  const out = [];
+  root.traverse((o) => { if (o.isMesh) out.push(o); });
+  return out;
+};
 
 test('OBJ: the streaming reader builds what OBJLoader builds', async () => {
   const r = await readMesh(files['a.obj'], 'obj');
@@ -198,6 +248,55 @@ test('3MF: a transform written with tabs and line ends reads as a browser reads 
   assert.ok(streamed.root, 'the streaming reader covers this file');
   assert.deepEqual(await sceneSummary(streamed.root), expected, 'the stream');
   assert.deepEqual(await sceneSummary(withLocalNames(() => new ThreeMFLoader().parse(bytes(path)))), expected, 'three’s loader through linkedom');
+});
+
+test('3MF: triangles grouped by resource as ThreeMFLoader groups them: an unknown pid makes no mesh; a default group draws ALL the object\'s triangles', async () => {
+  const model = fixtures.ringsModel('', [
+    { props: (a, b, c, i) => (i < 12 ? ' pid="5"' : '') }, // groups '5' (no such resource) and 'default'
+    { attrs: ' pid="5"', props: (a, b, c, i) => (i % 2 ? ' pid="default"' : '') }, // '5', and 'default' by name
+    { attrs: ' pid="5"' }, // '5' only: an empty group
+    { props: (a, b, c, i) => ` p1="${i}" x:other="1"` }, // a p1 with no resource; another attribute
+    { attrs: ' pid="" pindex=""', props: (a, b, c, i) => (i % 4 ? '' : ' pid=""') }, // empty means none
+  ]);
+  const root = await streamsAsThree('groups.3mf', fixtures.threeMfPackage(model));
+  assert.deepEqual(meshesOf(root).map((m) => [m.name, m.geometry.index.count, m.material.name]), [
+    ['secret-part-name-1', 144, '__DEFAULT'], // all 48 triangles, not just the 36 without a pid
+    ['secret-part-name-2', 144, '__DEFAULT'],
+    ['secret-part-name-4', 144, '__DEFAULT'],
+    ['secret-part-name-5', 144, '__DEFAULT'],
+  ]);
+  assert.equal(root.children[2].children.length, 0, 'the object whose only resource is unknown is an empty group');
+});
+
+test('3MF: an object whose mesh has no triangles is an empty group, as in ThreeMFLoader', async () => {
+  const model = fixtures.model3mf()
+    .replace('<object id="2"', '<object id="3" type="model" name="bare"><mesh><vertices><vertex x="0" y="0" z="0"/></vertices><triangles></triangles></mesh></object><object id="2"')
+    .replace('<item objectid="1"/>', '<item objectid="1"/><item objectid="3"/>');
+  const root = await streamsAsThree('bare.3mf', fixtures.threeMfPackage(model));
+  assert.equal(root.children[2].name, 'bare');
+  assert.equal(root.children[2].children.length, 0);
+});
+
+test(`3MF: up to ${MAX_PIDS} distinct pids stream; one more and the reader declines`, async () => {
+  // One ring to draw, and an object (not in the build: every object is still read and built) whose n
+  // triangles each name a pid of their own, none of them a resource.
+  const many = (n) => fixtures.ringsModel('', [{}]).replace('</resources>', '<object id="9" type="model"><mesh><vertices>'
+    + '<vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices><triangles>'
+    + Array.from({ length: n }, (_, i) => `<triangle v1="0" v2="1" v3="2" pid="p${i}"/>`).join('')
+    + '</triangles></mesh></object></resources>');
+  await streamsAsThree('pids-max.3mf', fixtures.threeMfPackage(many(MAX_PIDS)));
+  declines('pids-over.3mf', fixtures.threeMfPackage(many(MAX_PIDS + 1)), `more than ${MAX_PIDS} distinct pids`);
+});
+
+test('3MF: a pid that names a built-in property (constructor, __proto__) is declined: ThreeMFLoader throws on it', async () => {
+  for (const [name, model] of [
+    ['pid-constructor.3mf', fixtures.ringsModel('', [{ props: () => ' pid="constructor"' }])],
+    ['pid-proto.3mf', fixtures.ringsModel('', [{ attrs: ' pid="__proto__"' }])],
+  ]) {
+    const path = declines(name, fixtures.threeMfPackage(model), 'a resource name that is also a built-in property name');
+    assert.throws(() => withLocalNames(() => new ThreeMFLoader().parse(bytes(path))), name);
+    await assert.rejects(readMesh(path, '3mf'), name);
+  }
 });
 
 test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {

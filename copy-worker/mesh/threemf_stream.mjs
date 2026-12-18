@@ -1,14 +1,15 @@
 // Streaming 3MF reader that builds the SAME three.js tree as three's ThreeMFLoader (r169) for the
 // cases it covers, without a DOM: the model XML of a 1 GB 3MF is ~5 GB once inflated, which no
-// DOMParser (browser or linkedom) can hold. The zip entry is inflated in chunks and scanned tag by tag.
+// DOMParser (browser or linkedom) can hold. The zip entry is inflated in chunks and scanned tag by tag;
+// threemf_build.mjs then builds the scene from what was read, through the loader's own steps.
 //
-// Covered, exactly as ThreeMFLoader does them: objects with meshes (buildDefaultMesh: indexed,
-// MeshPhongMaterial { name '__DEFAULT', white, flatShading }), object names, components with
-// transforms (buildComposite), build items with transforms (build). Anything ThreeMFLoader would
-// colour or texture (pid / p1 / basematerials / colorgroup / texture2dgroup) is reported as
-// unsupported rather than guessed at: the prototype refuses instead of changing the look. So is a
-// package or model that ThreeMFLoader would not read this way (no relationships, no model part, no
-// build, ...): read_mesh.mjs then hands the file to ThreeMFLoader, which reads it or rejects it.
+// Covered, exactly as ThreeMFLoader does them: objects with meshes, object names, components with
+// transforms (buildComposite), build items with transforms (build), and an object's triangles grouped by
+// resource (a triangle's pid, else its object's, else 'default': analyzeObject), each group making the
+// loader's meshes. The materials elements not read here yet are reported as unsupported (the
+// `unsupported.add(name)` case below), as is a package or model that ThreeMFLoader would not read this way
+// (no relationships, no model part, no build, ...) or would throw on: read_mesh.mjs then hands the file to
+// ThreeMFLoader, which reads it or rejects it.
 //
 // Elements are matched by local name (<m:colorgroup> is a colorgroup), as a browser's querySelectorAll
 // matches them for ThreeMFLoader. Attributes are read as getAttribute returns them: in either quote
@@ -16,17 +17,44 @@
 // not entity-decoded; their tabs and line ends read as spaces, as a browser's parser hands them over
 // (normalizeAttributeValue). A vertex or triangle outside a mesh (a slice stack's, an extension's) is
 // ignored, as ThreeMFLoader, which reads only a mesh's 'vertices vertex' and 'triangles triangle', ignores it.
+//
+// Memory: a triangle's data goes into typed arrays that grow (Grow): its vertex indices, its p1–p3 with
+// a flag for each one present, and its pid as a place in a table of the distinct pid strings (at most
+// MAX_PIDS of them). Nothing is ever kept as one JS object or Map entry per triangle or per vertex.
 import { openSync, readSync, closeSync } from 'node:fs';
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import { THREE, normalizeAttributeValue } from './three_env.mjs';
+import { buildScene } from './threemf_build.mjs';
 
+/** More distinct pid strings than this in one file, and the reader declines it: the table stays small. */
+export const MAX_PIDS = 65536;
+
+/** A typed array that grows. Places never set read as 0. */
 class Grow {
   constructor(T) { this.T = T; this.a = new T(1 << 16); this.n = 0; }
+  room(n) {
+    if (n <= this.a.length) return;
+    let size = this.a.length * 2;
+    while (size < n) size *= 2;
+    const b = new this.T(size);
+    b.set(this.a);
+    this.a = b;
+  }
   push3(x, y, z) {
-    if (this.n + 3 > this.a.length) { const b = new this.T(this.a.length * 2); b.set(this.a); this.a = b; }
+    this.room(this.n + 3);
     this.a[this.n++] = x; this.a[this.n++] = y; this.a[this.n++] = z;
   }
-  done() { return this.a.slice(0, this.n); }
+  /** a[i] = x; the places skipped to reach i stay 0. */
+  set(i, x) {
+    this.room(i + 1);
+    this.a[i] = x;
+    if (i >= this.n) this.n = i + 1;
+  }
+  /** The first `length` values, 0 past the last one set. */
+  done(length = this.n) {
+    this.room(length);
+    return this.a.slice(0, length);
+  }
 }
 
 function parseTransform(transform) {
@@ -132,16 +160,50 @@ function closer(text, token, from) {
 }
 
 export function read3mf(path) {
-  const objects = new Map(); // id -> { id, name, mesh: {vertices, triangles}, components, hasComponents }
+  const objects = new Map(); // id -> { id, name, pid, pindex, mesh, components, hasComponents }
   const build = [];
   const unsupported = new Set();
-  let cur = null, verts = null, tris = null, inBuild = false;
+  let cur = null, inBuild = false;
+  // The mesh being read: vertices, triangles' v1 v2 v3, and (made at the first triangle that needs them)
+  // their p1–p3 flags and values and their pids.
+  let verts = null, tris = null, flags = null, props = null, tpids = null;
   const seen = { model: 0, resources: 0, build: 0 };
+
+  // Each distinct pid string, triangles' and objects', once: a triangle keeps its place here.
+  const pids = [];
+  const pidPlace = new Map();
+  const pidOf = (pid) => {
+    let k = pidPlace.get(pid);
+    if (k === undefined) {
+      // ThreeMFLoader looks a pid up in plain objects, where 'constructor' or '__proto__' finds a built-in.
+      if (pid in Object.prototype) unsupported.add('a resource name that is also a built-in property name');
+      if (pids.length === MAX_PIDS) {
+        unsupported.add(`more than ${MAX_PIDS} distinct pids`);
+        return 0; // the file is declined: nothing is built from this
+      }
+      k = pids.length;
+      pids.push(pid);
+      pidPlace.set(pid, k);
+    }
+    return k;
+  };
 
   const tags = new TagScanner((name, close) => {
     if (close) {
-      if (name === 'mesh' && cur && verts) { cur.mesh = { vertices: verts.done(), triangles: new Uint32Array(tris.done()) }; verts = tris = null; }
-      else if (name === 'object') cur = null;
+      if (name === 'mesh' && cur && verts) {
+        const raw = tris.done();
+        const count = raw.length / 3;
+        cur.mesh = {
+          vertices: verts.done(),
+          // the loader's Uint32Array of every v1 v2 v3; kept as read where one is no uint32 (NaN, negative,
+          // too big), as the coloured, textured and material meshes read the parseInt value itself
+          triangles: raw.every((v) => v === v >>> 0) ? new Uint32Array(raw) : raw,
+          flags: flags && flags.done(count),
+          props: props && props.done(3 * count),
+          pids: tpids && tpids.done(count),
+        };
+        verts = tris = flags = props = tpids = null;
+      } else if (name === 'object') cur = null;
       else if (name === 'build') inBuild = false;
       return;
     }
@@ -153,25 +215,43 @@ export function read3mf(path) {
         break;
       case 'triangle': {
         if (!tris) break; // outside a mesh
-        let v1, v2, v3;
+        // parseMeshNode: v1–v3 always parseInt; p1–p3 parseInt and pid as text, only when not empty ('' is
+        // falsy); a p that parses to NaN is present, and stays NaN.
+        let v1, v2, v3, p1, p2, p3, pid;
+        let has = 0;
         for (let k = 0; k < tags.count; k++) {
           const key = tags.keys[k];
-          if (key === 'v1') v1 = parseInt(tags.values[k], 10);
-          else if (key === 'v2') v2 = parseInt(tags.values[k], 10);
-          else if (key === 'v3') v3 = parseInt(tags.values[k], 10);
-          else unsupported.add('per-triangle properties (pid/p1)');
+          const value = tags.values[k];
+          if (key === 'v1') v1 = parseInt(value, 10);
+          else if (key === 'v2') v2 = parseInt(value, 10);
+          else if (key === 'v3') v3 = parseInt(value, 10);
+          else if (value === '') continue;
+          else if (key === 'p1') { p1 = parseInt(value, 10); has |= 1; }
+          else if (key === 'p2') { p2 = parseInt(value, 10); has |= 2; }
+          else if (key === 'p3') { p3 = parseInt(value, 10); has |= 4; }
+          else if (key === 'pid') pid = value;
         }
+        const t = tris.n / 3;
         tris.push3(v1, v2, v3);
+        if (has) {
+          (flags ??= new Grow(Uint8Array)).set(t, has);
+          props ??= new Grow(Float64Array);
+          props.set(3 * t, p1);
+          props.set(3 * t + 1, p2);
+          props.set(3 * t + 2, p3);
+        }
+        if (pid !== undefined) (tpids ??= new Grow(Int32Array)).set(t, pidOf(pid) + 1);
         break;
       }
       case 'object': {
-        if (tags.get('pid') !== undefined) unsupported.add('object pid (materials/colours)');
         const id = tags.get('id');
-        cur = { id, name: tags.get('name'), components: [], hasComponents: false };
+        const pid = tags.get('pid');
+        // parseObjectNode keeps pid and pindex as text, only when not empty
+        cur = { id, name: tags.get('name'), pid: pid ? pidOf(pid) : -1, pindex: tags.get('pindex') || undefined, components: [], hasComponents: false };
         objects.set(id, cur);
         break;
       }
-      case 'mesh': verts = new Grow(Float32Array); tris = new Grow(Float64Array); break;
+      case 'mesh': verts = new Grow(Float32Array); tris = new Grow(Float64Array); flags = props = tpids = null; break;
       case 'components': if (cur) cur.hasComponents = true; break;
       case 'component': {
         const transform = tags.get('transform');
@@ -240,38 +320,5 @@ export function read3mf(path) {
   for (const o of objects.values()) if (!o.mesh && !o.hasComponents) unsupported.add('an object with no mesh and no components');
   if (unsupported.size) return { root: null, unsupported: [...unsupported] };
 
-  // ---- build, as ThreeMFLoader's buildObjects + build ----
-  const built = new Map();
-  const buildObject = (id) => {
-    if (built.has(id)) return built.get(id);
-    const o = objects.get(id);
-    let obj;
-    if (o.mesh) {
-      const g = new THREE.BufferGeometry();
-      g.setIndex(new THREE.BufferAttribute(o.mesh.triangles, 1));
-      g.setAttribute('position', new THREE.BufferAttribute(o.mesh.vertices, 3));
-      const mat = new THREE.MeshPhongMaterial({ name: THREE.Loader.DEFAULT_MATERIAL_NAME, color: 0xffffff, flatShading: true });
-      const mesh = new THREE.Mesh(g, mat);
-      if (o.name) mesh.name = o.name;
-      obj = new THREE.Group(); obj.add(mesh);
-    } else {
-      obj = new THREE.Group();
-      for (const c of o.components) {
-        const child = buildObject(c.objectId).clone();
-        if (c.transform) child.applyMatrix4(c.transform);
-        obj.add(child);
-      }
-    }
-    if (o.name) obj.name = o.name;
-    built.set(id, obj);
-    return obj;
-  };
-  for (const id of objects.keys()) buildObject(id);
-  const root = new THREE.Group();
-  for (const item of build) {
-    const o = built.get(item.objectId).clone();
-    if (item.transform) o.applyMatrix4(item.transform);
-    root.add(o);
-  }
-  return { root, unsupported: [] };
+  return { root: buildScene({ objects, build, pids }), unsupported: [] };
 }
