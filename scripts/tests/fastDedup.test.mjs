@@ -98,3 +98,36 @@ test('two different arrays with the same hash are not merged; a later copy of th
   assert.deepEqual([...accessors[0].getArray()], [...x]);
   assert.deepEqual([...accessors[1].getArray()], [...y]);
 });
+
+test('hashBytes depends on the bytes, not on where the view starts', () => {
+  const backing = new Uint8Array(40).map((_, i) => (i * 37 + 11) & 255);
+  const bytes = backing.subarray(8, 8 + 22); // aligned start, 22 bytes: 5 words and a 2-byte tail
+  for (const offset of [1, 2, 3, 6]) {
+    const moved = new Uint8Array(40);
+    moved.set(bytes, offset);
+    assert.equal(hashBytes(moved.subarray(offset, offset + 22)), hashBytes(bytes), `byteOffset ${offset}`);
+  }
+  assert.notEqual(hashBytes(bytes), hashBytes(backing.subarray(9, 9 + 22)));
+  assert.notEqual(hashBytes(bytes.subarray(0, 20)), hashBytes(bytes.subarray(0, 21)));
+});
+
+test('equal Uint16 arrays are merged whether their views start on a 4-byte boundary or not', async () => {
+  const backing = new ArrayBuffer(32);
+  const values = [1, 2, 3, 4, 5, 6];
+  const aligned = new Uint16Array(backing, 0, 6);
+  const unaligned = new Uint16Array(backing, 14, 6); // byteOffset 14: 2 mod 4
+  aligned.set(values);
+  unaligned.set(values);
+  const merge = async (transform) => {
+    const doc = new Document();
+    const buffer = doc.createBuffer();
+    const mesh = doc.createMesh('m');
+    for (const array of [aligned, unaligned]) {
+      mesh.addPrimitive(doc.createPrimitive().setIndices(doc.createAccessor().setType('SCALAR').setArray(array).setBuffer(buffer)));
+    }
+    await doc.transform(transform);
+    return doc.getRoot().listAccessors().length;
+  };
+  assert.equal(await merge(dedup({ propertyTypes: [PropertyType.ACCESSOR] })), 1, 'glTF Transform merges them');
+  assert.equal(await merge(fastDedup([])), 1);
+});

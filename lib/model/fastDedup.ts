@@ -40,17 +40,24 @@ function bytesOf(a: Accessor): Uint8Array {
   return new Uint8Array(array.buffer, array.byteOffset, array.byteLength);
 }
 
-/** FNV-1a over 32-bit words (bytes where the view is not aligned to 4): only ever compared within one run. */
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1;
+
+/**
+ * FNV-1a over the 32-bit words of the bytes, then the 0 to 3 bytes left over. A view that does not start on a
+ * 4-byte boundary (a Uint8Array, or a Uint16Array at byteOffset 2 mod 4) reads the same words with a DataView,
+ * so equal bytes hash alike wherever the view starts. Only ever compared within one run.
+ */
 export function hashBytes(bytes: Uint8Array): number {
   let h = 0x811c9dc5 ^ bytes.byteLength;
   const words = bytes.byteLength >>> 2;
-  let i = 0;
   if (bytes.byteOffset % 4 === 0) {
     const view = new Uint32Array(bytes.buffer, bytes.byteOffset, words);
-    for (; i < words; i++) h = Math.imul(h ^ view[i], 0x01000193);
-    i = words * 4;
+    for (let i = 0; i < words; i++) h = Math.imul(h ^ view[i], 0x01000193);
+  } else {
+    const view = new DataView(bytes.buffer, bytes.byteOffset, words * 4);
+    for (let i = 0; i < words; i++) h = Math.imul(h ^ view.getUint32(i * 4, LITTLE_ENDIAN), 0x01000193);
   }
-  for (; i < bytes.byteLength; i++) h = Math.imul(h ^ bytes[i], 0x01000193);
+  for (let i = words * 4; i < bytes.byteLength; i++) h = Math.imul(h ^ bytes[i], 0x01000193);
   return h >>> 0;
 }
 
