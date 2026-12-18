@@ -197,7 +197,7 @@ def gate_file(name, data, workdir, run=subprocess.run, node=NODE):
 
 def gate_lines(names, results):
     """mesh_fidelity's lines: one per file, in the files' order, whatever became of its call. Each result
-    is mesh_gate's line, or the exception its call or its upload ended in (a crash, an out-of-memory kill,
+    is mesh_gate's line, or the exception its call ended in (a crash, an out-of-memory kill,
     Modal's timeout, a call that could not be sent), which becomes a crash line for that file. A count of results
     that differs from the files' raises ValueError, after the lines that pair up."""
     for name, result in zip(names, results, strict=True):

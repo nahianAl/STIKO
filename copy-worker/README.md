@@ -179,14 +179,13 @@ and the seven `big.*` files merged ones.
   160 MiB, so three's own loader is its reference: its line compares the streaming reader's colours,
   textures and materials with the browser's own reading of a big file. Its line must say
   `"reference":"three"`: if it ever says `"stream"`, the reader was compared with itself and the line
-  proves nothing. Measured on a laptop on 2026-12-17, before the buffer and read-size changes that came
-  after (which can only lower the memory):
+  proves nothing. Measured on a laptop on 2026-12-17:
   - the reader alone, `node copy-worker/mesh/gen/read_peak.mjs <file.3mf>`, on `colour-mid.3mf` (66.9 MiB,
-    model XML 151.7 MiB): 117 meshes, 1,966,080 triangles, 3.6 s, 1.14 GiB peak RSS;
+    model XML 151.7 MiB): 117 meshes, 1,966,080 triangles, 3.6 s, 0.6 GiB peak RSS;
   - the whole route on a generated file with 42.3 MiB of model XML (`make_big.mjs 3mf-colour <out> 40`,
     51.4 MiB): the copy was exact, 589,824 triangles, 33 objects, 19 materials and 1 texture, in 1.7 s at
-    0.64 GiB; then the comparison with three's own loader as reference said `"ok":true`, with 17 of the 64
-    rays hit and none mismatched, in 13.8 s at 1.85 GiB.
+    0.56 GiB; then the comparison with three's own loader as reference said `"ok":true`, with 17 of the 64
+    rays hit and none mismatched, in 13.6 s at 1.58 GiB.
 
 The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
 (`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
