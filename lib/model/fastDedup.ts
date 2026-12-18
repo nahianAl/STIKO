@@ -27,9 +27,11 @@ const DEDUP_AFTER_ACCESSORS: readonly string[] = [PropertyType.MESH, PropertyTyp
  * group) and the same ones are swapped for it. The other types are glTF Transform's own dedup.
  */
 export function fastDedup(propertyTypes: readonly string[] = DEDUP_AFTER_ACCESSORS): Transform {
+  // ACCESSOR is dropped from the list: the linear pass already merged accessors, and dedup() would run its quadratic step again.
+  const others = propertyTypes.filter((type) => type !== PropertyType.ACCESSOR);
   return async (document: Document) => {
     dedupAccessorsLinear(document);
-    if (propertyTypes.length > 0) await document.transform(dedup({ propertyTypes: [...propertyTypes] }));
+    if (others.length > 0) await document.transform(dedup({ propertyTypes: others }));
   };
 }
 
@@ -39,7 +41,7 @@ function bytesOf(a: Accessor): Uint8Array {
 }
 
 /** FNV-1a over 32-bit words (bytes where the view is not aligned to 4): only ever compared within one run. */
-function hashBytes(bytes: Uint8Array): number {
+export function hashBytes(bytes: Uint8Array): number {
   let h = 0x811c9dc5 ^ bytes.byteLength;
   const words = bytes.byteLength >>> 2;
   let i = 0;
@@ -134,8 +136,10 @@ function dedupAccessorsLinear(document: Document): void {
  * O(parents) per primitive: quadratic, 72 s at 40k primitives, hours at 400k (a 600 MB 3DS file).
  *
  * weld() gives every primitive fresh compacted accessors anyway, so a private accessor per primitive
- * first changes nothing in the output. The copy SHARES the typed array (no memory cost): weld only reads
- * it. POINTS primitives, which weld skips (and join may transform in place), are left alone.
+ * first changes nothing in the output, provided the copy has everything weld() carries over from its
+ * source accessor: type, array, normalized, buffer, extras and sparse (weld clones sparse accessors
+ * sparse). The copy SHARES the typed array (no memory cost): weld only reads it. POINTS primitives,
+ * which weld skips (and join may transform in place), are left alone.
  */
 export function unshareAccessors(): Transform {
   return (document: Document) => {
@@ -154,7 +158,7 @@ export function unshareAccessors(): Transform {
           let copy = mine.get(a);
           if (!copy) {
             copy = document.createAccessor(a.getName()).setType(a.getType()).setArray(a.getArray())
-              .setNormalized(a.getNormalized()).setBuffer(a.getBuffer()).setExtras({ ...a.getExtras() });
+              .setNormalized(a.getNormalized()).setSparse(a.getSparse()).setBuffer(a.getBuffer()).setExtras({ ...a.getExtras() });
             mine.set(a, copy);
           }
           return copy;
@@ -197,7 +201,7 @@ export function unshareAccessors(): Transform {
 export function unshareMeshes(): Transform {
   return (document: Document) => {
     const own = (a: Accessor): Accessor => document.createAccessor(a.getName()).setType(a.getType()).setArray(a.getArray())
-      .setNormalized(a.getNormalized()).setBuffer(a.getBuffer()).setExtras({ ...a.getExtras() });
+      .setNormalized(a.getNormalized()).setSparse(a.getSparse()).setBuffer(a.getBuffer()).setExtras({ ...a.getExtras() });
     const seen = new Set<Mesh>();
     for (const node of document.getRoot().listNodes()) {
       const mesh = node.getMesh();

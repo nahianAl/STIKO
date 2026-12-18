@@ -176,6 +176,26 @@ function animatedAndSparse() {
   return doc;
 }
 
+/**
+ * Two named parts with different materials (so dedup keeps both meshes), equal sparse POSITIONs (dedup gives
+ * both primitives one) and one sparse morph-target accessor that the file itself shares between them.
+ * weld() clones each accessor a primitive draws with its sparse data, so what unshareAccessors hands each
+ * primitive must be sparse too, or the output changes.
+ */
+function sparseSharedByParts() {
+  const { doc, buffer, scene } = start();
+  const materials = [doc.createMaterial('Steel').setBaseColorFactor([0.6, 0.6, 0.62, 1]), doc.createMaterial('Chrome').setBaseColorFactor([0.9, 0.9, 0.92, 1])];
+  const morph = vec3(doc, buffer, [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0]).setSparse(true);
+  ['Left', 'Right'].forEach((name, i) => {
+    const position = vec3(doc, buffer, [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0]).setSparse(true);
+    const prim = doc.createPrimitive().setAttribute('POSITION', position)
+      .setIndices(doc.createAccessor().setType('SCALAR').setArray(new Uint16Array([0, 1, 2])).setBuffer(buffer))
+      .addTarget(doc.createPrimitiveTarget().setAttribute('POSITION', morph)).setMaterial(materials[i]);
+    scene.addChild(doc.createNode(name).setTranslation([i * 5, 0, 0]).setMesh(doc.createMesh(name).addPrimitive(prim)).setExtras({ [PART_MARKER]: true }));
+  });
+  return doc;
+}
+
 /** [name, build] for every input, in a fixed order. */
 export const OPTIMIZE_FIXTURES = [
   ['unnamed fragments', () => fragments(600, 5)],
@@ -189,4 +209,5 @@ export const OPTIMIZE_FIXTURES = [
   ['indexed named quads', () => indexedNamedQuads(40)],
   ['unnamed indexed with points', () => unnamedIndexedWithPoints(30)],
   ['animated and sparse', animatedAndSparse],
+  ['sparse shared by parts', sparseSharedByParts],
 ];

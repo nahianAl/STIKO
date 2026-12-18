@@ -20,6 +20,8 @@ const EXPECTED = {
   'indexed named quads': 'cf9d32d9edfb153d4dbf9c87c9134ec204dcceff8974931bf7cc6a01e6c2ed01',
   'unnamed indexed with points': '319dc19883d8b440ab5484d40aca83d474f8081f9cdcebc47b67746c4179e3c5',
   'animated and sparse': 'e4934910242a0cd9cafb8639e74f256cc6359dba8ad958e28344e6f207dfcf6d',
+  // Recorded 2026-12-18 from optimizeGlb at 7622de7 (before the linear steps), not from the code under test.
+  'sparse shared by parts': 'b283a019d15a98b4bf147e3ae6c758498e8ae849ef92f186954da4720b20f659',
 };
 
 test('every fixture has a recorded output', () => {
