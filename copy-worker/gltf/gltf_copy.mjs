@@ -41,14 +41,17 @@ export class Refused extends Error {
   }
 }
 
-/** The JSON chunk of a GLB, parsed. Refused('not-gltf') for anything that is not a GLB 2.0. */
+/**
+ * The JSON chunk of a GLB, parsed. Refused('not-gltf') for anything that is not a GLB 2.0. Decoded with
+ * TextDecoder, as three's GLTFLoader and glTF Transform decode it: a UTF-8 BOM at its start is dropped.
+ */
 export function glbJson(bytes) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   if (bytes.byteLength < 20 || view.getUint32(0, true) !== 0x46546c67 || view.getUint32(4, true) !== 2) throw new Refused('not-gltf');
   const length = view.getUint32(12, true);
   if (view.getUint32(16, true) !== 0x4e4f534a || 20 + length > bytes.byteLength) throw new Refused('not-gltf');
   try {
-    return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset + 20, length).toString('utf8'));
+    return JSON.parse(new TextDecoder().decode(new Uint8Array(bytes.buffer, bytes.byteOffset + 20, length)));
   } catch {
     throw new Refused('not-gltf');
   }

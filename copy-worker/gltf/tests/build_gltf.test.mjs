@@ -48,9 +48,9 @@ function partsDoc(parts, { texture = false } = {}) {
   return doc;
 }
 
-/** A GLB made by hand from `json` and `bin`, for inputs glTF Transform will not write. */
-function glbOf(json, bin = Buffer.alloc(0)) {
-  const text = Buffer.from(JSON.stringify(json));
+/** A GLB made by hand from `json` and `bin`, for inputs glTF Transform will not write; `bom` starts its JSON with one. */
+function glbOf(json, bin = Buffer.alloc(0), { bom = false } = {}) {
+  const text = Buffer.concat([Buffer.from(bom ? [0xef, 0xbb, 0xbf] : []), Buffer.from(JSON.stringify(json))]);
   const jsonChunk = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, 0x20)]);
   const binChunk = Buffer.concat([bin, Buffer.alloc((4 - (bin.length % 4)) % 4)]);
   const chunk = (type, data) => {
@@ -173,6 +173,14 @@ test('a .gltf that starts with a UTF-8 BOM is copied: the browser\'s TextDecoder
   const text = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(await gltfText(partsDoc(3)))]);
   const r = run('in.gltf', text);
   assert.equal(r.status, 0, r.stderr);
+  assert.equal((await opened(r.copy)).markers, 3);
+});
+
+test('a GLB whose JSON chunk starts with a UTF-8 BOM is copied: three\'s GLTFLoader and glTF Transform decode it with TextDecoder, which drops the BOM', async () => {
+  const { json, bin } = await glbParts(partsDoc(3));
+  const r = run('in.glb', glbOf(json, bin, { bom: true }));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(counts(r.stdout).parts, 3);
   assert.equal((await opened(r.copy)).markers, 3);
 });
 

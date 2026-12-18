@@ -231,9 +231,10 @@ That is 17 files (about 3.6 GB: the first 12 measured 2026-12-16, plus the 67 Mi
 about 1,090 MiB of GLB and glTF), so 17 lines and the verdict. `exact.obj`, `exact.dae`, `exact.fbx` and
 `textured.fbx` get exact copies; `colour.3mf` (5.6M triangles), `colour-mid.3mf` (1,966,080 triangles)
 and the seven mesh `big.*` files (not `big.gltf`) merged ones. The four GLB and glTF files get the
-tidy-up's copies, and their lines say `"parts":{"expected":…,"markers":…,"dropped":…,"line":…}`. Their sizes
-are worked out from `make_big.mjs` runs at small sizes, not from the full files: about 926,600 bytes a
-tile (925,728 of buffers plus about 850 of JSON), about 4,130 a part, and about 45 MiB for each 4096 × 4096 PNG.
+tidy-up's copies, and their lines say `"parts":{"expected":…,"markers":…,"dropped":…,"line":…}`.
+Their sizes are worked out from `make_big.mjs` runs at small sizes, not from the full files: about
+926,600 bytes a tile (925,728 of buffers plus about 850 of JSON), about 4,130 a part, and about 45 MiB
+for each 4096 × 4096 PNG.
 - `parts.glb` (about 300 MiB, 340 named parts in three colours, and one point light on a turned node under
   a turned parent, which the gate's lights check compares) and `big.gltf` (about 400 MiB of text: the same
   model in one base64 buffer) keep their parts: `markers` equals `expected` (340), `dropped` is null.
@@ -314,8 +315,8 @@ the error's class in `"fallback"`): the reader would only be compared with itsel
 `PARTS_LINE` in `lib/model/glbCopy.ts` is the most parts a GLB or glTF copy keeps. A file with more gets a
 copy joined across parts, as a file without names does, and its Parts panel shows one line, "This model
 has too many parts to list them here." The line is the largest part count whose copy the viewer drew at 30
-frames a second or more while orbiting and answered a click in under 150 ms. Measured 2026-12-18 on this laptop
-(16 GB, Apple GPU), in Chrome on a production build, with the 2026-12-13 bench method
+frames a second or more while orbiting and answered a click in under 150 ms. Measured 2026-12-18 on this
+laptop (16 GB, Apple GPU), in Chrome on a production build, with the 2026-12-13 bench method
 (`~/Desktop/stiko-large-samples/runner/bench.mjs`, which mounts the real viewer on a temporary page), on
 copies of `make_big.mjs glb-many <parts>` made with `build_gltf.mjs --parts-line 1000000` (every part kept):
 
@@ -364,9 +365,9 @@ Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. 
 new copies: they stop being started, the browser goes back to keeping its own STEP, IGES and BREP
 conversions, and a big mesh, GLB or glTF file with no copy opens in the browser. Copies already attached
 keep opening in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh
-copies are not. GLB and glTF copies are ordinary GLBs too, but meshopt-compressed: a viewer without the meshopt
-decoder (any deployment older than the 2b-B merge) cannot open them either, so the SQL below detaches
-them with the mesh copies.
+copies are not. GLB and glTF copies are ordinary GLBs too, but meshopt-compressed: a viewer without the
+meshopt decoder (any deployment older than the 2b-B merge) cannot open them either, so the SQL below
+detaches them with the mesh copies.
 
 A mesh copy opens only in a viewer that has the copy plugin (`meshCopyPlugin` in `lib/model/meshCopy.ts`,
 which `configureCopyLoader` registers for `ModelViewerInner`).
