@@ -209,6 +209,45 @@ function exactNodeTransforms(doc, json) {
 }
 
 /**
+ * What the viewer centres a document on, as [primitive, world matrix] in the order GLTFLoader's scene holds
+ * them: every primitive with a POSITION under the default scene (the first scene when none is the default,
+ * as GLTFLoader picks), its nodes composed as three composes them; for STL and PLY (`single`) only the one
+ * geometry the viewer draws, meshCopyGeometry, untransformed.
+ */
+function centringParts(doc, single) {
+  const parts = [];
+  const value = (v, unit) => (v.every(Number.isFinite) ? v : unit); // exactNodeTransforms leaves a NaN out
+  const visit = (node, parent) => {
+    const world = new THREE.Matrix4().compose(
+      new THREE.Vector3().fromArray(value(node.getTranslation(), [0, 0, 0])),
+      new THREE.Quaternion().fromArray(value(node.getRotation(), [0, 0, 0, 1])),
+      new THREE.Vector3().fromArray(value(node.getScale(), [1, 1, 1])),
+    ).premultiply(parent);
+    for (const primitive of node.getMesh()?.listPrimitives() ?? []) if (primitive.getAttribute('POSITION')) parts.push([primitive, world, node]);
+    for (const child of node.listChildren()) visit(child, world);
+  };
+  const scene = doc.getRoot().getDefaultScene() ?? doc.getRoot().listScenes()[0];
+  for (const node of scene?.listChildren() ?? []) visit(node, new THREE.Matrix4());
+  // GLTFLoader makes a Mesh of a TRIANGLES, TRIANGLE_STRIP or TRIANGLE_FAN primitive.
+  return single ? parts.filter(([p]) => p.getMode() >= 4).slice(0, 1).map(([p, , node]) => [p, new THREE.Matrix4(), node]) : parts;
+}
+
+/**
+ * The box the viewer centres a document on (keepCentringBox): every POSITION vertex of centringParts, drawn
+ * or not, in world space. Empty when there is none.
+ */
+export function centringBoxOf(doc, single = false) {
+  const box = new THREE.Box3();
+  const point = new THREE.Vector3();
+  const element = [0, 0, 0];
+  for (const [primitive, world] of centringParts(doc, single)) {
+    const position = primitive.getAttribute('POSITION');
+    for (let i = 0, n = position.getCount(); i < n; i++) box.expandByPoint(point.fromArray(position.getElement(i, element)).applyMatrix4(world));
+  }
+  return box;
+}
+
+/**
  * The viewer centres a model on the box of EVERY vertex, drawn or not, hidden or not: <Center precise> in
  * ModelViewerInner is three's Box3#setFromObject(…, true). Pins, measurements and markup are stored around
  * that centre. A merged copy's weld and join keep only the vertices something draws, so an orphan (real PLY,
@@ -222,37 +261,33 @@ function exactNodeTransforms(doc, json) {
  * The corner is float32 in that primitive's frame, so past the drawn part it keeps float32 precision at its
  * own distance (about 1e-5 at 400 units off); the gate allows exactly that (compare_copy.mjs
  * centringAllowance).
+ * Also run on a GLB copy (copy-worker/gltf/gltf_copy.mjs), with the original's box from centringBoxOf.
  */
-function keepCentringBox(doc, box, single) {
+export function keepCentringBox(doc, box, single) {
   if (box.isEmpty()) return 0;
-  const parts = []; // [primitive, world matrix], in the order GLTFLoader's scene holds them
-  const value = (v, unit) => (v.every(Number.isFinite) ? v : unit); // exactNodeTransforms leaves a NaN out
-  const visit = (node, parent) => {
-    const world = new THREE.Matrix4().compose(
-      new THREE.Vector3().fromArray(value(node.getTranslation(), [0, 0, 0])),
-      new THREE.Quaternion().fromArray(value(node.getRotation(), [0, 0, 0, 1])),
-      new THREE.Vector3().fromArray(value(node.getScale(), [1, 1, 1])),
-    ).premultiply(parent);
-    for (const primitive of node.getMesh()?.listPrimitives() ?? []) if (primitive.getAttribute('POSITION')) parts.push([primitive, world]);
-    for (const child of node.listChildren()) visit(child, world);
-  };
-  for (const node of doc.getRoot().getDefaultScene().listChildren()) visit(node, new THREE.Matrix4());
-  // GLTFLoader makes a Mesh of a TRIANGLES, TRIANGLE_STRIP or TRIANGLE_FAN primitive.
-  const measured = single ? parts.filter(([p]) => p.getMode() >= 4).slice(0, 1).map(([p]) => [p, new THREE.Matrix4()]) : parts;
-  const have = new THREE.Box3();
+  const have = centringBoxOf(doc, single);
+  const measured = centringParts(doc, single);
   const point = new THREE.Vector3();
-  const element = [0, 0, 0];
-  for (const [primitive, world] of measured) {
-    const position = primitive.getAttribute('POSITION');
-    for (let i = 0, n = position.getCount(); i < n; i++) have.expandByPoint(point.fromArray(position.getElement(i, element)).applyMatrix4(world));
-  }
   const axes = ['x', 'y', 'z'];
   const corners = [];
   if (axes.some((k) => have.min[k] > box.min[k])) corners.push(box.min);
   if (axes.some((k) => have.max[k] < box.max[k])) corners.push(box.max);
   // join compacts, and so indexes, every primitive, points too (compactPrimitive, glTF Transform 4.4.2).
-  const [primitive, world] = measured.find(([p, m]) => p.getIndices() && m.determinant() !== 0 && p.getAttribute('POSITION').getCount() > 0) ?? [];
+  let [primitive, world, node] = measured.find(([p, m]) => p.getIndices() && m.determinant() !== 0 && p.getAttribute('POSITION').getCount() > 0) ?? [];
   if (!corners.length || !primitive) return 0;
+  // A mesh several nodes draw would draw the corner at each of them, past the box: its node gets a mesh of
+  // its own first. optimizeGlb's dedup shares equal meshes (and join leaves them shared); a mesh copy's never
+  // are (unshareMeshes).
+  const mesh = node.getMesh();
+  if (mesh.listParents().filter((p) => p.propertyType === PropertyType.NODE).length > 1) {
+    const own = mesh.clone();
+    for (const prim of own.listPrimitives()) {
+      const mine = prim.clone();
+      own.removePrimitive(prim).addPrimitive(mine);
+      if (prim === primitive) primitive = mine;
+    }
+    node.setMesh(own);
+  }
   const count = primitive.getAttribute('POSITION').getCount();
   const local = world.clone().invert();
   for (const semantic of primitive.listSemantics()) {
