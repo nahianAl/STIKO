@@ -52,13 +52,17 @@ server, then compressed losslessly (meshopt, no quantization). A `.gltf` must be
 images `data:` URIs (a UTF-8 byte order mark at its start is dropped, as the browser's loader drops it). A
 file already compressed with meshopt is decoded first, and one using `KHR_mesh_quantization` (gltfpack and
 many exporters write it, and three's loader reads it with no decoder) is copied, its attributes made float32
-as it is read: the division three's shader does, so what is drawn is the same. Refused with exit 2
-(`unreadable`): a file that is not glTF 2.0 or that glTF Transform cannot read, one that needs a buffer or
+as it is read: the GPU's own decoding of normalized integers, as the glTF spec defines it, so what is drawn
+is the same. Refused with exit 2 (`unreadable`): a file that is not glTF 2.0, one that needs a buffer or
 image outside itself, one requiring any extension but `EXT_meshopt_compression` and
 `KHR_mesh_quantization` (Draco, KTX2, GPU instancing, any unknown one), one that uses Draco or
 `EXT_mesh_gpu_instancing` even where it does not require it, and a `.gltf` past V8's string limit (about 512
-MiB). A `RangeError` while reading (an allocation that fails, or offsets past the file's buffer) exits 1, a
-crash: it is retried, not judged.
+MiB). Also exit 2: a `.gltf`, or a meshopt-compressed, quantized or several-buffer file, that glTF
+Transform cannot read, because those are read first, before the copy step. A plain GLB whose body glTF
+Transform cannot read is not: it fails inside the copy step (`optimizeGlb`) with exit 1 (`writer failed:
+<class>`), a crash that is retried and given up after 3 attempts, because a failure there cannot be told
+apart from running out of memory. A `RangeError` while reading (an allocation that fails, or offsets past
+the file's buffer) exits 1 as well: retried, not judged.
 
 The copy keeps the file's parts (its named nodes, as the Parts panel lists them) up to `PARTS_LINE` ("The
 part line", below); a file with more is joined across parts, as a file without names is, and its scene's
@@ -78,12 +82,14 @@ log line is `copy-worker: gltf copy {...}`: counts only, ten keys (`parts`, `dro
 
 Known limits of the GLB and glTF route:
 - **A quantized original can outgrow the cap.** A dequantized copy is bigger than its quantized original.
-  Measured 2026-12-18 on make_big's `parts.glb` terrain at 60 MiB, quantized with glTF Transform's
-  `quantize()` and compressed with meshopt: the copy was 2.5 times the original (meshopt's plain method)
-  to 4.6 times (its filter method); at 4 MiB the ratios were lower, 2.2 and 3.7. So a gltfpack-style
-  original over roughly 115 MiB (filter) to 210 MiB (plain) can give a copy over 520 MiB, which is
-  `too_large_output`: no copy, a lasting verdict, where a browser opens the original today. Files heavier
-  in textures or indices land lower.
+  Measured 2026-12-18 from a 60 MiB `parts.glb` (make_big's terrain), quantized with glTF Transform's
+  `quantize()` and compressed with meshopt, `EXTMeshoptCompression`'s `EncoderMethod.QUANTIZE` or
+  `EncoderMethod.FILTER` (as `gltf/tests/gate.test.mjs` does): the quantized originals were 8.4 MB
+  (QUANTIZE) and 4.4 MB (FILTER), and the copy was 2.5 times the first and 4.6 times the second; from a
+  4 MiB `parts.glb` the ratios were lower, 2.2 and 3.7. So a gltfpack-style original over roughly 115 MiB
+  (FILTER) to 210 MiB (QUANTIZE) can give a copy over 520 MiB, which is `too_large_output`: no copy, a
+  lasting verdict, where a browser opens the original today. Files heavier in textures or indices land
+  lower.
 - **The centring box is a walk of POSITION vertices** through the nodes' transforms (default scene), with
   no skin pose and no morph weights. A file whose default morph weights are not zero, or whose skin's rest
   pose differs from its bind pose, and which also has vertices nothing draws, can centre slightly
@@ -347,9 +353,9 @@ So `PARTS_LINE` is 40,000. Measure again after changing how the viewer draws or 
 
 Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. That is enough to stop
 new copies: they stop being started, the browser goes back to keeping its own STEP, IGES and BREP
-conversions, and a big mesh, GLB or glTF file with no copy opens in the browser. Copies already attached keep opening
-in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh copies are
-not. GLB and glTF copies are ordinary GLBs too, but meshopt-compressed: a viewer without the meshopt
+conversions, and a big mesh, GLB or glTF file with no copy opens in the browser. Copies already attached
+keep opening in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh
+copies are not. GLB and glTF copies are ordinary GLBs too, but meshopt-compressed: a viewer without the meshopt
 decoder (any deployment older than the 2b-B merge) cannot open them either, so the SQL below detaches
 them with the mesh copies.
 
