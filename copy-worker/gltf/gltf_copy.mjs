@@ -87,6 +87,8 @@ export async function plainGlb(path) {
       if (error?.code === 'ERR_STRING_TOO_LONG') throw new Refused('too-long'); // over V8's ~512 MiB string
       throw error;
     }
+    // A UTF-8 BOM, which readFileSync keeps: the browser's GLTFLoader decodes with TextDecoder, which drops it.
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     try {
       json = JSON.parse(text);
     } catch {

@@ -169,6 +169,13 @@ test('a .gltf with data: URIs is copied, its image bytes kept', async () => {
   assert.deepEqual(images, [PNG]);
 });
 
+test('a .gltf that starts with a UTF-8 BOM is copied: the browser\'s TextDecoder drops the BOM, and so does the worker', async () => {
+  const text = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(await gltfText(partsDoc(3)))]);
+  const r = run('in.gltf', text);
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal((await opened(r.copy)).markers, 3);
+});
+
 test('an input already compressed with meshopt is decoded, then copied', async () => {
   const doc = partsDoc(4);
   doc.createExtension(EXTMeshoptCompression).setRequired(true)
