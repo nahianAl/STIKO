@@ -106,9 +106,9 @@ def sized(path, size):
 
 @pytest.mark.parametrize('name,suffix', [
     ('Part.STEP', '.step'), ('a.stp', '.step'), ('b.IGS', '.iges'), ('c.iges', '.iges'), ('d.brep', '.brep'),
-    ('dir/x.stp', '.step'), ('e.sldprt', None), ('f.glb', None), ('.step', None), ('noext', None), ('', None),
+    ('dir/x.stp', '.step'), ('e.sldprt', None), ('f.glb', '.glb'), ('.step', None), ('noext', None), ('', None),
     ('Scan.OBJ', '.obj'), ('g.fbx', '.fbx'), ('h.3mf', '.3mf'), ('i.stl', '.stl'), ('j.ply', '.ply'),
-    ('k.dae', '.dae'), ('l.3ds', '.3ds'), ('m.3dm', None), ('n.gltf', None),
+    ('k.dae', '.dae'), ('l.3ds', '.3ds'), ('m.3dm', None), ('n.gltf', '.gltf'), ('Plant.GLB', '.glb'), ('.glb', None),
 ])
 def test_input_suffix(name, suffix):
     assert copy_core.input_suffix(name) == suffix
@@ -467,7 +467,7 @@ def gate_runner(build_rc=0, compare=COMPARED, calls=None):
     def run(cmd, **kw):
         if calls is not None:
             calls.append((cmd, kw))
-        if cmd[2] == str(copy_core.MESH_SCRIPT):
+        if cmd[2] in (str(copy_core.MESH_SCRIPT), str(copy_core.GLTF_SCRIPT)):
             return build(cmd, **kw)
         if isinstance(compare, BaseException):
             raise compare
@@ -512,8 +512,31 @@ def test_a_gate_compare_with_no_line_says_how_it_exited(tmp_path):
     assert line['compare'] == {'error': 'compare_copy.mjs exited 0'}
 
 
-def test_the_gate_takes_mesh_files_only(tmp_path):
-    assert copy_core.gate_file('part.step', b'x', tmp_path, run=gate_runner()) == {'name': 'part.step', 'error': 'not a mesh file this worker copies'}
+def test_the_gate_takes_mesh_glb_and_gltf_files_only(tmp_path):
+    assert copy_core.gate_file('part.step', b'x', tmp_path, run=gate_runner()) == {
+        'name': 'part.step', 'error': 'not a mesh, GLB or glTF file this worker copies'}
+
+
+@pytest.mark.parametrize('name,fmt', [('parts.glb', 'glb'), ('big.gltf', 'gltf')])
+def test_a_gate_glb_or_gltf_file_is_copied_by_build_gltf_then_compared(tmp_path, name, fmt):
+    calls = []
+    line = copy_core.gate_file(name, b'glTF' + bytes(60), tmp_path, run=gate_runner(calls=calls))
+    assert 'error' not in line and line['compare']['ok'] is True
+    assert calls[0][0] == ['node', '--max-old-space-size=24576', str(copy_core.GLTF_SCRIPT),
+                           str(tmp_path / ('input.' + fmt)), str(tmp_path / 'copy.glb')]
+    assert calls[1][0][3:] == [fmt, str(tmp_path / ('input.' + fmt)), str(tmp_path / 'copy.glb')]
+
+
+def test_a_gate_glb_copy_may_be_bigger_than_its_original(tmp_path):
+    # The fake build writes a 12-byte copy; this original is 11 bytes. A GLB copy's cap is MAX_INPUT_BYTES.
+    line = copy_core.gate_file('tiny.glb', b'glTF' + bytes(7), tmp_path, run=gate_runner())
+    assert 'error' not in line and line['compare']['ok'] is True and line['glbBytes'] == len(GLB)
+
+
+def test_a_gate_glb_copy_over_the_input_cap_is_its_own_failed_line(tmp_path, monkeypatch):
+    monkeypatch.setattr(copy_core, 'MAX_INPUT_BYTES', len(GLB) - 1)
+    assert copy_core.gate_file('tiny.glb', b'glTF' + bytes(7), tmp_path, run=gate_runner()) == {
+        'name': 'tiny.glb', 'error': 'too_large_output'}
 
 
 def test_every_gate_file_gets_its_own_line_in_order():
@@ -561,3 +584,135 @@ def test_the_gate_verdict_passes_only_when_every_line_passes():
 
 def test_a_gate_with_no_files_does_not_pass():
     assert copy_core.gate_verdict([]) == {'gate': 'FAIL', 'files': 0, 'passed': 0, 'failed': 0, 'failing': []}
+
+
+# ---- The GLB and glTF route (gltf/build_gltf.mjs) ----
+
+GLTF = ('.glb', '.gltf')
+GLTF_COUNTS = ('{"parts":5,"droppedParts":0,"primitivesBefore":9,"primitives":5,"triangles":10,"lineIndices":0,'
+               '"centringVertices":2,"glbBytes":4000,"seconds":0.5,"peakRssGiB":0.2}\n')
+MIB = 1024 * 1024
+
+
+def gltf_runner(rc=0, copy_size=len(GLB), calls=None, stdout=GLTF_COUNTS, write_glb=GLB):
+    """A fake subprocess.run for build_gltf.mjs: rc 0 writes a GLB of copy_size bytes (sparse past its header)
+    and prints the counts line; write_glb other than a GLB writes those bytes as they are (a copy that is not
+    a GLB); 'timeout' raises."""
+    def run(cmd, **kw):
+        if calls is not None:
+            calls.append((cmd, kw))
+        if rc == 'timeout':
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=kw.get('timeout'))
+        r = R(rc)
+        if rc == 0:
+            out = Path(cmd[-1])
+            out.write_bytes(write_glb)
+            if write_glb is GLB:
+                with open(out, 'r+b') as f:
+                    f.truncate(copy_size)
+            r.stdout = stdout
+        return r
+    return run
+
+
+@pytest.mark.parametrize('suffix', GLTF)
+def test_a_glb_or_gltf_file_goes_to_build_gltf_and_nothing_else(tmp_path, suffix):
+    calls = []
+    src, glb = sized(tmp_path / ('input' + suffix), 300 * MIB), tmp_path / 'copy.glb'
+    assert copy_core.convert(src, tmp_path, glb, run=gltf_runner(calls=calls)) == 'gltf'
+    assert len(calls) == 1
+    cmd, kw = calls[0]
+    assert cmd == ['node', '--max-old-space-size=24576', str(copy_core.GLTF_SCRIPT), str(src), str(glb)]
+    assert kw['timeout'] == 720
+
+
+def test_the_gltf_cap_is_the_input_cap_not_the_output_cap():
+    # A2: 520 MiB, the largest original the worker accepts; the other routes keep 400 MiB.
+    assert copy_core.MAX_INPUT_BYTES == 520 * MIB and copy_core.MAX_OUTPUT_BYTES == 400 * MIB
+
+
+@pytest.mark.parametrize('suffix', GLTF)
+def test_a_glb_copy_may_be_bigger_than_its_original_and_than_400_mib(tmp_path, suffix):
+    # A copy of 450 MiB from a 300 MiB original: over MAX_OUTPUT_BYTES and over its original, under 520 MiB.
+    src = sized(tmp_path / ('input' + suffix), 300 * MIB)
+    assert copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(copy_size=450 * MIB)) == 'gltf'
+
+
+def test_a_glb_copy_of_exactly_520_mib_is_fine(tmp_path):
+    src = sized(tmp_path / 'input.glb', 500 * MIB)
+    assert copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(copy_size=520 * MIB)) == 'gltf'
+
+
+@pytest.mark.parametrize('suffix', GLTF)
+def test_a_glb_copy_over_520_mib_is_a_verdict(tmp_path, suffix):
+    src = sized(tmp_path / ('input' + suffix), 150 * MIB)
+    with pytest.raises(JobFailed, match='too_large_output'):
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(copy_size=520 * MIB + 1))
+
+
+def test_the_gltf_cap_is_read_when_the_copy_is_checked(tmp_path, monkeypatch):
+    monkeypatch.setattr(copy_core, 'MAX_INPUT_BYTES', 1000)
+    src = sized(tmp_path / 'input.glb', 200)
+    assert copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(copy_size=1000)) == 'gltf'
+    with pytest.raises(JobFailed, match='too_large_output'):
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(copy_size=1001))
+
+
+def test_the_other_routes_keep_the_400_mib_cap(tmp_path):
+    src = sized(tmp_path / 'input.obj', 100 * MIB)
+    with pytest.raises(JobFailed, match='too_large_output'):
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(copy_size=400 * MIB + 1))
+
+
+@pytest.mark.parametrize('rc,reason', [(2, 'unreadable'), (3, 'no displayable geometry'), ('timeout', 'timeout')])
+def test_gltf_verdicts(tmp_path, rc, reason):
+    src = sized(tmp_path / 'input.glb', 200 * MIB)
+    with pytest.raises(JobFailed, match=reason):
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(rc=rc))
+
+
+@pytest.mark.parametrize('rc', [1, -9, 64, 137])
+def test_a_gltf_build_that_crashes_is_transient(tmp_path, rc):
+    src = sized(tmp_path / 'input.gltf', 200 * MIB)
+    with pytest.raises(RuntimeError) as e:
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(rc=rc))
+    assert not isinstance(e.value, JobFailed)
+
+
+def test_a_crash_names_the_script_that_crashed_and_both_routes_share_the_contract(tmp_path):
+    with pytest.raises(RuntimeError, match=r'^build_mesh\.mjs exited 9: boom$'):
+        copy_core.run_mesh(tmp_path / 'input.obj', tmp_path / 'copy.glb', run=lambda cmd, **kw: R(9, stderr='boom'))
+    with pytest.raises(RuntimeError, match=r'^build_gltf\.mjs exited 9: boom$'):
+        copy_core.run_gltf(tmp_path / 'input.glb', tmp_path / 'copy.glb', run=lambda cmd, **kw: R(9, stderr='boom'))
+
+
+def test_a_gltf_copy_that_is_not_a_glb_is_a_verdict(tmp_path):
+    src = sized(tmp_path / 'input.glb', 200 * MIB)
+    with pytest.raises(JobFailed, match='bad_glb'):
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(write_glb=b'nope'))
+
+
+def test_the_gltf_route_logs_counts_and_no_names(tmp_path, capsys):
+    secret = '{"parts":3,"droppedParts":0,"name":"secret-part-name","mode":"exact","triangles":7}\n'
+    counts = copy_core.run_gltf(tmp_path / 'input.glb', tmp_path / 'copy.glb', run=gltf_runner(stdout=secret))
+    out = capsys.readouterr().out
+    assert counts == {'mode': 'exact', 'parts': 3, 'droppedParts': 0, 'triangles': 7}
+    assert out == 'copy-worker: gltf copy {"mode": "exact", "parts": 3, "droppedParts": 0, "triangles": 7}\n'
+
+
+def test_the_gltf_counts_keep_their_own_keys():
+    assert copy_core.mesh_counts(GLTF_COUNTS, copy_core.GLTF_COUNT_KEYS) == json.loads(GLTF_COUNTS)
+    assert len(copy_core.GLTF_COUNT_KEYS) == 10 and 'centringVertices' in copy_core.GLTF_COUNT_KEYS
+    assert copy_core.mesh_counts(GLTF_COUNTS) == {'triangles': 10, 'glbBytes': 4000, 'seconds': 0.5, 'peakRssGiB': 0.2}
+
+
+def test_a_gltf_job_is_saved_under_its_suffix(server, tmp_path):
+    seen = []
+
+    def convert(src, workdir, glb):
+        seen.append(src.name)
+        glb.write_bytes(GLB)
+        return 'gltf'
+
+    payload = copy_core.process_job(job(server, filename='Plant.GLTF'), tmp_path, convert=convert, sleep=lambda s: None)
+    assert seen == ['input.gltf'] and payload['ok'] is True

@@ -1,9 +1,10 @@
 # Copy worker
 
-Makes the viewing copy (a GLB) of every STEP, IGES and BREP file, and of OBJ, FBX, 3MF, STL, PLY, DAE
-and 3DS files over 100 MiB, on CPUs, so no browser has to convert or parse those files on every open.
-Specs: `docs/superpowers/specs/2026-12-13-step-server-copies-design.md` (CAD) and
-`docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md` (mesh files).
+Makes the viewing copy (a GLB) of every STEP, IGES and BREP file, and of OBJ, FBX, 3MF, STL, PLY, DAE,
+3DS, GLB and glTF files over 100 MiB, on CPUs, so no browser has to convert or parse those files on every
+open. Specs: `docs/superpowers/specs/2026-12-13-step-server-copies-design.md` (CAD),
+`docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md` (mesh files) and
+`docs/superpowers/specs/2026-12-18-large-glb-copies-design.md` (GLB and glTF files).
 
 The NVIDIA CAD worker (`cad-worker/`, Modal app `stiko-cad-worker`) is a different app. Deploying this
 one never touches it.
@@ -28,8 +29,9 @@ one never touches it.
    full 3 minutes on a 281 MB STEP and left every part empty in 286 and 485 MB BREPs and a 284 MB IGES;
    the OCP route read a 465 MB STEP in 170 s and built a 478 MB IGES in about 2 minutes. Hence the
    100 MiB rule.
-4. The GLB (at most 400 MiB) is PUT to storage, and the result is POSTed to
-   `/api/conversions/copy-callback`. That route attaches the GLB as `converted_storage_key`.
+4. The GLB (at most 400 MiB; the copy of a GLB or glTF file, at most 520 MiB) is PUT to storage, and the
+   result is POSTed to `/api/conversions/copy-callback`. That route attaches the GLB as
+   `converted_storage_key`.
 
 **Mesh files** (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS; Stiko only sends those over 100 MiB) take one route:
 `mesh/build_mesh.mjs` reads the file with three.js 0.169's own loaders in Node (OBJ, PLY and DAE
@@ -44,9 +46,70 @@ Both are compressed losslessly (meshopt, no quantization). Limits: 12 minutes, 2
 Exit 2 is `unreadable`, exit 3 `no displayable geometry`; anything else (an out-of-memory kill) is
 transient. The log line holds counts only (`copy-worker: mesh copy {...}`).
 
+**GLB and glTF files** (Stiko only sends those over 100 MiB) take `gltf/build_gltf.mjs`: the browser's own
+tidy-up, `lib/model/optimizeGlb.ts` (the one the uploader runs on every GLB up to 100 MiB), made on the
+server, then compressed losslessly (meshopt, no quantization). A `.gltf` must be one file, its buffers and
+images `data:` URIs (a UTF-8 byte order mark at its start is dropped, as the browser's loader drops it). A
+file already compressed with meshopt is decoded first, and one using `KHR_mesh_quantization` (gltfpack and
+many exporters write it, and three's loader reads it with no decoder) is copied, its attributes made
+float32 as it is read: the GPU's own decoding of normalized integers, as the glTF spec defines it, so what
+is drawn is the same. Refused with exit 2 (`unreadable`): a file that is not glTF 2.0, one that needs a
+buffer or image outside itself, one requiring any extension but `EXT_meshopt_compression` and
+`KHR_mesh_quantization` (Draco, KTX2, GPU instancing, any unknown one), one that uses Draco or
+`EXT_mesh_gpu_instancing` even where it does not require it, and a `.gltf` past V8's string limit (about
+512 MiB). Also exit 2: a `.gltf`, or a meshopt-compressed, quantized or several-buffer file, that glTF
+Transform cannot read, because those are read first, before the copy step. A plain GLB whose body glTF
+Transform cannot read is not: it fails inside the copy step (`optimizeGlb`) with exit 1 (`writer failed:
+<class>`), a crash that is retried and given up after 3 attempts, because a failure there cannot be told
+apart from running out of memory. A `RangeError` while reading (an allocation that fails, or offsets past
+the file's buffer) exits 1 as well: retried, not judged. Some verdicts fall on files browsers open today
+(GPU instancing, a required WebP, AVIF or texture transform, a quantized copy over the cap, a timeout), so
+a GLB or glTF file whose copy failed for good opens in the browser, as it did before copies, while it is
+at most 210 MiB (`BROWSER_FALLBACK_MAX_BYTES`, `noCopyOutcome` in `lib/serverCopy.ts`), and shows "failed"
+only above that. A mesh-format file whose copy failed for good shows "failed" at any size.
+
+The copy keeps the file's parts (its named nodes, as the Parts panel lists them) up to `PARTS_LINE` ("The
+part line", below); a file with more is joined across parts, as a file without names is, and its scene's
+extras say `stikoParts: { dropped: true, count }`, so the Parts panel shows a note instead of a list.
+Repeated meshes (every copy of a bolt drawing one shared mesh) each get a mesh of their own before that
+join (`unshareMeshes` in `lib/model/fastDedup.ts`, their vertex data shared), because join is quadratic in
+them (20,000 copies of one box: 19.7 s, 1.5 s with it, the same bytes); nodes join leaves alone (animated,
+skinned, morph targets) keep sharing theirs, and the browser's tidy-up never does this. The copy also
+keeps the original's centring box, as mesh copies do (`keepCentringBox` in `mesh/scene_to_glb.mjs`): the
+viewer centres a model on the box of every vertex, and pins, measurements and markup are stored around
+that centre, but the tidy-up's weld and join drop vertices nothing draws. The worker measures the
+original's box first and, where the copy's falls short, appends up to two corner vertices that no triangle
+names to one primitive (`centringVertices` in the counts). A copy may be bigger than its original (images
+cannot shrink without changing the look, and a quantized file grows when its attributes become floats), so
+this route's output cap is 520 MiB (`MAX_INPUT_BYTES`, the largest original the worker takes), not 400
+MiB. Limits (12 minutes, 24 GiB of Node heap) and exit codes (2 `unreadable`, 3 `no displayable geometry`,
+anything else transient) are the mesh route's: `copy_core.py` handles both Node routes in one helper. The
+log line is `copy-worker: gltf copy {...}`: counts only, ten keys (`parts`, `droppedParts`,
+`primitivesBefore`, `primitives`, `triangles`, `lineIndices`, `centringVertices`, `glbBytes`, `seconds`,
+`peakRssGiB`). The copy is a plain GLB: no layout extras, no copy plugin needed.
+
+Known limits of the GLB and glTF route:
+- **A quantized original can outgrow the cap.** A dequantized copy is bigger than its quantized original.
+  Measured 2026-12-18 from a 60 MiB `parts.glb` (make_big's terrain), quantized with glTF Transform's
+  `quantize()` and compressed with meshopt, `EXTMeshoptCompression`'s `EncoderMethod.QUANTIZE` or
+  `EncoderMethod.FILTER` (as `gltf/tests/gate.test.mjs` does): the quantized originals were 8.4 MB
+  (QUANTIZE) and 4.4 MB (FILTER), and the copy was 2.5 times the first and 4.6 times the second; from a
+  4 MiB `parts.glb` the ratios were lower, 2.2 and 3.7. So a gltfpack-style original over roughly 115 MiB
+  (FILTER) to 210 MiB (QUANTIZE) can give a copy over 520 MiB, which is `too_large_output`: no copy, a
+  lasting verdict. Up to 210 MiB the viewer then opens the original in the browser, as today; above, it
+  shows "failed". Files heavier in textures or indices land lower.
+- **The centring box is a walk of POSITION vertices** through the nodes' transforms (default scene), with
+  no skin pose and no morph weights. A file whose default morph weights are not zero, or whose skin's rest
+  pose differs from its bind pose, and which also has vertices nothing draws, can centre slightly
+  differently from its original, so pins made on the original would sit slightly off.
+- **The part line was measured once**, on one M1 Pro laptop, with a bench page that mounts no Parts panel.
+  Its Click column is the time a click blocked the main thread (`clickBlockMs`: no stall), not the time
+  to pick a part. Measure again on a slower machine before relying on 40,000 there.
+
 How failures are handled:
 - **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large, not a valid
-  GLB) are reported and final.
+  GLB) are reported and final. The viewer shows "failed", except for a GLB or glTF file of 210 MiB or less,
+  which it opens in the browser.
 - **Crashes and network errors** are not reported. The claim goes stale after 30 minutes, the next open
   retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
 - **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build
@@ -62,12 +125,13 @@ How failures are handled:
 
 | File | What |
 |---|---|
-| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the STEP / IGES / BREP gate), `mesh_gate` + `mesh_fidelity` (the mesh gate) |
-| `copy_core.py` | The job, free of Modal. Download, PUT and callback come from `cad-worker/worker_core.py` |
+| `app.py` | Modal app: `start` (web), `copy_job` (2 CPU, 32 GiB, 25 min, no secrets), `copy_bytes` + `fidelity` (the STEP / IGES / BREP gate), `mesh_gate` + `mesh_fidelity` (the mesh gate, which also takes GLB and glTF files) |
+| `copy_core.py` | The job, free of Modal. Download, PUT and callback come from `cad-worker/worker_core.py`; the mesh and GLB / glTF routes share one exit-code helper |
 | `cad_read.py` | OCP reader mirroring occt-import-js 0.0.23 |
 | `build_glb.mjs` | The browser's converter and the app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
 | `fidelity.mjs` | Compares copies with the browser's own conversion |
-| `mesh/` | The mesh route: `build_mesh.mjs` (the command), `read_mesh.mjs` (file → three's scene), `scene_to_glb.mjs` (scene → copy), the streaming loaders (3MF: `threemf_stream.mjs` reads, `threemf_build.mjs` builds, `object_keys.mjs` gives the loader's order of groups) and their generators (`gen/`, which also holds the gate's file maker `make_big.mjs` and the 3MF reader's memory check `read_peak.mjs`), and the gate's `compare_copy.mjs` (with `zip_directory.mjs`, which reads a zip's entry sizes from its central directory) |
+| `mesh/` | The mesh route: `build_mesh.mjs` (the command), `read_mesh.mjs` (file → three's scene), `scene_to_glb.mjs` (scene → copy), the streaming loaders (3MF: `threemf_stream.mjs` reads, `threemf_build.mjs` builds, `object_keys.mjs` gives the loader's order of groups) and their generators (`gen/`, which also holds the gate's file maker `make_big.mjs` and the 3MF reader's memory check `read_peak.mjs`), and the gate's `compare_copy.mjs` (with `zip_directory.mjs`, which reads a zip's entry sizes from its central directory; it also compares GLB and glTF copies) |
+| `gltf/` | The GLB and glTF route: `build_gltf.mjs` (the command) and `gltf_copy.mjs` (read and refuse, tidy up, keep the centring box, compress; the box walk is `mesh/scene_to_glb.mjs`'s) |
 
 The image copies `lib/model/stepToGlb.ts`, `stepWireframe.ts` and `partTree.ts` when the worker is
 deployed, and installs `occt-import-js@0.0.23`. **After changing any of them, or upgrading
@@ -78,6 +142,9 @@ The image also copies lib/model/meshCopy.ts, buildEdges.ts and upAxis.ts, and in
 the glTF Transform packages: redeploy after changing any of them, or after upgrading three in package.json
 (change the pin in app.py to match), or mesh copies will drift from what browsers load.
 
+It also copies lib/model/optimizeGlb.ts, fastDedup.ts and glbCopy.ts: redeploy after changing any of them,
+or GLB and glTF copies will drift from the tidy-up browsers make of every GLB up to 100 MiB.
+
 ## Tests (no Modal)
 
 ```bash
@@ -86,15 +153,17 @@ python3 -m venv /tmp/copyw-venv && /tmp/copyw-venv/bin/pip install -r copy-worke
 node --test scripts/tests/copyWorker.test.mjs
 (cd copy-worker && npm ci)          # linkedom, for the mesh tests
 node --test copy-worker/mesh/tests/*.test.mjs
+node --test copy-worker/gltf/tests/*.test.mjs   # the GLB and glTF route, and the gate's pieces on small files
 ```
 
 ## Fidelity gate
 
 The gate compares copies made on Modal with what a browser makes of the same files. There are two: one
-for STEP, IGES and BREP files (next) and one for mesh files ("Mesh files", below). Run each before its
-formats are first switched on in `SERVER_COPY_FORMATS`, and again after the changes each one lists. Also
-run both after ANY rebuild of the copy image, not only after a pin change: the image's `npm install` has
-no lockfile, so a rebuild can pull different versions of the packages under the pinned ones.
+for STEP, IGES and BREP files (next) and one for mesh, GLB and glTF files ("Mesh files", below). Run each
+before its formats are first switched on in `SERVER_COPY_FORMATS`, and again after the changes each one
+lists. Also run both after ANY rebuild of the copy image, not only after a pin change: the image's
+`npm install` has no lockfile, so a rebuild can pull different versions of the packages under the pinned
+ones.
 
 ### STEP, IGES and BREP
 
@@ -119,8 +188,9 @@ a different part tree blocks release. Bounding-box and triangle differences ther
 
 ### Mesh files
 
-Run it before switching any mesh format on in `SERVER_COPY_FORMATS`. Also run it again after changing
-anything under `copy-worker/mesh/`, `lib/model/meshCopy.ts`, the three pin, or the glTF Transform pins.
+Run it before switching any mesh format, `glb` or `gltf` on in `SERVER_COPY_FORMATS`. Also run it again
+after changing anything under `copy-worker/mesh/` or `copy-worker/gltf/`, `lib/model/meshCopy.ts`,
+`optimizeGlb.ts`, `fastDedup.ts` or `glbCopy.ts`, the three pin, or the glTF Transform pins.
 The files are synthetic, written by `copy-worker/mesh/gen/` (`make_big.mjs`; for FBX, Blender's
 `blender_fbx.py`: a seed grown by `fbx_tile.py`, and a textured FBX whose images it makes in code). Never
 use customer files. Never use the spike's `gen_mesh.mjs` either: it tiles real exports.
@@ -135,6 +205,10 @@ node copy-worker/mesh/gen/make_big.mjs 3mf-colour $G/full/colour-mid.3mf 150
 for k in obj stl ply dae; do node copy-worker/mesh/gen/make_big.mjs $k $G/full/big.$k 300; done
 node copy-worker/mesh/gen/make_big.mjs 3mf $G/full/big.3mf 150
 node copy-worker/mesh/gen/make_big.mjs 3ds $G/full/big.3ds 200
+node copy-worker/mesh/gen/make_big.mjs glb-parts $G/full/parts.glb 300
+node copy-worker/mesh/gen/make_big.mjs glb-many $G/full/many.glb
+node copy-worker/mesh/gen/make_big.mjs glb-textured $G/full/textured.glb 200
+node copy-worker/mesh/gen/make_big.mjs gltf-big $G/full/big.gltf 400
 node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/seed.obj $G/seed.fbx
 cp $G/seed.fbx $G/full/exact.fbx   # the seed itself, 65,536 triangles: an exact FBX copy
@@ -153,10 +227,22 @@ the app running if the laptop's connection drops; each `sent` line names its cal
 read afterwards with `modal.FunctionCall.from_id(id).get()`. Delete the Volume only after every line,
 the verdict included, is in: a detached run's calls still read it.
 
-That is 13 files (about 2.5 GB: the first 12 measured 2026-12-16, plus the 67 MiB of `colour-mid.3mf`),
-so 13 lines and the verdict. `exact.obj`, `exact.dae`, `exact.fbx` and
+That is 17 files (about 3.6 GB: the first 12 measured 2026-12-16, plus the 67 MiB of `colour-mid.3mf` and
+about 1,090 MiB of GLB and glTF), so 17 lines and the verdict. `exact.obj`, `exact.dae`, `exact.fbx` and
 `textured.fbx` get exact copies; `colour.3mf` (5.6M triangles), `colour-mid.3mf` (1,966,080 triangles)
-and the seven `big.*` files merged ones.
+and the seven mesh `big.*` files (not `big.gltf`) merged ones. The four GLB and glTF files get the
+tidy-up's copies, and their lines say `"parts":{"expected":…,"markers":…,"dropped":…,"line":…}`.
+Their sizes are worked out from `make_big.mjs` runs at small sizes, not from the full files: about
+926,600 bytes a tile (925,728 of buffers plus about 850 of JSON), about 4,130 a part, and about 45 MiB
+for each 4096 × 4096 PNG.
+- `parts.glb` (about 300 MiB, 340 named parts in three colours, and one point light on a turned node under
+  a turned parent, which the gate's lights check compares) and `big.gltf` (about 400 MiB of text: the same
+  model in one base64 buffer) keep their parts: `markers` equals `expected` (340), `dropped` is null.
+- `many.glb` (about 162 MiB, `PARTS_LINE` + 1,000 = 41,000 parts of 128 triangles) has more parts than a
+  copy keeps: `markers` is 0 and `dropped` equals `expected` (41,000).
+- `textured.glb` (about 231 MiB, five 4096 × 4096 PNGs, one per part) is mostly images, so its copy is
+  close to its own size, well under this route's 520 MiB cap. Its `build.peakRssGiB` is the route's
+  memory on images: glTF Transform's prune decodes every texture to find single-colour ones.
 - `exact.fbx` is there for its node transforms, which an OBJ does not have: Blender leaves a turn of
   about 3.8e-8 rad on its models, which glTF Transform's writer once dropped (`exactNodeTransforms` in
   `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko itself would never send it, but the gate runs the worker
@@ -187,6 +273,15 @@ and the seven `big.*` files merged ones.
     0.56 GiB; then the comparison with three's own loader as reference said `"ok":true`, with 17 of the 64
     rays hit and none mismatched, in 13.6 s at 1.58 GiB.
 
+The four GLB and glTF lines are compared by `compareGltfCopy` (`compare_copy.mjs`) against three's own
+reading of the original (`"reference":"three"`). The copy welds, joins and flattens by design, so objects
+and crease edges are not compared; its checks are the sizes and boxes (including the box of every vertex,
+which the viewer centres on), the triangle count, every drawn item, the materials, the parts, the lights
+(in any order: a joined copy lists a light that sat under a parent last) and the 64 rays. Its blind spots,
+none of which any of the four files has: morph targets (items are the base positions, while the boxes and
+the rays see the default weights applied), TANGENT (no item hashes it), and which nodes carry the part
+markers or under what names (only how many). GPU instancing is not one: the worker refuses it.
+
 The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
 (`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
 Every line's `compare` must end `"ok": true`; a failing one names its failed checks in `"failed"`. A line
@@ -194,8 +289,8 @@ with `"error"` fails: a verdict on the file, or `"crashed"` with the error's cla
 out-of-memory kill or a timeout, in the copy, the comparison or Modal). Each line also records how long
 the copy took and how much memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or
 24 GiB is a warning for larger real files. The gate has run on Modal (most recently on 2026-12-17, before
-`colour-mid.3mf` was added); no cost is recorded here, so read a run's cost from Modal's usage. `compare_copy.mjs`
-documents each check.
+`colour-mid.3mf` and the four GLB and glTF files were added); no cost is recorded here, so read a run's
+cost from Modal's usage. `compare_copy.mjs` documents each check.
 
 Only two lines may say `"reference":"stream"`, where the worker's streaming reader stands in for three's
 own loader, each with `"fallback":"size limit (model XML over 160 MiB)"`:
@@ -209,11 +304,30 @@ own loader, each with `"fallback":"size limit (model XML over 160 MiB)"`:
 160 MiB is just under the largest size at which three-through-linkedom was measured to work (162 MiB). A
 3MF whose zip directory does not give its model XML's size (not a zip, a ZIP64 directory, or a size left
 to a ZIP64 field) counts as over it, with `"fallback":"size limit (model XML size unknown)"`; none of the
-13 files is one, so no line may say that.
+17 files is one, so no line may say that.
 
 Those lines check the writer and the copy's restore, not the reader against three. Every other line must
 say `"reference":"three"`. A stand-in for any other reason fails its line (`"failed":["reference"]`, with
 the error's class in `"fallback"`): the reader would only be compared with itself.
+
+## The part line
+
+`PARTS_LINE` in `lib/model/glbCopy.ts` is the most parts a GLB or glTF copy keeps. A file with more gets a
+copy joined across parts, as a file without names does, and its Parts panel shows one line, "This model
+has too many parts to list them here." The line is the largest part count whose copy the viewer drew at 30
+frames a second or more while orbiting and answered a click in under 150 ms. Measured 2026-12-18 on this
+laptop (16 GB, Apple GPU), in Chrome on a production build, with the 2026-12-13 bench method
+(`~/Desktop/stiko-large-samples/runner/bench.mjs`, which mounts the real viewer on a temporary page), on
+copies of `make_big.mjs glb-many <parts>` made with `build_gltf.mjs --parts-line 1000000` (every part kept):
+
+| Parts | Copy (MiB) | Opened in (s) | Orbit (fps) | Click (ms) |
+|---|---|---|---|---|
+| 5,000 | 9.0 | 0.8 | 59.7 | 0 |
+| 10,000 | 18.1 | 1.1 | 59.8 | 0 |
+| 20,000 | 36.4 | 1.4 | 59.7 | 0 |
+| 40,000 | 72.9 | 2.6 | 58.2 | 0 |
+
+So `PARTS_LINE` is 40,000. Measure again after changing how the viewer draws or picks parts.
 
 ## Secret and deploy
 
@@ -229,7 +343,8 @@ the error's class in `"fallback"`): the reader would only be compared with itsel
   - `COPY_WORKER_SECRET`: the same value as in the Modal secret.
   - `SERVER_COPY_FORMATS=step,iges,brep`. The seven mesh formats (`obj`, `fbx`, `3mf`, `stl`, `ply`,
     `dae`, `3ds`) are added together once the mesh gate has run on Modal, keeping the STEP formats; a
-    format whose gate line failed stays off. `3dm` (Rhino) is ignored there
+    format whose gate line failed stays off. `glb` and `gltf` are added the same way once their four
+    gate lines pass. `3dm` (Rhino) is ignored there
     (`parseServerCopyFormats` in `lib/serverCopy.ts`): the worker refuses it until its own build passes
     the gate, and lifting that is part of the Rhino route.
   - optional `COPY_MONTHLY_CAP` (default 1000). Start low, for example 150, for the first days (see Cost).
@@ -248,9 +363,11 @@ the error's class in `"fallback"`): the reader would only be compared with itsel
 
 Remove formats from `SERVER_COPY_FORMATS` (or unset it) and redeploy on Vercel. That is enough to stop
 new copies: they stop being started, the browser goes back to keeping its own STEP, IGES and BREP
-conversions, and a big mesh file with no copy opens in the browser. Copies already attached keep opening
-in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh copies are
-not.
+conversions, and a big mesh, GLB or glTF file with no copy opens in the browser. Copies already attached
+keep opening in this viewer. STEP, IGES and BREP copies are ordinary GLBs at `converted_storage_key`; mesh
+copies are not. GLB and glTF copies are ordinary GLBs too, but meshopt-compressed: a viewer without the
+meshopt decoder (any deployment older than the 2b-B merge) cannot open them either, so the SQL below
+detaches them with the mesh copies.
 
 A mesh copy opens only in a viewer that has the copy plugin (`meshCopyPlugin` in `lib/model/meshCopy.ts`,
 which `configureCopyLoader` registers for `ModelViewerInner`).
@@ -263,14 +380,15 @@ usual `DATABASE_URL` procedure), so those files open as originals:
 ```sql
 SELECT count(*) FROM files
 WHERE converted_storage_key = storage_key || '.glb'
-  AND lower(filename) ~ '\.(obj|fbx|3mf|stl|ply|dae|3ds)$';
+  AND lower(filename) ~ '\.(obj|fbx|3mf|stl|ply|dae|3ds|glb|gltf)$';
 
 UPDATE files SET converted_storage_key = NULL, conversion_status = NULL, conversion_job_id = NULL
 WHERE converted_storage_key = storage_key || '.glb'
-  AND lower(filename) ~ '\.(obj|fbx|3mf|stl|ply|dae|3ds)$';
+  AND lower(filename) ~ '\.(obj|fbx|3mf|stl|ply|dae|3ds|glb|gltf)$';
 ```
 
-Browser-made variants end in `.optimized.glb` and are left alone.
+Browser-made variants end in `.optimized.glb` and are left alone: that includes a small GLB's own browser
+copy, which is never at `storage_key || '.glb'`, so it is never detached.
 
 After a full revert (`git revert` of the merge), also stop the Modal app:
 `modal app stop stiko-copy-worker`.

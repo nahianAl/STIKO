@@ -54,7 +54,7 @@ interface ViewerContainerProps {
   partColors: Record<string, string>;
   hiddenParts: string[];
   highlightedPart: string | null;
-  onPartsLoaded: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>) => void;
+  onPartsLoaded: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>, partsDropped: boolean) => void;
   onPartPick: (key: string) => void;
   // Measurement props. `measureActive` is 3D-only — PDFKonvaViewer reads the armed tool out of
   // `activeTool` itself. The rest go to whichever surface is on screen; each collects points in
@@ -131,11 +131,11 @@ interface ViewerContainerProps {
    */
   onDrawingConverted: (fileId: string, convertedStorageKey: string) => void;
   /**
-   * A big mesh-family file (OBJ, FBX, … over 100 MB) whose copy is not coming opens in the browser
-   * after all (noCopyOutcome in lib/serverCopy.ts): up to BROWSER_FALLBACK_MAX_BYTES (the "200 MB"
-   * rule), or at any size when its format's copies are switched off. Above that it shows the failure
-   * view instead. The page keeps the answer per file for this visit and passes it back here, so the
-   * original loads.
+   * A big mesh-format, GLB or glTF file (OBJ, FBX, …, GLB over 100 MB) whose copy is not coming opens in
+   * the browser after all (noCopyOutcome in lib/serverCopy.ts): up to BROWSER_FALLBACK_MAX_BYTES (the
+   * "200 MB" rule), or at any size when its format's copies are switched off. Above that it shows the
+   * failure view instead, as does a mesh-format file whose copy failed for good. The page keeps the
+   * answer per file for this visit and passes it back here, so the original loads.
    */
   browserFallback?: boolean;
   onBrowserFallback?: (fileId: string) => void;
@@ -191,9 +191,10 @@ export default function ViewerContainer({
   // No `kind` value means 3D (images and video are 'other' too): the render below asks the same question.
   const isModel = opensAsModel(file.filename, file.convertedStorageKey);
   // A file over 100 MB with no copy yet that this tab never fetches or converts: STEP / IGES / BREP, or
-  // a mesh-family file (lib/serverCopy.ts, skipsBrowser). The viewer waits for the server copy
-  // instead. A mesh-family file with no copy coming opens in the browser after all (browserFallback),
-  // when noCopyOutcome allows it: up to BROWSER_FALLBACK_MAX_BYTES, or copies switched off.
+  // a mesh-format, GLB or glTF file (lib/serverCopy.ts, skipsBrowser). The viewer waits for the server
+  // copy instead. A mesh-format, GLB or glTF file with no copy coming opens in the browser after all
+  // (browserFallback), when noCopyOutcome allows it: up to BROWSER_FALLBACK_MAX_BYTES, or copies switched
+  // off.
   const skipBrowser = skipsBrowser(file.filename, file.fileSize, file.convertedStorageKey) && !browserFallback;
 
   // Fetch presigned URL
@@ -248,11 +249,12 @@ export default function ViewerContainer({
   }, [url, skipBrowser, canSaveViewerCopy, copyFileId, copyFilename]);
 
   // A file that wants a server copy and has none yet (wantsServerCopy: a STEP / IGES / BREP file, or a
-  // mesh-family file over 100 MiB): ask the server to make one (lib/serverCopy.ts) and, if the
-  // browser's own conversion fails while a copy is coming, wait for the copy instead of showing the
-  // error. A mesh-family file with no copy coming goes back to the browser (onNoCopy) when noCopyOutcome
-  // allows it (up to BROWSER_FALLBACK_MAX_BYTES, or copies switched off). What reached the screen, or
-  // failed, is kept per viewerKey, so the copy's own load starts clean in the very render its key appears.
+  // mesh-format, GLB or glTF file over 100 MiB): ask the server to make one (lib/serverCopy.ts) and, if
+  // the browser's own conversion fails while a copy is coming, wait for the copy instead of showing the
+  // error. A mesh-format, GLB or glTF file with no copy coming goes back to the browser (onNoCopy) when
+  // noCopyOutcome allows it (up to BROWSER_FALLBACK_MAX_BYTES, or copies switched off). What reached the
+  // screen, or failed, is kept per viewerKey, so the copy's own load starts clean in the very render its
+  // key appears.
   const [shownKey, setShownKey] = useState<string | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
   const copyView = useServerCopy({
@@ -315,10 +317,10 @@ export default function ViewerContainer({
   }
 
   // Too large for the browser to try: wait for the server's copy. When it lands, onCopy records it on
-  // the file, skipBrowser turns false, and the model opens from the copy like any other. A mesh-family
-  // file with no copy coming turns skipBrowser false through browserFallback instead, and its original
-  // loads, unless it is over BROWSER_FALLBACK_MAX_BYTES with its copies switched on: then it stays here
-  // and shows the failure.
+  // the file, skipBrowser turns false, and the model opens from the copy like any other. A mesh-format,
+  // GLB or glTF file with no copy coming turns skipBrowser false through browserFallback instead, and its
+  // original loads, unless it is over BROWSER_FALLBACK_MAX_BYTES with its copies switched on, or is a
+  // mesh-format file whose copy failed for good: then it stays here and shows the failure.
   if (skipBrowser) {
     return <ServerCopyWaiter view={copyView === 'idle' ? 'waiting' : copyView} large />;
   }

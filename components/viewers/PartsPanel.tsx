@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cascadeToDescendants, flattenParts, type PartNode } from '@/lib/model/partTree';
+import { TOO_MANY_PARTS_NOTE, partsPanelContent } from '@/lib/model/glbCopy';
 import ColorPickerPopover from '@/components/markup/ColorPickerPopover';
 
 /**
@@ -46,6 +47,7 @@ function visibleRows(parts: PartNode[], collapsed: Set<string>, depth = 0): Row[
 
 export default function PartsPanel({
   parts,
+  partsDropped = false,
   hiddenParts,
   partColors,
   effectiveColor,
@@ -59,6 +61,11 @@ export default function PartsPanel({
   onHoverPart,
 }: {
   parts: PartNode[];
+  /**
+   * The model is a server copy that dropped its parts, too many to list (lib/model/glbCopy.ts):
+   * `parts` is empty, and the pill opens on TOO_MANY_PARTS_NOTE instead of a list.
+   */
+  partsDropped?: boolean;
   hiddenParts: string[];
   /** Explicit overrides only — what the Reset action clears. */
   partColors: Record<string, string>;
@@ -214,7 +221,27 @@ export default function PartsPanel({
   // upstream, a legacy/OBJ/STL file that genuinely has no part information never gets ANY parts
   // reported here in the first place, so showing an empty-state message on every old file would
   // be noise with no action behind it. This return only ever fires for that case now.
-  if (parts.length === 0) return null;
+  // The one exception is a server copy that dropped its parts (partsDropped): it says so.
+  const content = partsPanelContent(parts.length, partsDropped);
+  if (content === 'none') return null;
+  if (content === 'note') {
+    return (
+      <div className="relative select-none">
+        {open && (
+          <div className="mb-1.5 w-72 overflow-hidden rounded-panel bg-white shadow-stiko-sheet border border-stiko-border">
+            <div className="px-3 py-3 text-xs text-stiko-muted">{TOO_MANY_PARTS_NOTE}</div>
+          </div>
+        )}
+        <button
+          onClick={() => onOpenChange(!open)}
+          aria-expanded={open}
+          className="flex items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-xs shadow-stiko-sheet border border-stiko-border"
+        >
+          Parts
+        </button>
+      </div>
+    );
+  }
 
   // Windowed: a model can carry thousands of parts, and rendering a DOM row for each would
   // cost more than the whole render loop it sits over. Row height is fixed, so the slice is

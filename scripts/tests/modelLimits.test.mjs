@@ -38,7 +38,7 @@ test('the large formats follow the copy switch, always in the order STEP, IGES, 
 });
 
 test('with copies switched off, nobody gets the large limit', () => {
-  for (const setting of [undefined, '', 'glb,gltf']) {
+  for (const setting of [undefined, '', 'sldprt,rhino', '3dm']) {
     assert.deepEqual(uploadLimitsFor('admin@example.com', LIST, setting), DEFAULT_UPLOAD_LIMITS, String(setting));
   }
 });
@@ -103,7 +103,8 @@ test('the messages: the admin one names only the formats switched on', () => {
 test('the limits answer is checked before it is trusted', () => {
   assert.deepEqual(parseUploadLimits(admin), admin);
   assert.deepEqual(parseUploadLimits(DEFAULT_UPLOAD_LIMITS), DEFAULT_UPLOAD_LIMITS);
-  assert.deepEqual(parseUploadLimits({ ...admin, largeModelFormats: ['brep', 'glb', 'step'] }).largeModelFormats, ['step', 'brep']);
+  assert.deepEqual(parseUploadLimits({ ...admin, largeModelFormats: ['brep', 'sldprt', 'step'] }).largeModelFormats, ['step', 'brep']);
+  assert.deepEqual(parseUploadLimits({ ...admin, largeModelFormats: ['gltf', 'brep', 'glb'] }).largeModelFormats, ['brep', 'glb', 'gltf']);
   for (const bad of [
     null, 'x', {}, { ...admin, maxModelBytes: '100' }, { ...admin, maxModelBytes: 0 },
     { ...admin, largeModelBytes: 'big' }, { ...admin, largeModelFormats: 'step' },
@@ -171,4 +172,20 @@ test('mesh formats get the large limit only when switched on, and the message na
   assert.equal(modelLimitFor('m.3dm', some), MAX_MODEL_BYTES);
   assert.deepEqual(parseUploadLimits({ maxModelBytes: MAX_MODEL_BYTES, largeModelBytes: LARGE_MODEL_BYTES, largeModelFormats: ['3dm', 'obj', 'step'] }).largeModelFormats, ['step', 'obj', '3dm']);
   assert.equal(tooLargeMessage(uploadLimitsFor('someone@example.com', LIST, MESH)), '3D files can be up to 100 MB.');
+});
+
+test('GLB and glTF get the large limit only when switched on, and the message names them last', () => {
+  const on = uploadLimitsFor('admin@example.com', LIST, 'step,iges,brep,obj,fbx,3mf,stl,ply,dae,3ds,glb,gltf');
+  assert.deepEqual(on.largeModelFormats, ['step', 'iges', 'brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', 'glb', 'gltf']);
+  for (const name of ['d.glb', 'd.GLB', 'd.gltf']) {
+    assert.equal(modelLimitFor(name, on), LARGE_MODEL_BYTES, name);
+    assert.equal(modelLimitFor(name, person), MAX_MODEL_BYTES, name);
+  }
+  assert.equal(
+    tooLargeMessage(on),
+    'STEP, IGES, BREP, OBJ, FBX, 3MF, STL, PLY, DAE, 3DS, GLB and glTF files can be up to 500 MB. Other 3D files can be up to 100 MB.'
+  );
+  const glbOnly = uploadLimitsFor('admin@example.com', LIST, 'glb');
+  assert.equal(tooLargeMessage(glbOnly), 'GLB files can be up to 500 MB. Other 3D files can be up to 100 MB.');
+  assert.equal(modelLimitFor('d.gltf', glbOnly), MAX_MODEL_BYTES);
 });

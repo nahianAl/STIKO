@@ -14,10 +14,12 @@ import { MAX_MODEL_BYTES, extensionOf } from './fileFormats.ts';
 /**
  * Server viewing copies: a file gets a GLB made once by the copy worker (copy-worker/, on Modal),
  * stored as its converted_storage_key, so no browser has to convert or parse it on every open.
- * Two families:
+ * Three families:
  *   cad   STEP, IGES, BREP: copied at every size (spec 2026-12-13-step-server-copies-design.md)
  *   mesh  OBJ, FBX, 3MF, STL, PLY, DAE, 3DS, Rhino: copied only over MAX_MODEL_BYTES, the files a
  *         browser is never given (spec 2026-12-15-large-mesh-copies-design.md)
+ *   gltf  GLB, glTF: as mesh, only over MAX_MODEL_BYTES; the copy is the browser's own tidy-up, made
+ *         on the server, and keeps the Parts panel (spec 2026-12-18-large-glb-copies-design.md)
  *
  * Every rule lives here, pure, so the start and callback routes, the uploader and the viewer share
  * one definition and `node --test` covers it. Relative imports only (tested by node --test).
@@ -26,20 +28,25 @@ import { MAX_MODEL_BYTES, extensionOf } from './fileFormats.ts';
 /** The formats without a Parts panel, by extension. Rhino's label is "Rhino" (lib/modelLimits.ts). */
 export const MESH_COPY_FORMATS = ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm'] as const;
 export type MeshCopyFormat = (typeof MESH_COPY_FORMATS)[number];
-export type ServerCopyFormat = OcctFormat | MeshCopyFormat;
-export type CopyFamily = 'cad' | 'mesh';
+/** GLB and glTF: their copy is lib/model/optimizeGlb.ts run by the worker (copy-worker/gltf/). */
+export const GLTF_COPY_FORMATS = ['glb', 'gltf'] as const;
+export type GltfCopyFormat = (typeof GLTF_COPY_FORMATS)[number];
+export type ServerCopyFormat = OcctFormat | MeshCopyFormat | GltfCopyFormat;
+export type CopyFamily = 'cad' | 'mesh' | 'gltf';
 
 /** Every server-copy format, in the order messages name them. */
-export const SERVER_COPY_FORMAT_ORDER: readonly ServerCopyFormat[] = ['step', 'iges', 'brep', ...MESH_COPY_FORMATS];
+export const SERVER_COPY_FORMAT_ORDER: readonly ServerCopyFormat[] = ['step', 'iges', 'brep', ...MESH_COPY_FORMATS, ...GLTF_COPY_FORMATS];
 
 const MESH_SET: ReadonlySet<string> = new Set(MESH_COPY_FORMATS);
+const GLTF_SET: ReadonlySet<string> = new Set(GLTF_COPY_FORMATS);
 
-/** 'a.stp' → 'step', 'b.igs' → 'iges', 'c.brep' → 'brep', 'd.OBJ' → 'obj', …; null for anything else. */
+/** 'a.stp' → 'step', 'b.igs' → 'iges', 'c.brep' → 'brep', 'd.OBJ' → 'obj', 'e.glb' → 'glb', …; null for anything else. */
 export function serverCopyFormatOf(filename: string): ServerCopyFormat | null {
   const occt = occtFormatOf(filename);
   if (occt) return occt;
   const ext = extensionOf(filename);
-  return MESH_SET.has(ext) ? (ext as MeshCopyFormat) : null;
+  if (MESH_SET.has(ext)) return ext as MeshCopyFormat;
+  return GLTF_SET.has(ext) ? (ext as GltfCopyFormat) : null;
 }
 
 export function isServerCopyFilename(filename: string): boolean {
@@ -47,12 +54,13 @@ export function isServerCopyFilename(filename: string): boolean {
 }
 
 export function copyFamilyOf(format: ServerCopyFormat): CopyFamily {
-  return MESH_SET.has(format) ? 'mesh' : 'cad';
+  if (MESH_SET.has(format)) return 'mesh';
+  return GLTF_SET.has(format) ? 'gltf' : 'cad';
 }
 
 /**
- * Whether this file gets a server copy at all: every STEP / IGES / BREP file, and a mesh-format file
- * over MAX_MODEL_BYTES. The one question the viewer, the uploader and the start route ask.
+ * Whether this file gets a server copy at all: every STEP / IGES / BREP file, and a mesh-format, GLB or
+ * glTF file over MAX_MODEL_BYTES. The one question the viewer, the uploader and the start route ask.
  */
 export function wantsServerCopy(filename: string, fileSize: number): boolean {
   const format = serverCopyFormatOf(filename);
@@ -87,6 +95,19 @@ export function serverCopyEnabled(
 ): boolean {
   const format = serverCopyFormatOf(filename);
   return format !== null && parseServerCopyFormats(value).includes(format);
+}
+
+/**
+ * Whether the server, not the browser, makes this file's viewing copy: its format is switched on and the file
+ * wants a copy (wantsServerCopy). The variant route refuses the browser's own copy only then: a GLB of 100 MiB
+ * or less keeps the browser's tidy-up while `glb` is switched on. Server-only, as serverCopyEnabled.
+ */
+export function serverMakesCopy(
+  filename: string,
+  fileSize: number,
+  value: string | undefined = process.env.SERVER_COPY_FORMATS
+): boolean {
+  return serverCopyEnabled(filename, value) && wantsServerCopy(filename, fileSize);
 }
 
 export const COPY_CLAIM_PREFIX = 'copy:';
@@ -170,13 +191,14 @@ export function copyExpected(ok: boolean, body: CopyStatusBody | null): boolean 
 }
 
 /**
- * The biggest mesh-family file (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS) the viewer opens in the browser
- * when no server copy is coming: the "200 MB" rule. Counted the way LARGE_MODEL_BYTES counts its
- * "500 MB" (lib/modelLimits.ts): the promised size plus the tiers' hidden buffer. The planned tiers
- * accept 100 / 210 / 520 MiB and advertise 100 / 200 / 500 MB, so any file the Standard tier accepts
- * still falls back to the browser. Measured earlier: about 200 MiB opens in the browser, slowly;
- * bigger files freeze or crash the tab. It lives here, not in modelLimits.ts, because modelLimits.ts
- * imports this file (a second import the other way would be a cycle) and only noCopyOutcome uses it.
+ * The biggest mesh-format, GLB or glTF file (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS, GLB, glTF) the viewer
+ * opens in the browser when no server copy is coming: the "200 MB" rule. Counted the way
+ * LARGE_MODEL_BYTES counts its "500 MB" (lib/modelLimits.ts): the promised size plus the tiers' hidden
+ * buffer. The planned tiers accept 100 / 210 / 520 MiB and advertise 100 / 200 / 500 MB, so any file the
+ * Standard tier accepts still falls back to the browser. Measured earlier: about 200 MiB opens in the
+ * browser, slowly; bigger files freeze or crash the tab. It lives here, not in modelLimits.ts, because
+ * modelLimits.ts imports this file (a second import the other way would be a cycle) and only
+ * noCopyOutcome uses it.
  */
 export const BROWSER_FALLBACK_MAX_BYTES = 210 * 1024 * 1024;
 
@@ -184,9 +206,13 @@ export const BROWSER_FALLBACK_MAX_BYTES = 210 * 1024 * 1024;
  * For a file the browser skips, when the start route says no copy is coming. 'failed' shows the
  * failure view. 'browser' opens the original in the browser, as before copies existed.
  *
- * A STEP / IGES / BREP file always fails: the browser cannot convert it at this size. A mesh-format
- * file is decided by what the route said:
- *   - its copy failed for good (200, status 'failed', no reason): 'failed', at any size;
+ * A STEP / IGES / BREP file always fails: the browser cannot convert it at this size. A mesh-format,
+ * GLB or glTF file is decided by what the route said:
+ *   - its copy failed for good (200, status 'failed', no reason): a mesh-format file 'failed', at any
+ *     size; a GLB or glTF file 'browser' while it is at most BROWSER_FALLBACK_MAX_BYTES, 'failed' above
+ *     it. The GLB route refuses or caps files the browser opens today (GPU instancing; WebP, AVIF or
+ *     texture transforms required; a quantized file whose copy is over 520 MiB; a timeout), and its
+ *     verdict must not stop one of them opening;
  *   - copies switched off for its format (reason 'disabled', the route's 503): 'browser', at any size,
  *     which is what happened to it before copies existed;
  *   - any other no-copy answer (reason 'not-configured', 'capped' or 'retry', a refusal without one of
@@ -201,7 +227,9 @@ export function noCopyOutcome(
 ): 'failed' | 'browser' {
   const format = serverCopyFormatOf(filename);
   if (!format || copyFamilyOf(format) === 'cad') return 'failed';
-  if (ok && body?.conversionStatus === 'failed' && !body.reason) return 'failed';
+  // A copy failed for good: final for a mesh-format file; a GLB or glTF file takes the size rule below.
+  const failedForGood = ok && body?.conversionStatus === 'failed' && !body.reason;
+  if (failedForGood && copyFamilyOf(format) === 'mesh') return 'failed';
   if (body?.reason === 'disabled') return 'browser';
   return fileSize <= BROWSER_FALLBACK_MAX_BYTES ? 'browser' : 'failed';
 }

@@ -21,7 +21,7 @@ import { EXTMeshoptCompression } from '@gltf-transform/extensions';
 import { flatten, join, prune, reorder, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 import { THREE, imageBytes } from './three_env.mjs';
-import { fastDedup, unshareAccessors, unshareMeshes } from './fastDedup.ts';
+import { fastDedup, unshareAccessors, unshareMeshes } from '../../lib/model/fastDedup.ts';
 import { EDGE_MAX_TRIANGLES } from '../../lib/model/buildEdges.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../lib/model/upAxis.ts';
 import {
@@ -209,6 +209,50 @@ function exactNodeTransforms(doc, json) {
 }
 
 /**
+ * What the viewer centres a document on, as [primitive, world matrix] in the order GLTFLoader's scene holds
+ * them: every primitive with a POSITION under the default scene (the first scene when none is the default,
+ * as GLTFLoader picks), its nodes composed as three composes them; for STL and PLY (`single`) only the one
+ * geometry the viewer draws, meshCopyGeometry, untransformed.
+ */
+function centringParts(doc, single) {
+  const parts = [];
+  const value = (v, unit) => (v.every(Number.isFinite) ? v : unit); // exactNodeTransforms leaves a NaN out
+  const visit = (node, parent) => {
+    const world = new THREE.Matrix4().compose(
+      new THREE.Vector3().fromArray(value(node.getTranslation(), [0, 0, 0])),
+      new THREE.Quaternion().fromArray(value(node.getRotation(), [0, 0, 0, 1])),
+      new THREE.Vector3().fromArray(value(node.getScale(), [1, 1, 1])),
+    ).premultiply(parent);
+    for (const primitive of node.getMesh()?.listPrimitives() ?? []) if (primitive.getAttribute('POSITION')) parts.push([primitive, world, node]);
+    for (const child of node.listChildren()) visit(child, world);
+  };
+  const scene = doc.getRoot().getDefaultScene() ?? doc.getRoot().listScenes()[0];
+  for (const node of scene?.listChildren() ?? []) visit(node, new THREE.Matrix4());
+  // GLTFLoader makes a Mesh of a TRIANGLES, TRIANGLE_STRIP or TRIANGLE_FAN primitive.
+  return single ? parts.filter(([p]) => p.getMode() >= 4).slice(0, 1).map(([p, , node]) => [p, new THREE.Matrix4(), node]) : parts;
+}
+
+/** The box of every POSITION vertex of `parts` (centringParts), drawn or not, in world space. */
+function boxOfParts(parts) {
+  const box = new THREE.Box3();
+  const point = new THREE.Vector3();
+  const element = [0, 0, 0];
+  for (const [primitive, world] of parts) {
+    const position = primitive.getAttribute('POSITION');
+    for (let i = 0, n = position.getCount(); i < n; i++) box.expandByPoint(point.fromArray(position.getElement(i, element)).applyMatrix4(world));
+  }
+  return box;
+}
+
+/**
+ * The box the viewer centres a document on (keepCentringBox): every POSITION vertex of centringParts, drawn
+ * or not, in world space. Empty when there is none.
+ */
+export function centringBoxOf(doc, single = false) {
+  return boxOfParts(centringParts(doc, single));
+}
+
+/**
  * The viewer centres a model on the box of EVERY vertex, drawn or not, hidden or not: <Center precise> in
  * ModelViewerInner is three's Box3#setFromObject(…, true). Pins, measurements and markup are stored around
  * that centre. A merged copy's weld and join keep only the vertices something draws, so an orphan (real PLY,
@@ -218,46 +262,48 @@ function exactNodeTransforms(doc, json) {
  * STL and PLY only the one geometry it draws, meshCopyGeometry, untransformed), and where it falls short of
  * `box`, the original's, appends the missing corner (box.min, box.max, or both) to one indexed primitive as
  * a vertex its index never names, so nothing draws it. Its other attributes repeat the primitive's first
- * vertex: valid values, used by nothing. Returns how many vertices it appended.
+ * vertex: valid values, used by nothing; its morph targets' deltas are 0. Returns how many vertices it appended.
  * The corner is float32 in that primitive's frame, so past the drawn part it keeps float32 precision at its
  * own distance (about 1e-5 at 400 units off); the gate allows exactly that (compare_copy.mjs
  * centringAllowance).
+ * Also run on a GLB copy (copy-worker/gltf/gltf_copy.mjs), with the original's box from centringBoxOf.
  */
-function keepCentringBox(doc, box, single) {
+export function keepCentringBox(doc, box, single) {
   if (box.isEmpty()) return 0;
-  const parts = []; // [primitive, world matrix], in the order GLTFLoader's scene holds them
-  const value = (v, unit) => (v.every(Number.isFinite) ? v : unit); // exactNodeTransforms leaves a NaN out
-  const visit = (node, parent) => {
-    const world = new THREE.Matrix4().compose(
-      new THREE.Vector3().fromArray(value(node.getTranslation(), [0, 0, 0])),
-      new THREE.Quaternion().fromArray(value(node.getRotation(), [0, 0, 0, 1])),
-      new THREE.Vector3().fromArray(value(node.getScale(), [1, 1, 1])),
-    ).premultiply(parent);
-    for (const primitive of node.getMesh()?.listPrimitives() ?? []) if (primitive.getAttribute('POSITION')) parts.push([primitive, world]);
-    for (const child of node.listChildren()) visit(child, world);
-  };
-  for (const node of doc.getRoot().getDefaultScene().listChildren()) visit(node, new THREE.Matrix4());
-  // GLTFLoader makes a Mesh of a TRIANGLES, TRIANGLE_STRIP or TRIANGLE_FAN primitive.
-  const measured = single ? parts.filter(([p]) => p.getMode() >= 4).slice(0, 1).map(([p]) => [p, new THREE.Matrix4()]) : parts;
-  const have = new THREE.Box3();
+  const measured = centringParts(doc, single);
+  const have = boxOfParts(measured);
   const point = new THREE.Vector3();
-  const element = [0, 0, 0];
-  for (const [primitive, world] of measured) {
-    const position = primitive.getAttribute('POSITION');
-    for (let i = 0, n = position.getCount(); i < n; i++) have.expandByPoint(point.fromArray(position.getElement(i, element)).applyMatrix4(world));
-  }
   const axes = ['x', 'y', 'z'];
   const corners = [];
   if (axes.some((k) => have.min[k] > box.min[k])) corners.push(box.min);
   if (axes.some((k) => have.max[k] < box.max[k])) corners.push(box.max);
   // join compacts, and so indexes, every primitive, points too (compactPrimitive, glTF Transform 4.4.2).
-  const [primitive, world] = measured.find(([p, m]) => p.getIndices() && m.determinant() !== 0 && p.getAttribute('POSITION').getCount() > 0) ?? [];
+  const usable = ([p, m]) => p.getIndices() && m.determinant() !== 0 && p.getAttribute('POSITION').getCount() > 0;
+  // Better on a primitive with no morph targets and no skin joints: three would skin the corner with vertex
+  // 0's joints, and a target needs a delta for it (below). A mesh copy has neither.
+  const plain = ([p]) => p.listTargets().length === 0 && !p.getAttribute('JOINTS_0');
+  let [primitive, world, node] = measured.find((e) => usable(e) && plain(e)) ?? measured.find(usable) ?? [];
   if (!corners.length || !primitive) return 0;
+  // A mesh several nodes draw would draw the corner at each of them, past the box: its node gets a mesh of
+  // its own first. optimizeGlb's dedup shares equal meshes (and join leaves them shared); a mesh copy's never
+  // are (unshareMeshes).
+  const mesh = node.getMesh();
+  if (mesh.listParents().filter((p) => p.propertyType === PropertyType.NODE).length > 1) {
+    const own = mesh.clone();
+    for (const prim of own.listPrimitives()) {
+      const mine = prim.clone();
+      own.removePrimitive(prim).addPrimitive(mine);
+      if (prim === primitive) primitive = mine;
+    }
+    node.setMesh(own);
+  }
   const count = primitive.getAttribute('POSITION').getCount();
   const local = world.clone().invert();
+  // What anything else also holds (another primitive, a morph target, a skin) is copied before it grows.
+  const heldElsewhere = (property, holder) => property.listParents().some((p) => p !== holder && p.propertyType !== PropertyType.ROOT);
   for (const semantic of primitive.listSemantics()) {
     let accessor = primitive.getAttribute(semantic);
-    if (accessor.listParents().some((p) => p !== primitive && p.propertyType === PropertyType.PRIMITIVE)) {
+    if (heldElsewhere(accessor, primitive)) {
       accessor = accessor.clone();
       primitive.setAttribute(semantic, accessor);
     }
@@ -270,6 +316,28 @@ function keepCentringBox(doc, box, single) {
     corners.forEach((corner, k) => {
       accessor.setElement(count + k, semantic === 'POSITION' ? point.copy(corner).applyMatrix4(local).toArray() : first);
     });
+  }
+  // Each morph target gets a delta of 0 for each corner: the corner stays put under any weight, and every
+  // target keeps POSITION's count, as glTF requires (three would read past its end: a NaN box).
+  const targets = primitive.listTargets();
+  const ownTargets = targets.map((target) => (heldElsewhere(target, primitive) ? target.clone() : target));
+  if (ownTargets.some((target, i) => target !== targets[i])) {
+    // Removed and added in turn, so the targets keep their order: weights are matched by position.
+    for (const target of targets) primitive.removeTarget(target);
+    for (const target of ownTargets) primitive.addTarget(target);
+  }
+  for (const target of ownTargets) {
+    for (const semantic of target.listSemantics()) {
+      let accessor = target.getAttribute(semantic);
+      if (heldElsewhere(accessor, target)) {
+        accessor = accessor.clone();
+        target.setAttribute(semantic, accessor);
+      }
+      const old = accessor.getArray();
+      const array = new old.constructor(old.length + corners.length * accessor.getElementSize()); // the new deltas are 0
+      array.set(old);
+      accessor.setArray(array);
+    }
   }
   return corners.length;
 }
@@ -527,12 +595,15 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
   doc.getRoot().setDefaultScene(scene);
 
   if (mode === 'merged') {
+    // Accessors, meshes and skins only: a copy's materials and images are its own records (lib/model/meshCopy.ts),
+    // which dedup cannot see, so they are never merged.
+    const dedupTypes = [PropertyType.MESH, PropertyType.SKIN];
     await doc.transform(
-      fastDedup(),
+      fastDedup(dedupTypes),
       // cleanup: false on flatten and join: their own prune drops every empty node, extras or not, and
       // lights and light targets are empty nodes with extras. The prune below keeps them.
       flatten({ cleanup: false }),
-      fastDedup(),
+      fastDedup(dedupTypes),
       unshareAccessors(),
       weld(),
       unshareMeshes(),

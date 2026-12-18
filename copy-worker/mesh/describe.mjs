@@ -172,10 +172,15 @@ function* cornerLists(kind, start, end, at, mirrored) {
  * of its UVs and colour (HASHED); and each item's key, what
  * must match exactly: its material (materialSummary), whether it is hidden (the object or a parent),
  * triangle/segment/point (strips, loops and segment lists all draw segments), and its corners' attribute
- * hashes as a set. `materials` is how many material objects are drawn with. `{ normals: false }` leaves
- * normals out (`nrm` is null).
+ * hashes as a set. `materials` is how many material objects are drawn with, and `kinds` the distinct material
+ * summaries among them, as sorted hashes. `{ normals: false }` leaves normals out (`nrm` is null).
+ * `{ materialNames: false }` leaves the material's and its textures' names out of the summary: a GLB copy's
+ * dedup merges equal materials and textures whatever their names (lib/model/optimizeGlb.ts).
+ * `{ mappedUvs: true }` hashes only the UV sets a map of the item's material reads: a GLB copy's prune drops
+ * the others, which nothing draws (a copy that renumbers its UV sets still fails: the maps' channels are
+ * in the material summary).
  */
-export async function drawnItems(root, { normals = true } = {}) {
+export async function drawnItems(root, { normals = true, materialNames = true, mappedUvs = false } = {}) {
   root.updateMatrixWorld(true);
   const drawables = [];
   root.traverse((o) => { if (drawableType(o) && o.geometry?.attributes?.position?.count) drawables.push(o); });
@@ -214,18 +219,23 @@ export async function drawnItems(root, { normals = true } = {}) {
     const { position, normal } = g.attributes;
     normalMatrix.getNormalMatrix(o.matrixWorld);
     const at = (k) => (g.index ? g.index.getX(k) : k);
-    const hashed = HASHED.map((name, slot) => [slot, g.attributes[name]]).filter(([, attribute]) => attribute);
-    const attrOf = (vi) => {
-      let h = FNV;
-      for (const [slot, attribute] of hashed) {
-        h = mix(h, slot + 1);
-        for (let k = 0; k < attribute.itemSize; k++) h = mix(h, bitsOf(attribute.getComponent(vi, k)));
-      }
-      return h;
-    };
     for (const [start, end, material] of drawnRanges(o)) {
       if (!material) continue;
-      if (!materialHashes.has(material)) materialHashes.set(material, hashString(JSON.stringify(await materialSummary(material))));
+      const read = mappedUvs ? mappedUvNames(material) : null;
+      const hashed = HASHED.map((name, slot) => [slot, g.attributes[name]])
+        .filter(([slot, attribute]) => attribute && (!read || HASHED[slot] === 'color' || read.has(HASHED[slot])));
+      const attrOf = (vi) => {
+        let h = FNV;
+        for (const [slot, attribute] of hashed) {
+          h = mix(h, slot + 1);
+          for (let k = 0; k < attribute.itemSize; k++) h = mix(h, bitsOf(attribute.getComponent(vi, k)));
+        }
+        return h;
+      };
+      if (!materialHashes.has(material)) {
+        const summary = await materialSummary(material);
+        materialHashes.set(material, hashString(JSON.stringify(materialNames ? summary : withoutNames(summary))));
+      }
       const base = mix(mix(materialHashes.get(material), hidden), code);
       for (const list of cornerLists(kind, start, end, at, mirrored)) {
         out.corners[i] = list.length;
@@ -255,7 +265,26 @@ export async function drawnItems(root, { normals = true } = {}) {
   }
   if (i !== n || c !== cornersTotal) throw new Error('drawnItems: count mismatch');
   out.materials = materialHashes.size;
+  out.kinds = [...new Set(materialHashes.values())].sort((x, y) => x - y);
   return out;
+}
+
+/** The UV attributes a material's maps read ('uv' for channel 0, 'uv1' to 'uv3' for the others). */
+function mappedUvNames(material) {
+  const names = new Set();
+  for (const value of Object.values(material)) if (value?.isTexture) names.add(value.channel ? `uv${value.channel}` : 'uv');
+  return names;
+}
+
+/** A material summary without the material's own name and its textures' names. */
+function withoutNames(summary) {
+  const { name: _material, ...props } = summary.props;
+  const maps = {};
+  for (const [key, map] of Object.entries(summary.maps)) {
+    const { name: _texture, ...textureProps } = map.props;
+    maps[key] = { ...map, props: textureProps };
+  }
+  return { ...summary, props, maps };
 }
 
 /** Unit normals agree to 32-bit rounding after a transform: about 8 float32 steps at 1.0. */

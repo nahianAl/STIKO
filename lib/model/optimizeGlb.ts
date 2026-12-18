@@ -3,13 +3,13 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import {
   convertPrimitiveToLines,
   convertPrimitiveToTriangles,
-  dedup,
   flatten,
   join,
   joinPrimitives,
   prune,
   weld,
 } from '@gltf-transform/functions';
+import { fastDedup, unshareAccessors, unshareMeshes } from './fastDedup.ts';
 import { PART_MARKER } from './partTree.ts';
 
 /**
@@ -53,6 +53,16 @@ export interface OptimizeCounts {
 export interface OptimizeStats {
   before: OptimizeCounts;
   after: OptimizeCounts;
+}
+
+export interface OptimizeOptions {
+  /**
+   * The most parts the result keeps. A file stamped with more is tidied as a file without parts (the
+   * unsegmented steps below) and keeps no markers; `stats.before.parts` still says how many it had. Only the
+   * server copy sets it (copy-worker/gltf/build_gltf.mjs, PARTS_LINE in lib/model/glbCopy.ts). No line by default.
+   * 1 or more, or Infinity (no line): anything else (NaN, 0, a negative number) throws a TypeError.
+   */
+  partsLine?: number;
 }
 
 export interface OptimizeResult {
@@ -148,7 +158,12 @@ function measure(doc: Document, bytes: number): OptimizeCounts {
   };
 }
 
-export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
+export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: OptimizeOptions = {}): Promise<OptimizeResult> {
+  // NaN would switch the line off, and 0 or less would tidy every file as one without parts: a caller's bug
+  // (the copy worker passes PARTS_LINE or a checked number), never something a file can cause.
+  if (typeof partsLine !== 'number' || Number.isNaN(partsLine) || partsLine < 1) {
+    throw new TypeError('optimizeGlb: partsLine must be a number of parts, 1 or more, or Infinity');
+  }
   const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
   const doc = await io.readBinary(new Uint8Array(input));
 
@@ -197,9 +212,10 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
   // This is the ONLY "does this node carry geometry" helper in the file. It used to have a
   // byte-identical twin (`carriesGeometry`) backing the old namesAnything discriminator —
   // two copies whose *agreement* was the load-bearing invariant of the two-mode design, which
-  // made that agreement incidental rather than structural. The discriminator is now
-  // `before.parts < 2` (parts are counted directly, post-stamping), so there is exactly one
-  // definition of "carries geometry" left, and nothing can drift out of sync with it.
+  // made that agreement incidental rather than structural. The discriminator is now the part
+  // count (`before.parts < 2`, or more parts than `partsLine`; counted directly, post-stamping),
+  // so there is exactly one definition of "carries geometry" left, and nothing can drift out of
+  // sync with it.
   const carriesGeometry = (node: Node): boolean =>
     node.getMesh() !== null || node.listChildren().some(carriesGeometry);
 
@@ -297,20 +313,25 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
   // its own unmerged mesh. Branching on the actual part count sidesteps that entirely: one
   // named RootNode over anonymous fragments stamps to one part and correctly takes the
   // unsegmented path below.
-  if (before.parts < 2) {
+  //
+  // A file with more parts than `partsLine` takes the same path: its parts are too many to list or to draw one
+  // by one, so it is tidied as if it named none.
+  if (before.parts < 2 || before.parts > partsLine) {
     // UNSEGMENTED MODE — byte-for-byte the pipeline that shipped before this feature. A file
     // that names nothing (or names only a single ancestor with no sibling parts) gets exactly
     // the optimization it always got, the viewer reports no parts, and the panel says so. This
     // is also the path the 7,995-primitive Rhino reference file takes when its objects are
-    // unnamed, so its 26-draw-call result is preserved.
+    // unnamed, so its 26-draw-call result is preserved. A file over the part line comes out the
+    // same way, with no parts; its server copy records how many it dropped (stikoParts,
+    // lib/model/glbCopy.ts), and its Parts panel shows a note saying there are too many to list.
     //
     // Clear every PART_MARKER first. join() below merges each same-material group into the
-    // group's FIRST node and keeps THAT node's extras — so if the lone stamped node from above
-    // happens to land as a merge destination, its marker survives into a file this branch has
-    // already decided (via before.parts < 2) has no parts to protect, and the surviving node
-    // now also silently contains the geometry of everything merged into it. There is nothing
-    // downstream of this mode that can still need the marker, since the whole point of taking
-    // this branch is that there is nothing to differentiate.
+    // group's FIRST node and keeps THAT node's extras — so if a stamped node from above happens
+    // to land as a merge destination, its marker survives into a file this branch has already
+    // decided (via before.parts < 2, or more parts than partsLine) keeps no parts, and the
+    // surviving node now also silently contains the geometry of everything merged into it.
+    // There is nothing downstream of this mode that can still need a marker, since the whole
+    // point of taking this branch is that no part is kept apart.
     doc.getRoot().listNodes().forEach((node) => {
       const extras = node.getExtras();
       if (extras[PART_MARKER] === undefined) return;
@@ -323,18 +344,27 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
 
     // Order is load-bearing: weld() must precede join(), or join() leaves a
     // KHR_mesh_primitive_restart state that weld() refuses outright.
+    //
+    // With a part line set (the server copy only), unshareMeshes gives every node that draws a shared
+    // mesh a mesh of its own first. After dedup, every copy of a repeated part (bolts, fixtures, any
+    // instanced object) draws one shared mesh, and join() is quadratic in those copies: 20,000 of one box
+    // took 19.7 s, and 1.5 s with it, the copy byte for byte the same (lib/model/fastDedup.ts). The
+    // browser never sets a line, so its output stays byte for byte what it was.
     await doc.transform(
-      dedup(),
+      fastDedup(),
       flatten(),
-      dedup(),
+      fastDedup(),
+      unshareAccessors(),
       weld(),
+      ...(Number.isFinite(partsLine) ? [unshareMeshes({ joinableOnly: true })] : []),
       join({ keepNamed: false }),
       prune({ keepLeaves: false })
     );
   } else {
     // SEGMENTED MODE — the file named its objects, so those names are the parts.
     await doc.transform(
-      dedup(),                      // merge identical accessors / materials / textures
+      fastDedup(),                  // merge identical accessors / materials / textures
+      unshareAccessors(),           // keeps weld() linear (lib/model/fastDedup.ts)
       weld(),                       // index and merge co-located vertices
       prune({ keepLeaves: true })   // keepLeaves so an emptied part node is not pruned away
     );
@@ -397,9 +427,10 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
   // Belt-and-braces, in case some future primitive shape still tempts join() into a restart
   // merge despite the normalisation above: refuse to hand back a document that requires an
   // extension three.js cannot read, rather than silently store one the viewer would render
-  // wrong. optimizeGlb is only ever called from runOptimize, which treats any throw as
-  // "upload the original" — so this can only make a file fall back to unoptimized, never
-  // corrupt what gets stored.
+  // wrong. In the browser optimizeGlb is called from runOptimize, which treats any throw as
+  // "upload the original"; on the copy worker (copy-worker/gltf/gltf_copy.mjs) a throw is a
+  // failed copy, which build_gltf.mjs reports with exit 1 and the worker retries — so this can
+  // only make a file fall back to unoptimized or uncopied, never corrupt what gets stored.
   const requiredExtensions = doc.getRoot().listExtensionsRequired();
   if (requiredExtensions.length > 0) {
     throw new Error(

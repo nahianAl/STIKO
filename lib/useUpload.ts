@@ -32,7 +32,7 @@ function afterRegistered(fileId: string, filename: string, bytes: number) {
     fetch(`/api/files/${fileId}/convert-cad`, { method: 'POST', keepalive: true }).catch(() => {});
   }
   // A server viewing copy (lib/serverCopy.ts): every STEP / IGES / BREP file, and an OBJ, FBX, 3MF, STL,
-  // PLY, DAE, 3DS or Rhino file over 100 MB. Started now so it is usually ready before anyone opens the
+  // PLY, DAE, 3DS, Rhino, GLB or glTF file over 100 MB. Started now so it is usually ready before anyone opens the
   // file. Nothing waits on it; the viewer asks again if this is lost, and the route answers 503 at once
   // while the format is switched off.
   if (wantsServerCopy(filename, bytes)) {
