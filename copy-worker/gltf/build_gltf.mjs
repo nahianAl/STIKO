@@ -21,7 +21,8 @@ process.on('unhandledRejection', (reason) => {
   process.exit(1);
 });
 const [src, dst, flag, value] = process.argv.slice(2);
-if (!src || !dst || !/\.(glb|gltf)$/i.test(src) || (flag !== undefined && (flag !== '--parts-line' || !/^\d+$/.test(value ?? '')))) {
+// --parts-line is a whole number, 1 or more: optimizeGlb throws a TypeError on 0, which would exit 1, a crash.
+if (!src || !dst || !/\.(glb|gltf)$/i.test(src) || (flag !== undefined && (flag !== '--parts-line' || !/^[1-9]\d*$/.test(value ?? '')))) {
   process.stderr.write('usage: build_gltf.mjs <in.glb|in.gltf> <out.glb> [--parts-line N]\n');
   process.exit(64);
 }

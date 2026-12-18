@@ -1,4 +1,6 @@
-import { PropertyType, type Accessor, type Document, type Mesh, type Transform } from '@gltf-transform/core';
+import {
+  PropertyType, type Accessor, type Document, type Mesh, type Node, type Transform,
+} from '@gltf-transform/core';
 import { dedup } from '@gltf-transform/functions';
 
 /**
@@ -201,18 +203,25 @@ export function unshareAccessors(): Transform {
  * join() compacts every primitive it joins into new arrays before moving it, so a mesh and primitives of
  * their own per node change nothing that is drawn: the scene's node order and every draw stay the same.
  * They can change the order of the meshes in the written GLB, because meshes are listed in the order they
- * were created and these copies are created in between the others, so optimizeGlb does not use it (its
- * output must stay byte for byte what it was). Their accessors SHARE the typed arrays, as
- * unshareAccessors' copies do: join only reads them.
+ * were created and these copies are created in between the others, so the browser's optimizeGlb never uses
+ * it (its output must stay byte for byte what it was); optimizeGlb runs it only for the server copy, when a
+ * part line is set. Their accessors SHARE the typed arrays, as unshareAccessors' copies do: join only reads
+ * them.
+ *
+ * `joinableOnly` leaves alone a node whose mesh join() will not join (joinTakes, below). join() keeps such a
+ * mesh shared, and gives it no quadratic cost; a mesh of its own per node would be written once per node,
+ * its data copied into the file each time (a file of 200 nodes drawing one morph-target quad and 200 drawing
+ * a plain one: 5.8 times the bytes). optimizeGlb asks for it; the mesh copies do not, so their bytes stay
+ * what they were.
  */
-export function unshareMeshes(): Transform {
+export function unshareMeshes({ joinableOnly = false }: { joinableOnly?: boolean } = {}): Transform {
   return (document: Document) => {
     const own = (a: Accessor): Accessor => document.createAccessor(a.getName()).setType(a.getType()).setArray(a.getArray())
       .setNormalized(a.getNormalized()).setSparse(a.getSparse()).setBuffer(a.getBuffer()).setExtras({ ...a.getExtras() });
     const seen = new Set<Mesh>();
     for (const node of document.getRoot().listNodes()) {
       const mesh = node.getMesh();
-      if (!mesh) continue;
+      if (!mesh || (joinableOnly && !joinTakes(node, mesh))) continue;
       if (!seen.has(mesh)) {
         seen.add(mesh);
         continue;
@@ -229,4 +238,16 @@ export function unshareMeshes(): Transform {
       node.setMesh(copy);
     }
   };
+}
+
+/**
+ * Whether join() (glTF Transform 4.4.2, `_joinLevel`) takes every primitive this node draws: it leaves
+ * alone an animated, skinned or GPU-instanced node, and a primitive with morph targets or a
+ * KHR_materials_volume material.
+ */
+function joinTakes(node: Node, mesh: Mesh): boolean {
+  if (node.getSkin() || node.getExtension('EXT_mesh_gpu_instancing')) return false;
+  if (node.listParents().some((p) => p.propertyType === PropertyType.ANIMATION_CHANNEL)) return false;
+  return mesh.listPrimitives().every((p) => p.listTargets().length === 0
+    && !p.getMaterial()?.getExtension('KHR_materials_volume'));
 }

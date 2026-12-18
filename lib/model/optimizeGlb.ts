@@ -9,7 +9,7 @@ import {
   prune,
   weld,
 } from '@gltf-transform/functions';
-import { fastDedup, unshareAccessors } from './fastDedup.ts';
+import { fastDedup, unshareAccessors, unshareMeshes } from './fastDedup.ts';
 import { PART_MARKER } from './partTree.ts';
 
 /**
@@ -60,6 +60,7 @@ export interface OptimizeOptions {
    * The most parts the result keeps. A file stamped with more is tidied as a file without parts (the
    * unsegmented steps below) and keeps no markers; `stats.before.parts` still says how many it had. Only the
    * server copy sets it (copy-worker/gltf/build_gltf.mjs, PARTS_LINE in lib/model/glbCopy.ts). No line by default.
+   * 1 or more, or Infinity (no line): anything else (NaN, 0, a negative number) throws a TypeError.
    */
   partsLine?: number;
 }
@@ -158,6 +159,11 @@ function measure(doc: Document, bytes: number): OptimizeCounts {
 }
 
 export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: OptimizeOptions = {}): Promise<OptimizeResult> {
+  // NaN would switch the line off, and 0 or less would tidy every file as one without parts: a caller's bug
+  // (the copy worker passes PARTS_LINE or a checked number), never something a file can cause.
+  if (typeof partsLine !== 'number' || Number.isNaN(partsLine) || partsLine < 1) {
+    throw new TypeError('optimizeGlb: partsLine must be a number of parts, 1 or more, or Infinity');
+  }
   const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
   const doc = await io.readBinary(new Uint8Array(input));
 
@@ -338,12 +344,19 @@ export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: 
 
     // Order is load-bearing: weld() must precede join(), or join() leaves a
     // KHR_mesh_primitive_restart state that weld() refuses outright.
+    //
+    // With a part line set (the server copy only), unshareMeshes gives every node that draws a shared
+    // mesh a mesh of its own first. After dedup, every copy of a repeated part (bolts, fixtures, any
+    // instanced object) draws one shared mesh, and join() is quadratic in those copies: 20,000 of one box
+    // took 19.7 s, and 1.5 s with it, the copy byte for byte the same (lib/model/fastDedup.ts). The
+    // browser never sets a line, so its output stays byte for byte what it was.
     await doc.transform(
       fastDedup(),
       flatten(),
       fastDedup(),
       unshareAccessors(),
       weld(),
+      ...(Number.isFinite(partsLine) ? [unshareMeshes({ joinableOnly: true })] : []),
       join({ keepNamed: false }),
       prune({ keepLeaves: false })
     );

@@ -360,3 +360,36 @@ test('a .gltf that starts with a UTF-8 BOM is read as the browser reads it', () 
   const compared = node(COMPARE, 'gltf', bom, copy);
   assert.equal(compared.status, 0, `${compared.stderr}${compared.stdout}`);
 });
+
+/**
+ * `copies` named bolts and as many named nuts, each set drawing ONE shared mesh (as a CAD assembly's repeated parts
+ * are once dedup has run), placed, turned and scaled apart. None of make_big's gate files shares a mesh.
+ */
+function repeatedDoc(copies) {
+  const doc = new Document();
+  const buffer = doc.createBuffer();
+  const scene = doc.createScene('s');
+  const shared = (name, color, uvs) => doc.createMesh(name)
+    .addPrimitive(quad(doc, buffer, doc.createMaterial(name).setBaseColorFactor(color), uvs));
+  const bolt = shared('bolt', [0.6, 0.6, 0.7, 1], null);
+  const nut = shared('nut', [0.8, 0.5, 0.1, 1], [0, 0, 1, 0, 1, 1, 0, 1]);
+  nut.listPrimitives()[0].getMaterial().setBaseColorTexture(doc.createTexture('grain').setImage(new Uint8Array(PNG)).setMimeType('image/png'));
+  for (let k = 0; k < copies; k++) {
+    const at = [2 * (k % 50), 0, 2 * Math.floor(k / 50)];
+    scene.addChild(doc.createNode(`bolt_${k}`).setMesh(bolt).setTranslation(at).setRotation(turn(7 * k, [0, 1, 0])));
+    scene.addChild(doc.createNode(`nut_${k}`).setMesh(nut).setTranslation([at[0], 3, at[2]]).setScale([1 + (k % 3), 1, 1]));
+  }
+  return doc;
+}
+
+test('repeated meshes over the line: thousands of copies of two shared meshes are joined, drawing what the original draws', async () => {
+  await meshoptReady;
+  writeFileSync(join(dir, 'repeated.glb'), await nodeIo.writeBinary(repeatedDoc(1000)));
+  const { build, status, compare } = copied('repeated.glb', 100);
+  assert.equal(status, 0, JSON.stringify(compare));
+  assert.equal(compare.reference, 'three');
+  assert.deepEqual(compare.items, { original: 0, copy: 0 });
+  assert.deepEqual(compare.triangles, [4000, 4000]);
+  assert.deepEqual(compare.parts, { expected: 2000, markers: 0, dropped: 2000, line: 100 });
+  assert.equal(build.primitives, 2); // one per material, every copy joined
+});

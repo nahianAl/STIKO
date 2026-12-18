@@ -361,7 +361,10 @@ test('an allocation that fails while reading is not a verdict: a RangeError exit
 });
 
 test('usage: exit 64', () => {
-  for (const args of [[], ['only.glb'], ['in.obj', 'out.glb'], ['in.glb', 'out.glb', '--parts-line'], ['in.glb', 'out.glb', '--parts-line', 'x'], ['in.glb', 'out.glb', '--other', '3']]) {
+  for (const args of [
+    [], ['only.glb'], ['in.obj', 'out.glb'], ['in.glb', 'out.glb', '--parts-line'], ['in.glb', 'out.glb', '--parts-line', 'x'],
+    ['in.glb', 'out.glb', '--parts-line', '0'], ['in.glb', 'out.glb', '--other', '3'],
+  ]) {
     const p = spawnSync(process.execPath, [SCRIPT, ...args], { encoding: 'utf8' });
     assert.equal(p.status, 64, args.join(' '));
   }

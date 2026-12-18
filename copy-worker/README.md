@@ -66,15 +66,19 @@ the file's buffer) exits 1 as well: retried, not judged.
 
 The copy keeps the file's parts (its named nodes, as the Parts panel lists them) up to `PARTS_LINE` ("The
 part line", below); a file with more is joined across parts, as a file without names is, and its scene's
-extras say `stikoParts: { dropped: true, count }`, so the Parts panel shows a note instead of a list. It
-also keeps the original's centring box, as mesh copies do (`keepCentringBox` in `mesh/scene_to_glb.mjs`):
-the viewer centres a model on the box of every vertex, and pins, measurements and markup are stored around
+extras say `stikoParts: { dropped: true, count }`, so the Parts panel shows a note instead of a list.
+Repeated meshes (every copy of a bolt drawing one shared mesh) each get a mesh of their own before that
+join (`unshareMeshes` in `lib/model/fastDedup.ts`, their vertex data shared), because join is quadratic in
+them (20,000 copies of one box: 19.7 s, 1.5 s with it, the same bytes); nodes join leaves alone (animated,
+skinned, morph targets) keep sharing theirs, and the browser's tidy-up never does this. The copy also
+keeps the original's centring box, as mesh copies do (`keepCentringBox` in `mesh/scene_to_glb.mjs`): the
+viewer centres a model on the box of every vertex, and pins, measurements and markup are stored around
 that centre, but the tidy-up's weld and join drop vertices nothing draws. The worker measures the
 original's box first and, where the copy's falls short, appends up to two corner vertices that no triangle
 names to one primitive (`centringVertices` in the counts). A copy may be bigger than its original (images
 cannot shrink without changing the look, and a quantized file grows when its attributes become floats), so
-this route's output cap is 520 MiB (`MAX_INPUT_BYTES`, the largest original the worker takes), not 400 MiB.
-Limits (12 minutes, 24 GiB of Node heap) and exit codes (2 `unreadable`, 3 `no displayable geometry`,
+this route's output cap is 520 MiB (`MAX_INPUT_BYTES`, the largest original the worker takes), not 400
+MiB. Limits (12 minutes, 24 GiB of Node heap) and exit codes (2 `unreadable`, 3 `no displayable geometry`,
 anything else transient) are the mesh route's: `copy_core.py` handles both Node routes in one helper. The
 log line is `copy-worker: gltf copy {...}`: counts only, ten keys (`parts`, `droppedParts`,
 `primitivesBefore`, `primitives`, `triangles`, `lineIndices`, `centringVertices`, `glbBytes`, `seconds`,
