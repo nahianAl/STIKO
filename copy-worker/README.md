@@ -138,8 +138,17 @@ node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 cp $G/seed.fbx $G/full/exact.fbx   # the seed itself, 65,536 triangles: an exact FBX copy
 /tmp/copyw-venv/bin/python copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/full/big.fbx 300   # numpy: the venv from "Tests"
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/full/exact.obj $G/full/textured.fbx --textured
-modal run copy-worker/app.py::mesh_fidelity --samples $G/full
+modal volume create stiko-mesh-gate
+for f in $G/full/*; do modal volume put stiko-mesh-gate $f /$(basename $f); done   # rerun one file if a put fails
+modal run --detach copy-worker/app.py::mesh_fidelity --samples $G/full --volume stiko-mesh-gate
+modal volume delete stiko-mesh-gate
 ```
+
+The files go on a Volume because a call argument over 2 MiB cannot reach `mesh_gate`: Modal keeps it in
+its blob store, and `restrict_modal_access` stops the container asking Modal for it (a 401 on BlobGet).
+The Volume is mounted for the gate's run only, so the deployed app never refers to it. `--detach` keeps
+the app running if the laptop's connection drops; each `sent` line names its call, so its result can be
+read afterwards with `modal.FunctionCall.from_id(id).get()`.
 
 That is 12 files (about 2.5 GB, measured 2026-12-16), so 12 lines and the verdict. `exact.obj`,
 `exact.dae`, `exact.fbx` and `textured.fbx` get exact copies; `colour.3mf` (5.6M triangles) and the seven

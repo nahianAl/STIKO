@@ -175,24 +175,23 @@ def fidelity(samples: str, out: str, ocp_only: bool = False):
 
 # The mesh fidelity gate: a 300 MB original and its copy do not fit a laptop, so the copy and the
 # comparison both run here. Untrusted parsing, as in copy_job. Synthetic files only (copy-worker/mesh/gen/).
+# The files reach it on a Modal Volume, mounted read-only at GATE_DIR for the gate's run only (mesh_fidelity's
+# with_options), so the deployed app never refers to that Volume. They cannot come as call arguments: Modal
+# keeps an argument over 2 MiB in its blob store, and a container with restrict_modal_access may not ask
+# Modal's API for it (BlobGet answered 401 on 2026-12-16 and 2026-12-17, so no file was ever copied).
+GATE_DIR = '/gate'
+
+
 @app.function(image=copy_image, cpu=2.0, memory=32768, timeout=2400,
               restrict_modal_access=True, single_use_containers=True)
-def mesh_gate(name: str, data: bytes) -> dict:
-    """The worker's copy of one mesh file, then compare_copy.mjs against three's own loading of the
-    original (copy_core.gate_file). Returns the copy's counts and the comparison line, or this file's own
-    failed line (a verdict, or a crash naming its error class only); no file content comes back."""
+def mesh_gate(name: str) -> dict:
+    """The worker's copy of one mesh file, GATE_DIR/name, then compare_copy.mjs against three's own loading
+    of the original (copy_core.gate_file). Returns the copy's counts and the comparison line, or this file's
+    own failed line (a verdict, or a crash naming its error class only); no file content comes back."""
     copy_core = _core()
+    data = (Path(GATE_DIR) / Path(name).name).read_bytes()
     with tempfile.TemporaryDirectory() as d:
         return copy_core.gate_file(name, data, Path(d))
-
-
-def _upload_errors():
-    """What a dropped connection raises while spawn uploads a file: the blob PUT's aiohttp errors (the
-    connection resets and DNS failures seen on 2026-12-16 are OSErrors; a server disconnect is only an
-    aiohttp.ClientError). Nothing from the gRPC steps after it: a call that reached Modal but lost its answer
-    would be sent again and run twice."""
-    import aiohttp
-    return (OSError, aiohttp.ClientError)
 
 
 def _fetch_errors():
@@ -208,7 +207,7 @@ def _fetch_errors():
 
 def _retrying(step, errors, attempts=4, sleep=time.sleep):
     """step(), and again after 30, 60 and 90 s while it raises one of `errors`. Only the gate uses it: its
-    uploads and result fetches run over the caller's own connection."""
+    result fetches run over the caller's own connection."""
     for attempt in range(attempts):
         try:
             return step()
@@ -219,9 +218,11 @@ def _retrying(step, errors, attempts=4, sleep=time.sleep):
 
 
 @app.local_entrypoint()
-def mesh_fidelity(samples: str):
+def mesh_fidelity(samples: str, volume: str):
     """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS file directly in `samples` is
-    copied and compared on Modal (mesh_gate). One line per file; it passes when every line's compare has
+    copied and compared on Modal (mesh_gate), which reads it from the Modal Volume `volume`, where
+    `modal volume put` placed it first (README). A file missing from the Volume, or there at another size,
+    stops the run before anything is sent. One line per file; it passes when every line's compare has
     "ok": true. A call that crashed (an out-of-memory kill, Modal's timeout) gets its own line,
     {'name', 'error': 'crashed', 'class'}, and the other files' lines still come. The last line is the
     verdict (copy_core.gate_verdict): {'gate': 'PASS' | 'FAIL', the counts, 'failing': [names]}. The exit
@@ -230,19 +231,22 @@ def mesh_fidelity(samples: str):
     import copy_core
 
     files = sorted(p for p in Path(samples).iterdir() if p.is_file() and p.suffix.lower() in copy_core.MESH_SUFFIXES)
-    # One upload at a time. starmap sent every file's bytes at once (2.47 GB for the gate set), and on
-    # 2026-12-16 the connection dropped mid-upload twice, each time ending the whole run with no line. spawn
-    # returns once its file is uploaded, so the files go up one after another while the ones already sent
-    # are being copied. A call that raised (an out-of-memory kill, Modal's timeout), or a file whose upload
-    # still failed after _retrying, becomes its exception, in the files' order, so it gets its own crash line
-    # and the other files' lines still come.
+    vol = modal.Volume.from_name(volume)
+    on_volume = {Path(entry.path).name: entry.size for entry in vol.listdir('/')}
+    stale = [p.name for p in files if on_volume.get(p.name) != p.stat().st_size]
+    if stale:
+        raise SystemExit(f'not on the Volume {volume!r} at the size they have here: {stale}')
+    gate = mesh_gate.with_options(volumes={GATE_DIR: vol.with_mount_options(read_only=True)})
+    # Each call carries only its file's name, so it is sent at once. A call that could not be sent, or that
+    # raised (an out-of-memory kill, Modal's timeout), becomes its exception, in the files' order, so it gets
+    # its own crash line and the other files' lines still come.
     # Each "sent" line names the call, so a result the run could not fetch can be read afterwards with
-    # modal.FunctionCall.from_id(id).get() while the app still runs.
-    upload_errors, fetch_errors = _upload_errors(), _fetch_errors()
+    # modal.FunctionCall.from_id(id).get(); run with --detach so the app outlives a dropped connection.
+    fetch_errors = _fetch_errors()
     calls = []
     for i, p in enumerate(files, 1):
         try:
-            call = _retrying(lambda p=p: mesh_gate.spawn(p.name, p.read_bytes()), upload_errors)
+            call = gate.spawn(p.name)
         except Exception as exc:
             calls.append(exc)
         else:
