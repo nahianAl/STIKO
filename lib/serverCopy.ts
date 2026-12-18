@@ -191,13 +191,14 @@ export function copyExpected(ok: boolean, body: CopyStatusBody | null): boolean 
 }
 
 /**
- * The biggest mesh-family file (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS) the viewer opens in the browser
- * when no server copy is coming: the "200 MB" rule. Counted the way LARGE_MODEL_BYTES counts its
- * "500 MB" (lib/modelLimits.ts): the promised size plus the tiers' hidden buffer. The planned tiers
- * accept 100 / 210 / 520 MiB and advertise 100 / 200 / 500 MB, so any file the Standard tier accepts
- * still falls back to the browser. Measured earlier: about 200 MiB opens in the browser, slowly;
- * bigger files freeze or crash the tab. It lives here, not in modelLimits.ts, because modelLimits.ts
- * imports this file (a second import the other way would be a cycle) and only noCopyOutcome uses it.
+ * The biggest mesh-format, GLB or glTF file (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS, GLB, glTF) the viewer
+ * opens in the browser when no server copy is coming: the "200 MB" rule. Counted the way
+ * LARGE_MODEL_BYTES counts its "500 MB" (lib/modelLimits.ts): the promised size plus the tiers' hidden
+ * buffer. The planned tiers accept 100 / 210 / 520 MiB and advertise 100 / 200 / 500 MB, so any file the
+ * Standard tier accepts still falls back to the browser. Measured earlier: about 200 MiB opens in the
+ * browser, slowly; bigger files freeze or crash the tab. It lives here, not in modelLimits.ts, because
+ * modelLimits.ts imports this file (a second import the other way would be a cycle) and only
+ * noCopyOutcome uses it.
  */
 export const BROWSER_FALLBACK_MAX_BYTES = 210 * 1024 * 1024;
 
@@ -207,7 +208,11 @@ export const BROWSER_FALLBACK_MAX_BYTES = 210 * 1024 * 1024;
  *
  * A STEP / IGES / BREP file always fails: the browser cannot convert it at this size. A mesh-format,
  * GLB or glTF file is decided by what the route said:
- *   - its copy failed for good (200, status 'failed', no reason): 'failed', at any size;
+ *   - its copy failed for good (200, status 'failed', no reason): a mesh-format file 'failed', at any
+ *     size; a GLB or glTF file 'browser' while it is at most BROWSER_FALLBACK_MAX_BYTES, 'failed' above
+ *     it. The GLB route refuses or caps files the browser opens today (GPU instancing; WebP, AVIF or
+ *     texture transforms required; a quantized file whose copy is over 520 MiB; a timeout), and its
+ *     verdict must not stop one of them opening;
  *   - copies switched off for its format (reason 'disabled', the route's 503): 'browser', at any size,
  *     which is what happened to it before copies existed;
  *   - any other no-copy answer (reason 'not-configured', 'capped' or 'retry', a refusal without one of
@@ -222,7 +227,9 @@ export function noCopyOutcome(
 ): 'failed' | 'browser' {
   const format = serverCopyFormatOf(filename);
   if (!format || copyFamilyOf(format) === 'cad') return 'failed';
-  if (ok && body?.conversionStatus === 'failed' && !body.reason) return 'failed';
+  // A copy failed for good: final for a mesh-format file; a GLB or glTF file takes the size rule below.
+  const failedForGood = ok && body?.conversionStatus === 'failed' && !body.reason;
+  if (failedForGood && copyFamilyOf(format) === 'mesh') return 'failed';
   if (body?.reason === 'disabled') return 'browser';
   return fileSize <= BROWSER_FALLBACK_MAX_BYTES ? 'browser' : 'failed';
 }

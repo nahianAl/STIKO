@@ -24,7 +24,10 @@ export interface UploadLimits {
   maxModelBytes: number;
   /** null for everyone not on the list, and for everyone when copies are switched off. */
   largeModelBytes: number | null;
-  /** The formats largeModelBytes applies to, in SERVER_COPY_FORMAT_ORDER (STEP, IGES, BREP, OBJ, … Rhino). */
+  /**
+   * The formats largeModelBytes applies to, in SERVER_COPY_FORMAT_ORDER (STEP, IGES, BREP, OBJ, … Rhino,
+   * GLB, glTF).
+   */
   largeModelFormats: ServerCopyFormat[];
 }
 

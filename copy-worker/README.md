@@ -51,18 +51,22 @@ tidy-up, `lib/model/optimizeGlb.ts` (the one the uploader runs on every GLB up t
 server, then compressed losslessly (meshopt, no quantization). A `.gltf` must be one file, its buffers and
 images `data:` URIs (a UTF-8 byte order mark at its start is dropped, as the browser's loader drops it). A
 file already compressed with meshopt is decoded first, and one using `KHR_mesh_quantization` (gltfpack and
-many exporters write it, and three's loader reads it with no decoder) is copied, its attributes made float32
-as it is read: the GPU's own decoding of normalized integers, as the glTF spec defines it, so what is drawn
-is the same. Refused with exit 2 (`unreadable`): a file that is not glTF 2.0, one that needs a buffer or
-image outside itself, one requiring any extension but `EXT_meshopt_compression` and
+many exporters write it, and three's loader reads it with no decoder) is copied, its attributes made
+float32 as it is read: the GPU's own decoding of normalized integers, as the glTF spec defines it, so what
+is drawn is the same. Refused with exit 2 (`unreadable`): a file that is not glTF 2.0, one that needs a
+buffer or image outside itself, one requiring any extension but `EXT_meshopt_compression` and
 `KHR_mesh_quantization` (Draco, KTX2, GPU instancing, any unknown one), one that uses Draco or
-`EXT_mesh_gpu_instancing` even where it does not require it, and a `.gltf` past V8's string limit (about 512
-MiB). Also exit 2: a `.gltf`, or a meshopt-compressed, quantized or several-buffer file, that glTF
+`EXT_mesh_gpu_instancing` even where it does not require it, and a `.gltf` past V8's string limit (about
+512 MiB). Also exit 2: a `.gltf`, or a meshopt-compressed, quantized or several-buffer file, that glTF
 Transform cannot read, because those are read first, before the copy step. A plain GLB whose body glTF
 Transform cannot read is not: it fails inside the copy step (`optimizeGlb`) with exit 1 (`writer failed:
 <class>`), a crash that is retried and given up after 3 attempts, because a failure there cannot be told
 apart from running out of memory. A `RangeError` while reading (an allocation that fails, or offsets past
-the file's buffer) exits 1 as well: retried, not judged.
+the file's buffer) exits 1 as well: retried, not judged. Some verdicts fall on files browsers open today
+(GPU instancing, a required WebP, AVIF or texture transform, a quantized copy over the cap, a timeout), so
+a GLB or glTF file whose copy failed for good opens in the browser, as it did before copies, while it is
+at most 210 MiB (`BROWSER_FALLBACK_MAX_BYTES`, `noCopyOutcome` in `lib/serverCopy.ts`), and shows "failed"
+only above that. A mesh-format file whose copy failed for good shows "failed" at any size.
 
 The copy keeps the file's parts (its named nodes, as the Parts panel lists them) up to `PARTS_LINE` ("The
 part line", below); a file with more is joined across parts, as a file without names is, and its scene's
@@ -92,8 +96,8 @@ Known limits of the GLB and glTF route:
   (QUANTIZE) and 4.4 MB (FILTER), and the copy was 2.5 times the first and 4.6 times the second; from a
   4 MiB `parts.glb` the ratios were lower, 2.2 and 3.7. So a gltfpack-style original over roughly 115 MiB
   (FILTER) to 210 MiB (QUANTIZE) can give a copy over 520 MiB, which is `too_large_output`: no copy, a
-  lasting verdict, where a browser opens the original today. Files heavier in textures or indices land
-  lower.
+  lasting verdict. Up to 210 MiB the viewer then opens the original in the browser, as today; above, it
+  shows "failed". Files heavier in textures or indices land lower.
 - **The centring box is a walk of POSITION vertices** through the nodes' transforms (default scene), with
   no skin pose and no morph weights. A file whose default morph weights are not zero, or whose skin's rest
   pose differs from its bind pose, and which also has vertices nothing draws, can centre slightly
@@ -104,7 +108,8 @@ Known limits of the GLB and glTF route:
 
 How failures are handled:
 - **Verdicts on the file** (too large, unreadable, no geometry, timeout, output too large, not a valid
-  GLB) are reported and final.
+  GLB) are reported and final. The viewer shows "failed", except for a GLB or glTF file of 210 MiB or less,
+  which it opens in the browser.
 - **Crashes and network errors** are not reported. The claim goes stale after 30 minutes, the next open
   retries, and a file is marked failed after 3 attempts. (A re-upload is a new file, with its own copy.)
 - **The 25-minute job limit** is shorter than the phase limits added up (browser 3 min, OCP read 12, build

@@ -99,9 +99,25 @@ test('copies switched off (503 disabled) opens a mesh file in the browser at any
 
 test('a mesh file whose copy failed for good fails at any size', () => {
   const failed = { conversionStatus: 'failed', convertedStorageKey: null };
-  for (const size of [1, 100 * MIB + 1, BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
-    assert.equal(noCopyOutcome('m.obj', size, true, failed), 'failed', String(size));
-    assert.equal(noCopyOutcome('d.glb', size, true, failed), 'failed', String(size));
+  for (const format of MESH_COPY_FORMATS) {
+    for (const size of [1, 100 * MIB + 1, BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
+      assert.equal(noCopyOutcome(`m.${format}`, size, true, failed), 'failed', `${format} ${size}`);
+    }
+  }
+});
+
+test('a GLB or glTF file whose copy failed for good opens in the browser up to the ceiling, and fails above it', () => {
+  // The GLB route refuses or caps files the browser opens today (GPU instancing; WebP, AVIF or texture
+  // transforms required; a quantized file whose copy is over 520 MiB; a timeout): its verdict must not stop
+  // one of them opening.
+  const failed = { conversionStatus: 'failed', convertedStorageKey: null };
+  for (const name of ['d.glb', 'd.GLB', 'd.gltf']) {
+    for (const size of [1, 100 * MIB + 1, BROWSER_FALLBACK_MAX_BYTES]) {
+      assert.equal(noCopyOutcome(name, size, true, failed), 'browser', `${name} ${size}`);
+    }
+    for (const size of [BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
+      assert.equal(noCopyOutcome(name, size, true, failed), 'failed', `${name} ${size}`);
+    }
   }
 });
 
@@ -254,5 +270,5 @@ test('the server makes the copy only of a file that wants one, its format switch
   assert.equal(serverMakesCopy('a.step', 1, on), true, 'a STEP file at any size');
   assert.equal(serverMakesCopy('a.step', 1, 'glb'), false);
   assert.equal(serverMakesCopy('f.pdf', 300 * MIB, on), false);
-  assert.equal(serverMakesCopy('d.glb', 300 * MIB, undefined), false);
+  assert.equal(serverMakesCopy('d.glb', 300 * MIB, ''), false, 'nothing switched on');
 });
