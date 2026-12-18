@@ -116,10 +116,13 @@ export function useServerCopy({
       if (step === 'swap' && key) copied.current(key);
       // A copy that failed for good while a file the browser skips waited for it: the answer the start route
       // gives on the next open (noCopyOutcome), given now. A GLB or glTF file the browser can open goes back
-      // to it; a mesh-format, STEP, IGES or BREP file shows the failure, as before.
+      // to it; a mesh-format, STEP, IGES or BREP file shows the failure, as before. The view leaves
+      // 'waiting' first, as on the start route's no-copy path, so the browser's own success or failure shows.
       else if (step === 'show-failed' && skip.current && status === 'failed' && noCopy.current
-        && noCopyOutcome(filename, size.current, true, body) === 'browser') noCopy.current();
-      else show(step === 'show-failed' ? 'failed' : step === 'show-slow' ? 'slow' : 'idle');
+        && noCopyOutcome(filename, size.current, true, body) === 'browser') {
+        show('idle');
+        noCopy.current();
+      } else show(step === 'show-failed' ? 'failed' : step === 'show-slow' ? 'slow' : 'idle');
       return true;
     };
 
