@@ -208,6 +208,23 @@ export const textureParts = () => ({
   '3D/Texture/secret-texture.png': pngBytes(),
 });
 
+/**
+ * A copy of a zip (one fflate wrote: no comments, no ZIP64) whose central directory leaves the uncompressed
+ * size of the entry `name` to a ZIP64 field (0xFFFFFFFF), as a writer does for an entry of 4 GiB or more.
+ * The local headers keep the real size, so a streaming read is unchanged.
+ */
+export function withZip64Size(zip, name) {
+  const out = Buffer.from(zip);
+  const end = out.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const count = out.readUInt16LE(end + 10);
+  for (let p = out.readUInt32LE(end + 16), k = 0; k < count; k++) {
+    const nameLength = out.readUInt16LE(p + 28);
+    if (out.toString('utf8', p + 46, p + 46 + nameLength) === name) out.writeUInt32LE(0xffffffff, p + 24);
+    p += 46 + nameLength + out.readUInt16LE(p + 30) + out.readUInt16LE(p + 32);
+  }
+  return out;
+}
+
 const CONTENT_TYPES_3MF = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>';
 const RELS_3MF = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 

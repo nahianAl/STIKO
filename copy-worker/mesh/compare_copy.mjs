@@ -5,8 +5,10 @@
 // normals, 3MF upright; STL and PLY drawn with one shared material). The copy is opened as the viewer
 // opens it: GLTFLoader with the meshopt decoder and the copy plugin.
 // When three's loader cannot hold the file (V8's string length limit: an OBJ or DAE, or a 3MF's model XML,
-// over ~512 MiB), or --stream is given, the worker's own streaming reader stands in for it, and
-// the line says "reference":"stream" with the reason in "fallback": "forced", or "size limit (<class>)".
+// over ~512 MiB; or a 3MF's model XML over MODEL_XML_LIMIT, 160 MiB, or of a size its zip's directory does
+// not give), or --stream is given, the worker's own streaming reader stands in for it, and the line says
+// "reference":"stream" with the reason in "fallback": "forced", "size limit (<class>)", "size limit (model
+// XML over 160 MiB)" or "size limit (model XML size unknown)".
 // A stand-in for any other reason (three's loader threw, or built nothing) fails the line: the reader
 // would be compared with itself.
 // Checks, all of which must pass; the names of those that do not are in "failed":
@@ -58,6 +60,8 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from './read_mesh.mjs';
+import { MODEL_PART } from './threemf_stream.mjs';
+import { zipEntrySizes } from './zip_directory.mjs';
 import { loadCopy } from './load_copy.mjs';
 import { drawableCount, visibleTriangles } from './scene_to_glb.mjs';
 import { NORMAL_TOLERANCE, drawableType, drawnItems, drawnVertices, near, orderedMismatches, sceneSummary, segmentItems, unmatchedItems } from './describe.mjs';
@@ -65,6 +69,30 @@ import { meshCopyGeometry, meshCopyInfo } from '../../lib/model/meshCopy.ts';
 import { EDGE_MAX_TRIANGLES, collectEdgeSourcesForObject } from '../../lib/model/buildEdges.ts';
 import { CREASE_THRESHOLD_DEG, extractCreaseEdges } from '../../lib/model/creaseEdges.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../lib/model/upAxis.ts';
+
+const MIB = 2 ** 20;
+
+/**
+ * The most model XML the gate gives three's loader: the largest size at which three through linkedom was
+ * measured to work (README). Past it, the loader's DOM and arrays end in a fatal V8 error, which nothing
+ * can catch, so the streaming reader stands in, as for a string past V8's limit.
+ */
+export const MODEL_XML_LIMIT = 160 * MIB;
+
+/**
+ * The model XML a 3MF holds once inflated, every model part's, from its zip's central directory; null when
+ * the directory does not give it (no zip, a ZIP64 directory, or a model part's size left to a ZIP64 field).
+ * Unknown counts as over the limit: three's loader could not hold a model that size anyway.
+ */
+export function modelXmlBytes(path) {
+  let entries;
+  try {
+    entries = zipEntrySizes(path).filter((entry) => MODEL_PART.test(entry.name));
+  } catch {
+    return null;
+  }
+  return entries.some((entry) => entry.size === null) ? null : entries.reduce((sum, entry) => sum + entry.size, 0);
+}
 
 export const EXACT_TOLERANCE = 1e-7;
 export const MERGED_TOLERANCE = 1e-6;
@@ -115,13 +143,21 @@ export function isSizeLimit(error) {
 
 /**
  * The original as the viewer shows it: { root, by: 'three' | 'stream', fallback }. fallback is null when
- * three's own loader read it; 'forced' for { stream: true }; 'size limit (<class>)' when three's loader
- * met V8's limits (isSizeLimit); otherwise the class of what it threw, or 'no scene' when it built nothing.
+ * three's own loader read it; 'forced' for { stream: true }; 'size limit (model XML over 160 MiB)' for a
+ * 3MF whose model XML is over modelXmlLimit (MODEL_XML_LIMIT; a test gives a smaller one), and
+ * 'size limit (model XML size unknown)' for one whose zip's directory does not give it (modelXmlBytes), which
+ * three's loader is then not given; 'size limit (<class>)' when three's loader met V8's limits
+ * (isSizeLimit); otherwise the class of what it threw, or 'no scene' when it built nothing.
  */
-export async function referenceScene(format, path, { stream = false } = {}) {
+export async function referenceScene(format, path, { stream = false, modelXmlLimit = MODEL_XML_LIMIT } = {}) {
   let root = null;
   let fallback = stream ? 'forced' : null;
-  if (!stream) {
+  if (!fallback && format === '3mf') {
+    const xml = modelXmlBytes(path);
+    if (xml === null) fallback = 'size limit (model XML size unknown)';
+    else if (xml > modelXmlLimit) fallback = `size limit (model XML over ${modelXmlLimit / MIB} MiB)`;
+  }
+  if (!fallback) {
     try {
       root = threeOwn(format, path) ?? null;
       if (!root) fallback = 'no scene';

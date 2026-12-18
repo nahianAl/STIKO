@@ -78,7 +78,7 @@ function parseTransform(transform) {
 // ThreeMFLoader's own tests of the zip's entry names, tried in this order.
 const RELS_PART = /_rels\/.rels$/;
 const MODEL_RELS_PART = /3D\/_rels\/.*\.model\.rels$/;
-const MODEL_PART = /^3D\/.*\.model$/;
+export const MODEL_PART = /^3D\/.*\.model$/;
 const TEXTURE_PART = /^3D\/Textures?\/.*/;
 
 const isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
