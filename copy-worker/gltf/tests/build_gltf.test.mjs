@@ -301,7 +301,7 @@ test('the box kept with morph targets: a target gets a zero delta for the corner
   }
 });
 
-test('refused with exit 2: an external buffer, an external image, Draco (even only used), KTX2, GPU instancing, and not glTF', async () => {
+test('refused with exit 2: an external buffer, an external image, Draco and GPU instancing (even only used), KTX2, and not glTF', async () => {
   const external = await gltfText(partsDoc(2), (json) => { json.buffers[0].uri = 'model.bin'; });
   const { json, bin } = await glbParts(partsDoc(2, { texture: true }));
   const image = glbOf({ ...json, images: [{ uri: 'skin.png' }] }, bin);
@@ -310,10 +310,12 @@ test('refused with exit 2: an external buffer, an external image, Draco (even on
   const dracoUsed = glbOf({ ...json, extensionsUsed: ['KHR_draco_mesh_compression'] }, bin);
   const ktx2 = glbOf({ ...json, extensionsUsed: ['KHR_texture_basisu'], extensionsRequired: ['KHR_texture_basisu'] }, bin);
   const instanced = await gltfText(partsDoc(2), (j) => { j.extensionsUsed = ['EXT_mesh_gpu_instancing']; j.extensionsRequired = ['EXT_mesh_gpu_instancing']; });
+  // Instancing only used: three's GLTFLoader draws the instances, which neither the tidy-up nor the gate looks at.
+  const instancedUsed = glbOf({ ...json, extensionsUsed: ['EXT_mesh_gpu_instancing'] }, bin);
   for (const [name, data, reason] of [
     ['in.gltf', external, 'external'], ['in.glb', image, 'external'], ['in.glb', draco, 'extension'],
     ['in.glb', dracoUsed, 'extension'], ['in.glb', ktx2, 'extension'],
-    ['in.gltf', instanced, 'extension'], ['in.glb', Buffer.from('not a model at all'), 'not-gltf'],
+    ['in.gltf', instanced, 'extension'], ['in.glb', instancedUsed, 'extension'], ['in.glb', Buffer.from('not a model at all'), 'not-gltf'],
     ['in.gltf', '{"asset":{"version":"1.0"}}', 'not-gltf'], ['in.gltf', '{ nope', 'not-gltf'],
   ]) {
     const r = run(name, data);

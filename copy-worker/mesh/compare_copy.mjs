@@ -574,13 +574,15 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
 const GLTF_FORMATS = new Set(['glb', 'gltf']);
 
 /**
- * The original as the browser opens it: GLTFLoader with the meshopt decoder, without the copy plugin. A .gltf
- * is read as text (its buffers and images are data: URIs, three_env.mjs reads those). { root, by: 'three' }.
+ * The original as the browser opens it: GLTFLoader with the meshopt decoder, without the copy plugin, given the
+ * file's bytes as an ArrayBuffer, as GLTFLoader.load gives them. parse tells a GLB by its magic and decodes a
+ * .gltf with TextDecoder, which drops a UTF-8 BOM, so `format` changes nothing here. A .gltf's buffers and
+ * images are data: URIs; three_env.mjs reads those. { root, by: 'three' }.
  */
 export async function referenceGltf(format, path) {
   const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
   const bytes = readFileSync(path);
-  const data = format === 'gltf' ? bytes.toString('utf8') : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const data = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
   const gltf = await new Promise((resolve, reject) => loader.parse(data, '', resolve, reject));
   return { root: gltf.scene, by: 'three', fallback: null };
 }
@@ -589,7 +591,10 @@ export async function referenceGltf(format, path) {
  * The parts optimizeGlb stamps (lib/model/optimizeGlb.ts), counted on three's reading of the original, where
  * GLTFLoader keeps each node's own name in userData.name: every named node that draws something, itself or
  * below it. Same-named siblings that draw are one part (optimizeGlb wraps them in one), and none under a parent
- * of that same name (the parent is the part).
+ * of that same name (the parent is the part). It does not see what optimizeGlb also counts (a part marker
+ * already on a parent or anywhere in the file, parts in a scene other than the default), and every such
+ * difference makes the copy's markers or stikoParts disagree with it, so it can only fail a copy, never pass one:
+ * do not "fix" it towards passing.
  */
 export function expectedParts(root) {
   const nameOf = (o) => (typeof o.userData?.name === 'string' ? o.userData.name : '');
@@ -608,6 +613,23 @@ export function expectedParts(root) {
   };
   visit(root);
   return parts;
+}
+
+/**
+ * sameLights in any order: the same number, and each of a's matched to its own one of b's that sameLights
+ * accepts, by the same rules. A joined copy's flatten (glTF Transform) moves a light that sits under a parent to
+ * the end of the scene, and the order lights are listed in changes nothing drawn. Matched first come, first
+ * served: two lights alike enough to be confused can only fail a copy, never pass one.
+ */
+function sameLightsAnyOrder(a, b, tol) {
+  if (a.length !== b.length) return false;
+  const used = new Uint8Array(b.length);
+  return a.every((x) => {
+    const k = b.findIndex((y, j) => !used[j] && sameLights([x], [y], tol));
+    if (k < 0) return false;
+    used[k] = 1;
+    return true;
+  });
 }
 
 /** How many objects of the copy carry optimizeGlb's part marker. */
@@ -632,7 +654,13 @@ function partMarkers(root) {
  *   materials  the same distinct materials, names aside
  *   parts      at or under the part line, one part marker per part the original has (2 or more), else none; over
  *              it, no marker and the scene's stikoParts says dropped, with the original's count
+ *   lights     lights and cameras as the mesh gate judges them (sameLights), matched in any order: a joined
+ *              copy's flatten lists a light that sat under a parent last
  *   rays       the 64 fixed rays hit both alike
+ * Known blind spots, none of which any gate file has: morph targets (items are the base positions, while the
+ * boxes and the rays see the default weights applied); TANGENT, which no item hashes; and which nodes carry the
+ * part markers, or under what names (only how many). GPU instancing is not one: the worker refuses it
+ * (copy-worker/gltf/gltf_copy.mjs), and items would see one instance per node.
  */
 export async function compareGltfCopy(format, reference, gltf, { partsLine = PARTS_LINE } = {}) {
   const a = reference.root;
@@ -662,6 +690,7 @@ export async function compareGltfCopy(format, reference, gltf, { partsLine = PAR
     items: unmatchedItems(ia, ib, tol),
     materials: [ia.kinds.length, ib.kinds.length],
     parts: { expected, markers, dropped: dropped?.count ?? null, line: partsLine },
+    lights: sameLightsAnyOrder(await lightsAndCameras(a), await lightsAndCameras(b), tol) ? 'same' : 'differ',
   };
   const partsOk = expected > partsLine
     ? markers === 0 && dropped?.count === expected
@@ -674,6 +703,7 @@ export async function compareGltfCopy(format, reference, gltf, { partsLine = PAR
     ['items', result.items.original === 0 && result.items.copy === 0],
     ['materials', JSON.stringify(ia.kinds) === JSON.stringify(ib.kinds)],
     ['parts', partsOk],
+    ['lights', result.lights === 'same'],
     ['rays', result.rays.mismatches === 0],
   ];
   result.failed = checks.filter(([, pass]) => !pass).map(([name]) => name);

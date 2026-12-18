@@ -25,7 +25,8 @@
 //              reads it); the package is then over 100 MiB
 //   3ds        one object per tile, positions and UVs, three materials (colours); no normals
 //   glb-parts  a GLB, one named node per tile (a part), positions, normals and UVs, three materials
-//              (colours); every tile has the same index and UV bytes, so the copy's dedup shares them
+//              (colours); every tile has the same index and UV bytes, so the copy's dedup shares them; and one
+//              point light (KHR_lights_punctual) on a turned node under a turned parent, both placed
 //   glb-many   a GLB of [parts] named parts (default PARTS_LINE + 1000, lib/model/glbCopy.ts), each a small
 //              8 × 8-quad patch (128 triangles) placed by its node's translation: more parts than a copy keeps
 //   glb-textured  a GLB, one named tile per texture, each its own material with its own generated PNG
@@ -516,11 +517,16 @@ function patch(i) {
  * parts: the JSON first, which needs every buffer view's length and every position's bounds, then the binary,
  * part by part, so only one part is ever held. part(i) gives { positions, normals?, uvs?, index, translation? }
  * (Float32Array, Uint32Array) and is called twice for each i. Part i is node `part_<i>` with mesh `part_<i>`,
- * drawn with materials[materialOf(i)]. images: PNG bytes, held whole, one texture each, written first.
+ * drawn with materials[materialOf(i)]. images: PNG bytes, held whole, one texture each, written first. light:
+ * after the parts, node `lights` (turned and placed) holding node `lamp` (turned and placed), a point light.
  */
-function writeGltf(w, count, part, { materials, materialOf, images = [], gltf = false }) {
+function writeGltf(w, count, part, { materials, materialOf, images = [], gltf = false, light = false }) {
   const json = {
     asset: { version: '2.0', generator: 'Stiko fidelity gate (make_big.mjs)' },
+    ...(light ? {
+      extensionsUsed: ['KHR_lights_punctual'],
+      extensions: { KHR_lights_punctual: { lights: [{ name: 'lamp', type: 'point', color: [1, 0.95, 0.85], intensity: 800 }] } },
+    } : {}),
     scene: 0,
     scenes: [{ nodes: Array.from({ length: count }, (_, i) => i) }],
     nodes: [], meshes: [], materials, accessors: [], bufferViews: [],
@@ -557,6 +563,13 @@ function writeGltf(w, count, part, { materials, materialOf, images = [], gltf = 
     const indices = accessor(p.index, 'SCALAR');
     json.meshes.push({ name: `part_${i}`, primitives: [{ attributes, indices, material: materialOf(i) }] });
     json.nodes.push({ name: `part_${i}`, mesh: i, ...(p.translation ? { translation: p.translation } : {}) });
+  }
+  if (light) {
+    // A turn of deg degrees about a unit axis, as a glTF quaternion (x, y, z, w).
+    const turn = (deg, axis) => [...axis.map((a) => a * Math.sin((deg * Math.PI) / 360)), Math.cos((deg * Math.PI) / 360)];
+    json.scenes[0].nodes.push(count);
+    json.nodes.push({ name: 'lights', translation: [64, 64, 120], rotation: turn(30, [0, 0, 1]), children: [count + 1] });
+    json.nodes.push({ name: 'lamp', translation: [12, -20, 40], rotation: turn(45, [1, 0, 0]), extensions: { KHR_lights_punctual: { light: 0 } } });
   }
   const bytes = offset;
   const parts = function* () {
@@ -608,7 +621,7 @@ const tilePart = (i) => {
 
 function glbParts(w, target, gltf = false) {
   const binary = gltf ? (target * 3) / 4 : target; // a .gltf's text holds 4 base64 characters per 3 bytes
-  writeGltf(w, Math.max(1, Math.ceil(binary / TILE_BYTES)), tilePart, { materials: PLAIN, materialOf: (i) => i % 3, gltf });
+  writeGltf(w, Math.max(1, Math.ceil(binary / TILE_BYTES)), tilePart, { materials: PLAIN, materialOf: (i) => i % 3, gltf, light: true });
 }
 
 function glbMany(w, count) {
