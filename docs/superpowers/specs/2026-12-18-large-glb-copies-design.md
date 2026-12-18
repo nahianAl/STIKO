@@ -42,10 +42,17 @@ Controller (from reading the code, 2026-12-18):
    `unshareAccessors` give byte-identical output in linear time. They move into `lib/model/` and
    `optimizeGlb` uses them in the browser and on the worker alike, with a test that the output is
    byte-identical to today's on every fixture.
-6. A GLB copy may be as big as its original: textures cannot shrink without changing the look. The
-   worker's output cap for this route is the original's size, not the 400 MiB of the other routes.
-7. A big GLB cannot be opened before its copy exists (the viewer waits for it), so no part colours or
-   calibrations can predate the copy; the copy callback's "keep part colours and calibrations" rule holds.
+6. A GLB copy may be as big as its original, or a little bigger: textures cannot shrink without changing
+   the look. The worker's output cap for this route is 520 MiB (the largest original it accepts), not the
+   400 MiB of the other routes. (Amended 2026-12-18 while planning: the original's own size could fail a
+   well-packed file by a few bytes.)
+7. A big GLB cannot be opened before its copy exists (the viewer waits for it), so no part colours can
+   predate the copy; the copy callback's "keep part colours and calibrations" rule holds. GLBs of 100–210 MiB
+   uploaded before the 100 MB limit (2026-12-01) may carry pins, measurements and calibrations made on the
+   original, so the copy keeps the original's centring box exactly as mesh copies do (`keepCentringBox`):
+   weld and join drop orphan vertices, which could otherwise move the centre and the pins with it.
+8. `KHR_mesh_quantization` is copied (three reads it with no decoder); every other required extension but
+   `EXT_meshopt_compression` is refused. (Added 2026-12-18 while planning.)
 
 ## What users see
 
@@ -65,8 +72,8 @@ unreadable, 3 nothing to display; any other exit is a crash and is retried as to
 
 1. **Read.** A `.glb` is read as bytes. A `.gltf` is read with glTF Transform's `NodeIO` (embedded
    `data:` buffers and images) and written out as GLB bytes. A file that needs an external buffer or image,
-   or uses `KHR_draco_mesh_compression` (the viewer has no Draco decoder, so the browser cannot open it
-   either), is refused with exit 2. An input already using `EXT_meshopt_compression` is read with the
+   or requires any extension but `EXT_meshopt_compression` and `KHR_mesh_quantization` (decision 8; Draco,
+   for one, has no decoder in the viewer, so the browser cannot open it either), is refused with exit 2. An input already using `EXT_meshopt_compression` is read with the
    meshopt decoder.
 2. **Tidy up.** `optimizeGlb` (the browser's own, `lib/model/optimizeGlb.ts`, with decision 5's linear
    steps) runs on the bytes. It stamps a part marker on each named part, as it does for small GLBs.
@@ -77,8 +84,10 @@ unreadable, 3 nothing to display; any other exit is a crash and is retried as to
    `PARTS_LINE` starts at 10,000 and is set by the measurement below.
 4. **Compress.** `EXT_meshopt_compression` on the original floats, no quantization (lossless), exactly as
    `scene_to_glb.mjs` does.
-5. **Check.** The worker's existing `check_glb` (`bad_glb`), with `too_large_output` above the original's
-   size (decision 6).
+5. **Keep the centre.** The original's box, measured as the viewer measures it, is kept with
+   `keepCentringBox` (decision 7).
+6. **Check.** The worker's existing `check_glb` (`bad_glb`), with `too_large_output` above 520 MiB
+   (decision 6).
 
 The copy carries no `stikoCopy` extras: to the viewer it is a plain GLB, like a STEP copy or a small GLB's
 variant. The extras key `stikoParts` is read and written only through a new `lib/model/glbCopy.ts`.
