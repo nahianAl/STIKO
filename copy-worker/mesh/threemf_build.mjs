@@ -10,7 +10,7 @@ import { isArrayIndex, objectKeyOrder } from './object_keys.mjs';
 export class Decline extends Error {}
 
 /**
- * The scene from read3mf's model, { objects, build, pids, resources }:
+ * The scene from read3mf's model, { objects, build, pids, resources, textures }:
  * - objects: Map id → { id, name, pid (its place in pids, or -1), pindex (the attribute's text, or
  *   undefined), mesh, components, hasComponents }. A mesh is { vertices (Float32Array), triangles (v1 v2 v3
  *   of each: Uint32Array, or Float64Array when one is not a uint32), flags, props, pids }: flags (Uint8Array,
@@ -21,16 +21,20 @@ export class Decline extends Error {}
  * - pids: each distinct pid string, once;
  * - resources: Maps by id. colorgroup → { colors (Float32Array, r g b of each) }; basematerials →
  *   { bases: [{ name, displaycolor, displaypropertiesid, index }] }; pbmetallicdisplayproperties →
- *   { data: [{ metallicness, roughness }] }.
+ *   { data: [{ metallicness, roughness }] }; texture2d → { path, contenttype, tilestyleu, tilestylev, filter };
+ *   texture2dgroup → { texid, uvs (Float32Array, u v of each) };
+ * - textures: Map from a model relationship's Target to its image's bytes.
  * Throws Decline where ThreeMFLoader would throw.
  */
 export function buildScene(model) {
-  const { objects, build, pids, resources } = model;
+  const { objects, build, pids, resources, textures } = model;
   // analyzeObject: a triangle's resource is its pid, else its object's, else 'default'. Here that is a
   // place in pids; 'default' is the place of a pid that spells it, or else one past the end.
   const named = pids.indexOf('default');
   const ctx = {
     resources,
+    textures,
+    textureLoader: new THREE.TextureLoader(), // ThreeMFLoader makes one per parse
     defaultKey: named >= 0 ? named : pids.length,
     keyName: (k) => (k < pids.length ? pids[k] : 'default'),
     slotOf: new Int32Array(pids.length + 1).fill(-1), // a resource's group in the object being built
@@ -97,7 +101,7 @@ function objectMeshes(ctx, o) {
   for (let t = 0; t < count; t++) order[next[slotOf[keyOf(t)]]++] = t;
   for (const k of keys) slotOf[k] = -1;
 
-  const { basematerials, colorgroup } = ctx.resources;
+  const { texture2dgroup, basematerials, colorgroup } = ctx.resources;
   const slotByName = new Map(keys.map((k, s) => [ctx.keyName(k), s]));
   const meshes = [];
   for (const name of objectKeyOrder([...slotByName.keys()])) {
@@ -105,7 +109,8 @@ function objectMeshes(ctx, o) {
     const list = order.subarray(starts[s], starts[s] + sizes[s]);
     // getResourceType's order: texture2dgroup, basematerials, colorgroup, then 'default'. Any other
     // resource: the loader logs "Unsupported resource type." and makes no mesh.
-    if (basematerials.has(name)) for (const mesh of baseMeshes(ctx, o, basematerials.get(name), list)) meshes.push(mesh);
+    if (texture2dgroup.has(name)) meshes.push(texturedMesh(ctx, o, texture2dgroup.get(name), list));
+    else if (basematerials.has(name)) for (const mesh of baseMeshes(ctx, o, basematerials.get(name), list)) meshes.push(mesh);
     else if (colorgroup.has(name)) meshes.push(colourMesh(o, colorgroup.get(name), list));
     else if (name === 'default') meshes.push(defaultMesh(o));
   }
@@ -168,6 +173,71 @@ function colourMesh(o, group, list) {
   }
   g.setAttribute('color', attribute);
   return new THREE.Mesh(g, new THREE.MeshPhongMaterial({ vertexColors: true, flatShading: true }));
+}
+
+/**
+ * buildTexturedMesh: corner UVs from p1, p2 and p3, with no stand-ins: a missing one reads as undefined, so
+ * NaN. The texture is built once per texture2dgroup (getBuild); the material is new for every mesh.
+ */
+function texturedMesh(ctx, o, group, list) {
+  const { flags, props } = o.mesh;
+  const { uvs } = group;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', positionsOf(o, list));
+  const attribute = new THREE.Float32BufferAttribute(list.length * 6, 2);
+  const out = attribute.array;
+  let j = 0;
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    const has = flags ? flags[t] : 0;
+    const p1 = has & 1 ? props[3 * t] : NaN;
+    const p2 = has & 2 ? props[3 * t + 1] : NaN;
+    const p3 = has & 4 ? props[3 * t + 2] : NaN;
+    out[j++] = uvs[(p1 * 2) + 0];
+    out[j++] = uvs[(p1 * 2) + 1];
+    out[j++] = uvs[(p2 * 2) + 0];
+    out[j++] = uvs[(p2 * 2) + 1];
+    out[j++] = uvs[(p3 * 2) + 0];
+    out[j++] = uvs[(p3 * 2) + 1];
+  }
+  g.setAttribute('uv', attribute);
+  if (group.texture === undefined) group.texture = buildTexture(ctx, group);
+  return new THREE.Mesh(g, new THREE.MeshPhongMaterial({ map: group.texture, flatShading: true }));
+}
+
+/**
+ * buildTexture, call for call: a Blob of the image bytes with the texture2d's contenttype, an object URL,
+ * TextureLoader.load (the URL revoked once loaded), sRGB, and wrap and filter from the loader's own switch
+ * tables. null when the texid names no texture2d. An image the package does not hold is declined: the loader
+ * would make a texture of the 9-byte Blob "undefined".
+ */
+function buildTexture(ctx, group) {
+  const texture2d = ctx.resources.texture2d.get(group.texid);
+  if (!texture2d) return null;
+  const data = ctx.textures.get(texture2d.path);
+  if (data === undefined) throw new Decline('a texture whose image is not in the package');
+  const sourceURI = URL.createObjectURL(new Blob([data], { type: texture2d.contenttype }));
+  const texture = ctx.textureLoader.load(sourceURI, () => URL.revokeObjectURL(sourceURI));
+  texture.colorSpace = THREE.SRGBColorSpace;
+  switch (texture2d.tilestyleu) {
+    case 'wrap': texture.wrapS = THREE.RepeatWrapping; break;
+    case 'mirror': texture.wrapS = THREE.MirroredRepeatWrapping; break;
+    case 'none': case 'clamp': texture.wrapS = THREE.ClampToEdgeWrapping; break;
+    default: texture.wrapS = THREE.RepeatWrapping;
+  }
+  switch (texture2d.tilestylev) {
+    case 'wrap': texture.wrapT = THREE.RepeatWrapping; break;
+    case 'mirror': texture.wrapT = THREE.MirroredRepeatWrapping; break;
+    case 'none': case 'clamp': texture.wrapT = THREE.ClampToEdgeWrapping; break;
+    default: texture.wrapT = THREE.RepeatWrapping;
+  }
+  switch (texture2d.filter) {
+    case 'auto': texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter; break;
+    case 'linear': texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearFilter; break;
+    case 'nearest': texture.magFilter = THREE.NearestFilter; texture.minFilter = THREE.NearestFilter; break;
+    default: texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter;
+  }
+  return texture;
 }
 
 /**

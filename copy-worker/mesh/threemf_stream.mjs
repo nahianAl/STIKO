@@ -4,12 +4,15 @@
 // threemf_build.mjs then builds the scene from what was read, through the loader's own steps.
 //
 // Covered, exactly as ThreeMFLoader does them: objects with meshes, object names, components with
-// transforms (buildComposite), build items with transforms (build), and an object's triangles grouped by
-// resource (a triangle's pid, else its object's, else 'default': analyzeObject), each group making the
-// loader's meshes. The materials elements not read here yet are reported as unsupported (the
-// `unsupported.add(name)` case below), as is a package or model that ThreeMFLoader would not read this way
-// (no relationships, no model part, no build, ...) or would throw on: read_mesh.mjs then hands the file to
-// ThreeMFLoader, which reads it or rejects it.
+// transforms (buildComposite), build items with transforms (build), and the 3MF Materials and Properties
+// elements the loader reads: base materials with their metallic display properties, colour groups, and
+// textures (texture2d and texture2dgroup, the image found through the model's relationships). An object's
+// triangles are grouped by resource (a triangle's pid, else its object's, else 'default': analyzeObject),
+// each group making the loader's meshes. A package or model that ThreeMFLoader would not read this way
+// (several model parts, no relationships, no build, ...), would throw on (a colour with no color, a base
+// with no displaycolor, ...), or would read through an accident of its own (an image it cannot find, a
+// name like 'constructor'), is reported as unsupported: read_mesh.mjs then hands the file to ThreeMFLoader,
+// which reads it or rejects it.
 //
 // Elements are matched by local name (<m:colorgroup> is a colorgroup), as a browser's querySelectorAll
 // matches them for ThreeMFLoader. Attributes are read as getAttribute returns them: in either quote
@@ -43,6 +46,10 @@ class Grow {
     b.set(this.a);
     this.a = b;
   }
+  push2(x, y) {
+    this.room(this.n + 2);
+    this.a[this.n++] = x; this.a[this.n++] = y;
+  }
   push3(x, y, z) {
     this.room(this.n + 3);
     this.a[this.n++] = x; this.a[this.n++] = y; this.a[this.n++] = z;
@@ -67,9 +74,11 @@ function parseTransform(transform) {
   return m;
 }
 
-// ThreeMFLoader's own tests of the zip's entry names.
+// ThreeMFLoader's own tests of the zip's entry names, tried in this order.
 const RELS_PART = /_rels\/.rels$/;
+const MODEL_RELS_PART = /3D\/_rels\/.*\.model\.rels$/;
 const MODEL_PART = /^3D\/.*\.model$/;
+const TEXTURE_PART = /^3D\/Textures?\/.*/;
 
 const isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
 const SPACED = /[\t\n\r]/;
@@ -220,7 +229,9 @@ export function read3mf(path) {
   // The resource groups, by id as ThreeMFLoader keys them (getAttribute's null as 'null'): a later group with
   // the same id replaces the earlier one, as the loader's plain-object assignment does. Only groups inside
   // <resources> count (parseResourcesNode). `group` is the one whose children are being read.
-  const resources = { colorgroup: new Map(), basematerials: new Map(), pbmetallicdisplayproperties: new Map() };
+  const resources = {
+    colorgroup: new Map(), basematerials: new Map(), pbmetallicdisplayproperties: new Map(), texture2d: new Map(), texture2dgroup: new Map(),
+  };
   let inResources = false;
   let group = null;
   const openGroup = (kind, record, empty) => {
@@ -366,8 +377,24 @@ export function read3mf(path) {
         if (group?.kind !== 'pbmetallicdisplayproperties') break;
         group.record.data.push({ metallicness: parseFloat(tags.get('metallicness')), roughness: parseFloat(tags.get('roughness')) });
         break;
-      case 'texture2dgroup': case 'texture2d':
-        unsupported.add(name); break;
+      // parseTexture2DNode and parseTextures2DGroupNode: attributes as getAttribute gives them (null when
+      // missing), and each tex2coord's u and v through parseFloat.
+      case 'texture2d':
+        if (inResources) {
+          const at = (key) => tags.get(key) ?? null;
+          openGroup(name, { path: at('path'), contenttype: at('contenttype'), tilestyleu: at('tilestyleu'), tilestylev: at('tilestylev'), filter: at('filter') }, empty);
+        }
+        break;
+      case 'texture2dgroup': {
+        if (!inResources) break;
+        const texid = String(tags.get('texid') ?? null);
+        if (texid in Object.prototype) unsupported.add('a resource name that is also a built-in property name');
+        openGroup(name, { texid, uvs: new Grow(Float32Array) }, empty);
+        break;
+      }
+      case 'tex2coord':
+        if (group?.kind === 'texture2dgroup') group.record.uvs.push2(parseFloat(tags.get('u')), parseFloat(tags.get('v')));
+        break;
     }
   });
 
@@ -381,17 +408,28 @@ export function read3mf(path) {
 
   const relsParts = [];
   const modelParts = [];
+  let modelRels = null; // the last model relationships part, as ThreeMFLoader's loop keeps the last
+  const textureParts = new Map(); // name -> its bytes, in chunks
+  const collect = (file, chunks) => {
+    file.ondata = (err, chunk) => { if (err) throw err; chunks.push(chunk); };
+    file.start();
+  };
   const uz = new Unzip((file) => {
     if (RELS_PART.test(file.name)) {
       const chunks = [];
       relsParts.push(chunks);
-      file.ondata = (err, chunk) => { if (err) throw err; chunks.push(chunk); };
-      file.start();
+      collect(file, chunks);
+    } else if (MODEL_RELS_PART.test(file.name)) {
+      collect(file, (modelRels = []));
     } else if (MODEL_PART.test(file.name)) {
       modelParts.push(file.name);
       if (modelParts.length > 1) return; // declined below: ThreeMFLoader reads every model part
       file.ondata = (err, chunk, final) => { if (err) throw err; feed(chunk, final); };
       file.start();
+    } else if (TEXTURE_PART.test(file.name)) {
+      const chunks = [];
+      textureParts.set(file.name, chunks);
+      collect(file, chunks);
     }
   });
   uz.register(UnzipInflate); uz.register(UnzipPassThrough);
@@ -415,6 +453,19 @@ export function read3mf(path) {
     const target = targets.find((t) => t === undefined || t.split('.').pop().toLowerCase() === 'model');
     if (target === undefined || target.substring(1) !== modelParts[0]) unsupported.add('the relationships do not name the model part');
   }
+  // buildObjects: an image is found by a model relationship's Target, as the part the Target names without its
+  // first character. A Relationship with no Target makes the loader throw.
+  const textures = new Map();
+  if (modelRels) {
+    const targets = [];
+    const rels = new TagScanner((name, close) => { if (!close && name === 'Relationship') targets.push(rels.get('Target')); });
+    rels.feed(new TextDecoder().decode(Buffer.concat(modelRels)));
+    if (rels.malformed) unsupported.add('an undefined or malformed entity reference');
+    for (const target of targets) {
+      if (target === undefined) unsupported.add('a model relationship with no Target');
+      else if (textureParts.has(target.substring(1))) textures.set(target, Buffer.concat(textureParts.get(target.substring(1))));
+    }
+  }
   for (const [name, count] of Object.entries(seen)) if (count !== 1) unsupported.add(`${count} ${name} elements`);
   if (tags.declarations) unsupported.add('a DOCTYPE');
   if (tags.malformed) unsupported.add('an undefined or malformed entity reference');
@@ -422,8 +473,9 @@ export function read3mf(path) {
   if (unsupported.size) return { root: null, unsupported: [...unsupported] };
 
   for (const record of resources.colorgroup.values()) record.colors = record.colors.done();
+  for (const record of resources.texture2dgroup.values()) record.uvs = record.uvs.done();
   try {
-    return { root: buildScene({ objects, build, pids, resources }), unsupported: [] };
+    return { root: buildScene({ objects, build, pids, resources, textures }), unsupported: [] };
   } catch (error) {
     if (error instanceof Decline) return { root: null, unsupported: [error.message] };
     throw error;

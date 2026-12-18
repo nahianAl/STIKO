@@ -192,6 +192,22 @@ export function ringsModel(resources, objects) {
 </model>`;
 }
 
+/**
+ * A model relationships part (3D/_rels/<model>.rels) with one texture Relationship per target; a null target
+ * writes a Relationship with no Target.
+ */
+export function modelRels(...targets) {
+  return '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + targets.map((target, k) => `<Relationship${target === null ? '' : ` Target="${target}"`} Id="tex${k}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture"/>`).join('')
+    + '</Relationships>';
+}
+
+/** threeMfPackage's parts for one image, the 1 × 1 PNG at /3D/Texture/secret-texture.png, and its relationship. */
+export const textureParts = () => ({
+  '3D/_rels/3dmodel.model.rels': modelRels('/3D/Texture/secret-texture.png'),
+  '3D/Texture/secret-texture.png': pngBytes(),
+});
+
 const CONTENT_TYPES_3MF = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>';
 const RELS_3MF = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 

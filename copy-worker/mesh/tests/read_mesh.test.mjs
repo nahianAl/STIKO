@@ -1,5 +1,6 @@
 import { test, before } from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveObjectURL } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -163,6 +164,7 @@ test('3MF: a file ThreeMFLoader rejects throws: not a zip, no relationships, no 
 });
 
 test('3MF: a texture keeps its bytes, though ThreeMFLoader revokes its blob URL once the image loads', async () => {
+  assert.ok(read3mf(files['l.3mf']).root, 'the streaming reader covers it');
   const r = await readMesh(files['l.3mf'], '3mf');
   const maps = [];
   r.root.traverse((o) => o.material?.map && maps.push(o.material.map));
@@ -175,8 +177,9 @@ test('3MF: a texture keeps its bytes, though ThreeMFLoader revokes its blob URL 
 
 test('3MF: m:-prefixed materials read as a browser reads them, by local name, in colour and texture', async () => {
   // Chrome's querySelectorAll('colorgroup') finds <m:colorgroup>; linkedom alone does not, so three's loader
-  // under Node is no judge here. The judge is the same file without prefixes.
-  assert.equal(read3mf(files['m.3mf']).root, null, 'the streaming reader declines materials, prefixed or not');
+  // under Node is no judge here unless it too matches by local name (withLocalNames). A second judge is the
+  // same file without prefixes.
+  await streamsAsThree('m-again.3mf', fixtures.threeMfMaterials('m:'));
   const summary = await sceneSummary((await readMesh(files['m.3mf'], '3mf')).root);
   assert.deepEqual(summary, await sceneSummary((await readMesh(files['l.3mf'], '3mf')).root));
   const meshes = summary.filter((o) => o.attributes);
@@ -487,6 +490,125 @@ test('3MF: base materials: a name, a colour and a pid with references are decode
   assert.equal(meshes[0].material.type, 'MeshPhongMaterial');
   assert.equal(meshes[0].material.name, 'Steel & Co — <brushed>');
   assert.deepEqual(meshes[0].material.color.toArray(), [1, 0, 0]);
+});
+
+test('3MF: textures: UVs from p1 to p3 with no stand-ins; one texture per texture2dgroup, shared; the image kept, its URL revoked', async () => {
+  const coords = Array.from({ length: 36 }, (_, k) => `<m:tex2coord u="${(k % 7) / 7}" v="${(k % 5) / 5}"/>`).join('');
+  const resources = '<m:texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png"/>'
+    + `<m:texture2dgroup id="6" texid="5">${coords}</m:texture2dgroup><m:texture2dgroup id="7" texid="5">${coords}</m:texture2dgroup>`;
+  const model = fixtures.ringsModel(resources, [
+    { props: (a, b, c) => ` pid="6" p1="${a}" p2="${b}" p3="${c}"` },
+    { props: (a) => ` pid="6" p1="${a}"` }, // no p2, no p3: NaN, not p1
+    { props: (a, b, c) => ` pid="7" p1="${a}" p2="${b}" p3="${c}"` }, // another group of the same image: another texture
+    { attrs: ' pid="6" pindex="0"' }, // no p at all: NaN, not the pindex
+    { props: (a, b, c, i) => (i % 2 ? ` pid="6" p1="${a}" p2="${b}" p3="${c}"` : ' pid="6"') }, // some triangles with no p among some with: NaN, not index 0
+    { props: (a, b, c) => ` pid="6" p1="x" p2="${b}" p3="${c}"` }, // a p1 that parses to NaN: NaN, as when absent
+  ]);
+  const meshes = meshesOf(await streamsAsThree('textures.3mf', fixtures.threeMfPackage(model, fixtures.textureParts())));
+  assert.equal(meshes.length, 6);
+  assert.equal(meshes[0].material.map, meshes[1].material.map, 'one texture per texture2dgroup');
+  assert.notEqual(meshes[0].material.map, meshes[2].material.map);
+  assert.notEqual(meshes[0].material, meshes[1].material, 'a new material for every mesh');
+  const uv = meshes[1].geometry.attributes.uv.array;
+  assert.ok(!Number.isNaN(uv[0]) && Number.isNaN(uv[2]) && Number.isNaN(uv[4]));
+  assert.ok(Number.isNaN(meshes[3].geometry.attributes.uv.array[0]));
+  const mixed = meshes[4].geometry.attributes.uv.array;
+  assert.ok(mixed.slice(0, 6).every(Number.isNaN) && !Number.isNaN(mixed[6]));
+  const unparsed = meshes[5].geometry.attributes.uv.array;
+  assert.ok(Number.isNaN(unparsed[0]) && Number.isNaN(unparsed[1]) && !Number.isNaN(unparsed[2]));
+  assert.deepEqual(await textureBytes(meshes[2].material.map), new Uint8Array(fixtures.pngBytes()));
+  assert.equal(resolveObjectURL(meshes[0].material.map.image.__src), undefined, 'the blob URL is revoked once the image loads');
+});
+
+test('3MF: textures: every tilestyle and filter, as ThreeMFLoader sets them; a texid that names no texture2d gives no map', async () => {
+  const styles = [['wrap', 'mirror', 'auto'], ['mirror', 'clamp', 'linear'], ['clamp', 'none', 'nearest'], ['none', 'wrap', 'odd'], [null, null, null], ['odd', 'odd', 'linear']];
+  const attr = (key, value) => (value === null ? '' : ` ${key}="${value}"`);
+  const resources = styles.map(([u, v, filter], k) => `<texture2d id="t${k}" path="/3D/Textures/secret-texture.png" contenttype="image/png"${attr('tilestyleu', u)}${attr('tilestylev', v)}${attr('filter', filter)}/>`
+    + `<texture2dgroup id="g${k}" texid="t${k}"><tex2coord u="0.25" v="0.75"/></texture2dgroup>`).join('')
+    + '<texture2dgroup id="none" texid="t99"><tex2coord u="0.25" v="0.75"/></texture2dgroup>';
+  const objects = [...styles.map((_, k) => ({ props: () => ` pid="g${k}" p1="0" p2="0" p3="0"` })), { props: () => ' pid="none" p1="0" p2="0" p3="0"' }];
+  // the image under 3D/Textures/, which ThreeMFLoader also takes for a texture part
+  const parts = { '3D/_rels/3dmodel.model.rels': fixtures.modelRels('/3D/Textures/secret-texture.png'), '3D/Textures/secret-texture.png': fixtures.pngBytes() };
+  const meshes = meshesOf(await streamsAsThree('tilestyles.3mf', fixtures.threeMfPackage(fixtures.ringsModel(resources, objects), parts)));
+  const { RepeatWrapping: R, MirroredRepeatWrapping: M, ClampToEdgeWrapping: C, LinearFilter: L, NearestFilter: N, LinearMipmapLinearFilter: LM } = THREE;
+  assert.deepEqual(meshes.slice(0, 6).map(({ material: { map } }) => [map.wrapS, map.wrapT, map.magFilter, map.minFilter, map.colorSpace]), [
+    [R, M, L, LM, 'srgb'], [M, C, L, L, 'srgb'], [C, C, N, N, 'srgb'], [C, R, L, LM, 'srgb'], [R, R, L, LM, 'srgb'], [R, R, L, L, 'srgb'],
+  ]);
+  assert.equal(meshes[6].material.map, null);
+});
+
+test('3MF: a pid that names a texture group, base materials and a colour group is the texture group, as getResourceType looks', async () => {
+  const resources = '<colorgroup id="6"><color color="#00FF00"/></colorgroup><basematerials id="6"><base name="clay" displaycolor="#CC4D33"/></basematerials>'
+    + '<texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png"/><texture2dgroup id="6" texid="5"><tex2coord u="0" v="1"/></texture2dgroup>';
+  const model = fixtures.ringsModel(resources, [{ props: () => ' pid="6" p1="0" p2="0" p3="0"' }]);
+  const meshes = meshesOf(await streamsAsThree('texture-first.3mf', fixtures.threeMfPackage(model, fixtures.textureParts())));
+  assert.ok(meshes.length === 1 && meshes[0].material.map);
+});
+
+test('3MF: textures: the image is found through the LAST model relationships part, as ThreeMFLoader finds it', async () => {
+  const resources = '<texture2d id="5" path="/3D/Texture/two.png" contenttype="image/png"/><texture2dgroup id="6" texid="5"><tex2coord u="0" v="1"/></texture2dgroup>';
+  const model = fixtures.ringsModel(resources, [{ props: () => ' pid="6" p1="0" p2="0" p3="0"' }]);
+  const parts = (first, last) => ({
+    '3D/_rels/a.model.rels': fixtures.modelRels(first),
+    '3D/Texture/one.png': fixtures.pngBytes(),
+    '3D/Texture/two.png': fixtures.pngBytes(),
+    '3D/_rels/b.model.rels': fixtures.modelRels(last),
+    '3D/_rels/c.rels': fixtures.modelRels('/3D/Texture/one.png'), // not a model relationships part: ignored, though last
+  });
+  await streamsAsThree('rels-last.3mf', fixtures.threeMfPackage(model, parts('/3D/Texture/one.png', '/3D/Texture/two.png')));
+  // Named only by the first: the loader finds no image, and would make a texture of the text "undefined".
+  const path = declines('rels-first.3mf', fixtures.threeMfPackage(model, parts('/3D/Texture/two.png', '/3D/Texture/one.png')), 'a texture whose image is not in the package');
+  assert.ok((await readMesh(path, '3mf')).root, 'ThreeMFLoader still reads it, as before');
+});
+
+test('3MF: textures: declined where ThreeMFLoader throws or misreads: no image, a Relationship with no Target, a texid like a built-in', async () => {
+  const resources = (texid = '5') => `<texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png"/><texture2dgroup id="6" texid="${texid}"><tex2coord u="0" v="1"/></texture2dgroup>`;
+  const ring = (texid) => fixtures.ringsModel(resources(texid), [{ props: () => ' pid="6" p1="0" p2="0" p3="0"' }]);
+  declines('no-image.3mf', fixtures.threeMfPackage(ring(), { '3D/_rels/3dmodel.model.rels': fixtures.modelRels('/3D/Texture/secret-texture.png') }), 'a texture whose image is not in the package');
+  const noTarget = declines('no-target.3mf', fixtures.threeMfPackage(ring(), { ...fixtures.textureParts(), '3D/_rels/3dmodel.model.rels': fixtures.modelRels(null, '/3D/Texture/secret-texture.png') }),
+    'a model relationship with no Target');
+  assert.throws(() => withLocalNames(() => new ThreeMFLoader().parse(bytes(noTarget))), 'ThreeMFLoader throws on it');
+  declines('texid-builtin.3mf', fixtures.threeMfPackage(ring('constructor'), fixtures.textureParts()), 'a resource name that is also a built-in property name');
+});
+
+test('3MF: one object mixing default, colour, texture and material triangles, every element under the m: prefix', async () => {
+  const coords = Array.from({ length: 36 }, (_, k) => `<m:tex2coord u="${(k % 7) / 7}" v="${(k % 5) / 5}"/>`).join('');
+  const resources = '<m:colorgroup id="7"><m:color color="#FF0000"/><m:color color="#00FF00"/></m:colorgroup>'
+    + `<m:texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png" filter="nearest"/><m:texture2dgroup id="6" texid="5">${coords}</m:texture2dgroup>`
+    + '<m:pbmetallicdisplayproperties id="8"><m:pbmetallic name="steel" metallicness="0.875" roughness="0.25"/></m:pbmetallicdisplayproperties>'
+    + '<m:basematerials id="9"><m:base name="steel" displaycolor="#808080" displaypropertiesid="8"/><m:base name="clay" displaycolor="#CC4D33"/></m:basematerials>';
+  const kinds = (a, b, c, i) => ['', ` pid="7" p1="${a % 2}" p2="${b % 2}"`, ` pid="6" p1="${a}" p2="${b}" p3="${c}"`, ' pid="9" p1="0"', ' pid="9" p1="1"'][i % 5];
+  const model = fixtures.ringsModel(resources, [
+    { props: kinds }, // 'default' first named, yet made after 6, 7 and 9; its mesh draws all 48 triangles
+    { attrs: ' pid="9" pindex="1"', props: (a, b, c, i) => (i % 3 ? kinds(a, b, c, i) : '') }, // the object's pid: base 1
+  ]);
+  const root = await streamsAsThree('mixed.3mf', fixtures.threeMfPackage(model, fixtures.textureParts()));
+  const kind = (m) => (m.material.map ? 'texture' : m.material.vertexColors ? 'colour' : m.geometry.index ? `default ${m.geometry.index.count / 3}` : m.material.name);
+  assert.deepEqual(root.children.map((group) => group.children.map(kind)), [
+    ['texture', 'colour', 'steel', 'clay', 'default 48'],
+    ['texture', 'colour', 'steel', 'clay'],
+  ]);
+});
+
+test('3MF: textures: a path and a Target with references find the image a browser finds', async () => {
+  // Judged by what a browser's parser gives, not by ThreeMFLoader under linkedom, which decodes nothing (so
+  // finds no image here).
+  const model = fixtures.ringsModel('<texture2d id="5" path="/3D/Texture/a&amp;b&#32;c.png" contenttype="image/png"/>'
+    + `<texture2dgroup id="6" texid="5">${'<tex2coord u="0.25" v="0.75"/>'.repeat(4)}</texture2dgroup>`,
+  [{ props: (a, b, c) => ` pid="6" p1="${a % 4}" p2="${b % 4}" p3="${c % 4}"` }]);
+  const parts = { '3D/_rels/3dmodel.model.rels': fixtures.modelRels('/3D/Texture/a&amp;b&#x20;c.png'), '3D/Texture/a&b c.png': fixtures.pngBytes() };
+  const path = join(dir, 'texture-entities.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(model, parts));
+  const { root, unsupported } = read3mf(path);
+  assert.ok(root, `the streaming reader covers it: ${unsupported}`);
+  await tick();
+  const meshes = meshesOf(root);
+  assert.equal(meshes.length, 1);
+  assert.deepEqual(await textureBytes(meshes[0].material.map), new Uint8Array(fixtures.pngBytes()));
+  // A reference a browser cannot parse in the model's relationships declines the file.
+  declines('model-rels-entity.3mf', fixtures.threeMfPackage(fixtures.ringsModel('', [{}]), {
+    ...fixtures.textureParts(), '3D/_rels/3dmodel.model.rels': fixtures.modelRels('/3D/Texture/secret-texture.png&bogus;'),
+  }), 'an undefined or malformed entity reference');
 });
 
 test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {
