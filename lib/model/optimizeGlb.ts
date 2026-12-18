@@ -55,6 +55,15 @@ export interface OptimizeStats {
   after: OptimizeCounts;
 }
 
+export interface OptimizeOptions {
+  /**
+   * The most parts the result keeps. A file stamped with more is tidied as a file without parts (the
+   * unsegmented steps below) and keeps no markers; `stats.before.parts` still says how many it had. Only the
+   * server copy sets it (copy-worker/gltf/build_gltf.mjs, PARTS_LINE in lib/model/glbCopy.ts). No line by default.
+   */
+  partsLine?: number;
+}
+
 export interface OptimizeResult {
   buffer: ArrayBuffer;
   stats: OptimizeStats;
@@ -148,7 +157,7 @@ function measure(doc: Document, bytes: number): OptimizeCounts {
   };
 }
 
-export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
+export async function optimizeGlb(input: ArrayBuffer, { partsLine = Infinity }: OptimizeOptions = {}): Promise<OptimizeResult> {
   const io = new WebIO().registerExtensions(ALL_EXTENSIONS);
   const doc = await io.readBinary(new Uint8Array(input));
 
@@ -297,7 +306,10 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
   // its own unmerged mesh. Branching on the actual part count sidesteps that entirely: one
   // named RootNode over anonymous fragments stamps to one part and correctly takes the
   // unsegmented path below.
-  if (before.parts < 2) {
+  //
+  // A file with more parts than `partsLine` takes the same path: its parts are too many to list or to draw one
+  // by one, so it is tidied as if it named none.
+  if (before.parts < 2 || before.parts > partsLine) {
     // UNSEGMENTED MODE — byte-for-byte the pipeline that shipped before this feature. A file
     // that names nothing (or names only a single ancestor with no sibling parts) gets exactly
     // the optimization it always got, the viewer reports no parts, and the panel says so. This
