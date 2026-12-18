@@ -594,9 +594,10 @@ GLTF_COUNTS = ('{"parts":5,"droppedParts":0,"primitivesBefore":9,"primitives":5,
 MIB = 1024 * 1024
 
 
-def gltf_runner(rc=0, copy_size=len(GLB), calls=None, stdout=GLTF_COUNTS):
+def gltf_runner(rc=0, copy_size=len(GLB), calls=None, stdout=GLTF_COUNTS, write_glb=GLB):
     """A fake subprocess.run for build_gltf.mjs: rc 0 writes a GLB of copy_size bytes (sparse past its header)
-    and prints the counts line; 'timeout' raises."""
+    and prints the counts line; write_glb other than a GLB writes those bytes as they are (a copy that is not
+    a GLB); 'timeout' raises."""
     def run(cmd, **kw):
         if calls is not None:
             calls.append((cmd, kw))
@@ -605,9 +606,10 @@ def gltf_runner(rc=0, copy_size=len(GLB), calls=None, stdout=GLTF_COUNTS):
         r = R(rc)
         if rc == 0:
             out = Path(cmd[-1])
-            out.write_bytes(GLB)
-            with open(out, 'r+b') as f:
-                f.truncate(copy_size)
+            out.write_bytes(write_glb)
+            if write_glb is GLB:
+                with open(out, 'r+b') as f:
+                    f.truncate(copy_size)
             r.stdout = stdout
         return r
     return run
@@ -677,10 +679,17 @@ def test_a_gltf_build_that_crashes_is_transient(tmp_path, rc):
     assert not isinstance(e.value, JobFailed)
 
 
+def test_a_crash_names_the_script_that_crashed_and_both_routes_share_the_contract(tmp_path):
+    with pytest.raises(RuntimeError, match=r'^build_mesh\.mjs exited 9: boom$'):
+        copy_core.run_mesh(tmp_path / 'input.obj', tmp_path / 'copy.glb', run=lambda cmd, **kw: R(9, stderr='boom'))
+    with pytest.raises(RuntimeError, match=r'^build_gltf\.mjs exited 9: boom$'):
+        copy_core.run_gltf(tmp_path / 'input.glb', tmp_path / 'copy.glb', run=lambda cmd, **kw: R(9, stderr='boom'))
+
+
 def test_a_gltf_copy_that_is_not_a_glb_is_a_verdict(tmp_path):
     src = sized(tmp_path / 'input.glb', 200 * MIB)
     with pytest.raises(JobFailed, match='bad_glb'):
-        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=mesh_runner(write_glb=b'nope'))
+        copy_core.convert(src, tmp_path, tmp_path / 'copy.glb', run=gltf_runner(write_glb=b'nope'))
 
 
 def test_the_gltf_route_logs_counts_and_no_names(tmp_path, capsys):

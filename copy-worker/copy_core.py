@@ -34,7 +34,8 @@ MAX_INPUT_BYTES = 520 * 1024 * 1024
 MAX_OUTPUT_BYTES = 400 * 1024 * 1024
 READ_TIMEOUT_S = 720
 BUILD_TIMEOUT_S = 240
-# The upload of up to MAX_OUTPUT_BYTES must not be cut short by the CAD worker's 120 s default.
+# The upload of a copy (up to MAX_OUTPUT_BYTES, or MAX_INPUT_BYTES = 520 MiB for a GLB or glTF copy) must not be
+# cut short by the CAD worker's 120 s default; 520 MiB in 600 s needs about 0.9 MiB/s (unmeasured at that size).
 PUT_TIMEOUT_S = 600
 HERE = Path(__file__).resolve().parent
 NODE = 'node'
@@ -238,11 +239,12 @@ def gate_verdict(lines):
             'passed': len(lines) - len(failing), 'failed': len(failing), 'failing': failing}
 
 
-def run_mesh(src, glb, run=subprocess.run, node=NODE):
-    """mesh/build_mesh.mjs: the copy of an OBJ, FBX, 3MF, STL, PLY, DAE or 3DS file, read by three's own
-    loaders as a browser reads it. Unreadable, nothing to draw and a timeout are verdicts; anything else
-    (a crash, an out-of-memory kill) is transient. Logs and returns the counts."""
-    cmd = [node, f'--max-old-space-size={MESH_HEAP_MB}', str(MESH_SCRIPT), Path(src).suffix[1:], str(src), str(glb)]
+def _run_node_copy(script, args, label, count_keys, run, node):
+    """The two Node copy routes (mesh/build_mesh.mjs and gltf/build_gltf.mjs) share one exit-code contract,
+    kept here: exit 2 (unreadable), exit 3 (nothing to draw) and a timeout are verdicts (JobFailed); any other
+    non-zero exit (a crash, an out-of-memory kill) is transient (RuntimeError, retried). On exit 0 the counts
+    (only count_keys and the mode, never text from the file) are logged under `label` and returned."""
+    cmd = [node, f'--max-old-space-size={MESH_HEAP_MB}', str(script), *args]
     try:
         p = run(cmd, capture_output=True, text=True, timeout=MESH_TIMEOUT_S)
     except subprocess.TimeoutExpired:
@@ -252,30 +254,24 @@ def run_mesh(src, glb, run=subprocess.run, node=NODE):
     if p.returncode == MESH_EMPTY:
         raise JobFailed('no displayable geometry')
     if p.returncode != 0:
-        raise RuntimeError(f'build_mesh.mjs exited {p.returncode}: ' + (p.stderr or '').strip()[-300:])
-    counts = mesh_counts(p.stdout)
-    print(f'copy-worker: mesh copy {json.dumps(counts)}')
+        raise RuntimeError(f'{Path(script).name} exited {p.returncode}: ' + (p.stderr or '').strip()[-300:])
+    counts = mesh_counts(p.stdout, count_keys)
+    print(f'copy-worker: {label} copy {json.dumps(counts)}')
     return counts
+
+
+def run_mesh(src, glb, run=subprocess.run, node=NODE):
+    """mesh/build_mesh.mjs: the copy of an OBJ, FBX, 3MF, STL, PLY, DAE or 3DS file, read by three's own
+    loaders as a browser reads it. Unreadable, nothing to draw and a timeout are verdicts; anything else
+    (a crash, an out-of-memory kill) is transient (_run_node_copy). Logs and returns the counts."""
+    return _run_node_copy(MESH_SCRIPT, [Path(src).suffix[1:], str(src), str(glb)], 'mesh', MESH_COUNT_KEYS, run, node)
 
 
 def run_gltf(src, glb, run=subprocess.run, node=NODE):
     """gltf/build_gltf.mjs: the copy of a GLB or glTF file, optimizeGlb's as the browser makes it. A refusal or
     an unreadable file, nothing to draw and a timeout are verdicts; anything else (a crash, an out-of-memory
-    kill) is transient. Logs and returns the counts."""
-    cmd = [node, f'--max-old-space-size={MESH_HEAP_MB}', str(GLTF_SCRIPT), str(src), str(glb)]
-    try:
-        p = run(cmd, capture_output=True, text=True, timeout=MESH_TIMEOUT_S)
-    except subprocess.TimeoutExpired:
-        raise JobFailed('timeout') from None
-    if p.returncode == MESH_UNREADABLE:
-        raise JobFailed('unreadable')
-    if p.returncode == MESH_EMPTY:
-        raise JobFailed('no displayable geometry')
-    if p.returncode != 0:
-        raise RuntimeError(f'build_gltf.mjs exited {p.returncode}: ' + (p.stderr or '').strip()[-300:])
-    counts = mesh_counts(p.stdout, GLTF_COUNT_KEYS)
-    print(f'copy-worker: gltf copy {json.dumps(counts)}')
-    return counts
+    kill) is transient (_run_node_copy). Logs and returns the counts."""
+    return _run_node_copy(GLTF_SCRIPT, [str(src), str(glb)], 'gltf', GLTF_COUNT_KEYS, run, node)
 
 
 def run_browser(src, glb, run=subprocess.run, node=NODE):

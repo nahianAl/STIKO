@@ -65,8 +65,9 @@ copy_image = (
     # The mesh route, without its tests, generators or local node_modules (the image installs its own).
     .add_local_dir(HERE / 'mesh', f'{WORK}/mesh',
                    ignore=lambda p: bool(p.parts) and p.parts[0] in ('tests', 'gen', 'node_modules'))
-    # The GLB and glTF route, without its tests.
-    .add_local_dir(HERE / 'gltf', f'{WORK}/gltf', ignore=lambda p: bool(p.parts) and p.parts[0] == 'tests')
+    # The GLB and glTF route, without its tests or local node_modules, as the mesh route.
+    .add_local_dir(HERE / 'gltf', f'{WORK}/gltf',
+                   ignore=lambda p: bool(p.parts) and p.parts[0] in ('tests', 'gen', 'node_modules'))
     .add_local_file(HERE / 'build_glb.mjs', f'{WORK}/build_glb.mjs')
     .add_local_file(HERE / 'cad_read.py', f'{WORK}/cad_read.py')
     .add_local_file(HERE / 'copy_core.py', f'{WORK}/copy_core.py')
@@ -148,7 +149,7 @@ async def start(request: 'fastapi.Request'):
 def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
     """The fidelity gate only: the same conversion as copy_job, on bytes, with no storage or callback.
     use_browser=False forces the OCP route, so the gate can check it too. A mesh file always takes the mesh
-    route. 'path' says which route made the copy."""
+    route, and a GLB or glTF file the gltf route. 'path' says which route made the copy."""
     copy_core = _core()
     suffix = copy_core.input_suffix(name)
     if suffix is None:
@@ -166,7 +167,7 @@ def copy_bytes(name: str, data: bytes, use_browser: bool = True) -> dict:
 
 @app.local_entrypoint()
 def fidelity(samples: str, out: str, ocp_only: bool = False):
-    """Copies every file the worker takes directly in `samples` to out/<name>.glb (STEP / IGES / BREP for copy-worker/fidelity.mjs, mesh files for copy-worker/mesh/compare_copy.mjs).
+    """Copies every file the worker takes directly in `samples` to out/<name>.glb (STEP / IGES / BREP for copy-worker/fidelity.mjs, mesh files for copy-worker/mesh/compare_copy.mjs, GLB and glTF files for the gltf route).
     --ocp-only skips the browser's converter, to check the OCP route on the same files."""
     sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
     import copy_core
