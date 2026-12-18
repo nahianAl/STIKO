@@ -259,7 +259,7 @@ test('3MF: triangles grouped by resource as ThreeMFLoader groups them: an unknow
     { props: (a, b, c, i) => (i < 12 ? ' pid="5"' : '') }, // groups '5' (no such resource) and 'default'
     { attrs: ' pid="5"', props: (a, b, c, i) => (i % 2 ? ' pid="default"' : '') }, // '5', and 'default' by name
     { attrs: ' pid="5"' }, // '5' only: an empty group
-    { props: (a, b, c, i) => ` p1="${i}" x:other="1"` }, // a p1 with no resource; another attribute
+    { props: (a, b, c, i) => ` p1="${i}" m:other="1"` }, // a p1 with no resource; another attribute
     { attrs: ' pid="" pindex=""', props: (a, b, c, i) => (i % 4 ? '' : ' pid=""') }, // empty means none
   ]);
   const root = await streamsAsThree('groups.3mf', fixtures.threeMfPackage(model));
@@ -494,6 +494,40 @@ test('3MF: the stream reads the same at any read size: the carry across chunks, 
     for (const readBytes of [1, 7, 64, 4096]) assert.deepEqual(await summaryAt(name, data, readBytes), expected, `${name} read ${readBytes} bytes at a time`);
   }
   assert.equal((await summaryAt('read-sizes-reference.3mf', referenced, 7))[1].name, 'secret-ü-😀-😀', 'a reference is decoded whole, whichever way the read cuts it');
+});
+
+test('3MF: a base whose displaypropertiesid names display properties that are not metallic, or nothing, is a Phong material, as in ThreeMFLoader', async () => {
+  // Exporters write translucent and specular display properties, which the loader does not read; a plain lookup
+  // of the id in the metallic ones would throw on these files instead of making a copy.
+  const resources = '<m:translucentdisplayproperties id="8"><m:translucent name="glass" attenuation="0.1 0.1 0.1" refractiveindex="1.5 1.5 1.5" roughness="0.5"/></m:translucentdisplayproperties>'
+    + '<basematerials id="9"><base name="red" displaycolor="#FF0000" displaypropertiesid="8"/><base name="green" displaycolor="#00FF00" displaypropertiesid="99"/></basematerials>';
+  const model = fixtures.ringsModel(resources, [{ props: (a, b, c, i) => ` pid="9" p1="${i % 2}"` }]);
+  const meshes = meshesOf(await streamsAsThree('other-display-properties.3mf', fixtures.threeMfPackage(model)));
+  assert.deepEqual(meshes.map((m) => [m.material.name, m.material.type]), [['red', 'MeshPhongMaterial'], ['green', 'MeshPhongMaterial']]);
+});
+
+test('3MF: vertex indices that are no uint32 (negative, empty, too big, 1e3, 2.9, not a number, past the end) read as ThreeMFLoader reads them, in default, colour, texture and base meshes', async () => {
+  const vertices = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0.5]].map(([x, y, z]) => `<vertex x="${x}" y="${y}" z="${z}"/>`).join('');
+  const resources = '<colorgroup id="7"><color color="#FF0000"/><color color="#00FF00"/><color color="#0000FF"/></colorgroup>'
+    + '<texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png"/>'
+    + `<texture2dgroup id="6" texid="5">${Array.from({ length: 6 }, (_, k) => `<tex2coord u="${k / 8}" v="${(k % 3) / 4}"/>`).join('')}</texture2dgroup>`
+    + '<basematerials id="9"><base name="red" displaycolor="#FF0000"/><base name="green" displaycolor="#00FF00"/></basematerials>';
+  const kinds = ['', ' pid="7" p1="0" p2="1" p3="2"', ' pid="6" p1="0" p2="1" p3="2"', ' pid="9" p1="0"', ' pid="9" p1="1"'];
+  const bad = ['-1', '', '4294967298', '1e3', '2.9', 'x', '99999'];
+  const triangles = [];
+  for (const [n, value] of bad.entries()) {
+    for (const [k, props] of kinds.entries()) {
+      const corner = ['0', '1', '2'];
+      corner[(n + k) % 3] = value; // which of v1, v2, v3 is the bad one moves about
+      triangles.push(`<triangle v1="${corner[0]}" v2="${corner[1]}" v3="${corner[2]}"${props}/>`);
+    }
+  }
+  triangles.push('<triangle v1="0" v2="1" v3="3"/>', '<triangle v1="0" v2="1" v3="3" pid="9" p1="0"/>'); // and good ones, among them
+  const model = '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+    + `<resources>${resources}<object id="1" type="model" name="secret-part-name"><mesh><vertices>${vertices}</vertices><triangles>${triangles.join('')}</triangles></mesh></object></resources>`
+    + '<build><item objectid="1"/></build></model>';
+  const meshes = meshesOf(await streamsAsThree('bad-indices.3mf', fixtures.threeMfPackage(model, fixtures.textureParts())));
+  assert.equal(meshes.length, 5, 'default, colour, texture and the two bases');
 });
 
 test('3MF: groups in the order ThreeMFLoader makes them: array-index pids ascending, then the rest as first named', async () => {
