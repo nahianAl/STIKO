@@ -3,6 +3,7 @@
 Spec: docs/superpowers/specs/2026-12-13-step-server-copies-design.md. The NVIDIA CAD worker
 (cad-worker/, app stiko-cad-worker) is a separate app; nothing here touches it.
 Mesh files (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS): docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md.
+GLB and glTF files: docs/superpowers/specs/2026-12-18-large-glb-copies-design.md.
 
 Deploy (from the repo root):    modal deploy copy-worker/app.py
 Fidelity gate (ephemeral app):  modal run copy-worker/app.py::fidelity --samples DIR --out DIR [--ocp-only]
@@ -57,11 +58,15 @@ copy_image = (
     .add_local_file(REPO / 'lib' / 'model' / 'buildEdges.ts', f'{APP_DIR}/lib/model/buildEdges.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'upAxis.ts', f'{APP_DIR}/lib/model/upAxis.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'creaseEdges.ts', f'{APP_DIR}/lib/model/creaseEdges.ts')  # the gate's edges
-    # The linear dedup (the mesh and GLB routes).
+    # The linear dedup (the mesh and GLB routes), and the browser's own GLB tidy-up with its part line (the GLB route).
     .add_local_file(REPO / 'lib' / 'model' / 'fastDedup.ts', f'{APP_DIR}/lib/model/fastDedup.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'optimizeGlb.ts', f'{APP_DIR}/lib/model/optimizeGlb.ts')
+    .add_local_file(REPO / 'lib' / 'model' / 'glbCopy.ts', f'{APP_DIR}/lib/model/glbCopy.ts')
     # The mesh route, without its tests, generators or local node_modules (the image installs its own).
     .add_local_dir(HERE / 'mesh', f'{WORK}/mesh',
                    ignore=lambda p: bool(p.parts) and p.parts[0] in ('tests', 'gen', 'node_modules'))
+    # The GLB and glTF route, without its tests.
+    .add_local_dir(HERE / 'gltf', f'{WORK}/gltf', ignore=lambda p: bool(p.parts) and p.parts[0] == 'tests')
     .add_local_file(HERE / 'build_glb.mjs', f'{WORK}/build_glb.mjs')
     .add_local_file(HERE / 'cad_read.py', f'{WORK}/cad_read.py')
     .add_local_file(HERE / 'copy_core.py', f'{WORK}/copy_core.py')
@@ -90,7 +95,8 @@ def _core():
 # counting the download, so a file that needs every phase's full limit is killed by Modal at 1500 s.
 # That counts as transient: nothing is reported, the claim goes stale at 30 minutes (lib/serverCopy.ts),
 # the next open retries, and the file is given up after 3 attempts. A whole-job deadline is planned for 2b.
-# The mesh route has two phases: build_mesh.mjs (720 s) and the PUT (600 s), 1320 s plus the download.
+# The mesh route has two phases: build_mesh.mjs (720 s) and the PUT (600 s), 1320 s plus the download; the GLB
+# and glTF route the same, with build_gltf.mjs.
 # Untrusted native parsing (OpenCascade): one container per job, so nothing is reused across customers,
 # and no access to the Modal workspace.
 @app.function(image=copy_image, cpu=2.0, memory=32768, timeout=1500, retries=0, max_containers=4,
@@ -221,7 +227,7 @@ def _retrying(step, errors, attempts=4, sleep=time.sleep):
 
 @app.local_entrypoint()
 def mesh_fidelity(samples: str, volume: str):
-    """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS file directly in `samples` is
+    """The mesh fidelity gate: every OBJ / FBX / 3MF / STL / PLY / DAE / 3DS / GLB / glTF file directly in `samples` is
     copied and compared on Modal (mesh_gate), which reads it from the Modal Volume `volume`, where
     `modal volume put` placed it first (README). A file missing from the Volume, or there at another size,
     stops the run before anything is sent. One line per file; it passes when every line's compare has
@@ -232,7 +238,8 @@ def mesh_fidelity(samples: str, volume: str):
     sys.path[:0] = [str(HERE), str(REPO / 'cad-worker')]
     import copy_core
 
-    files = sorted(p for p in Path(samples).iterdir() if p.is_file() and p.suffix.lower() in copy_core.MESH_SUFFIXES)
+    taken = copy_core.MESH_SUFFIXES | copy_core.GLTF_SUFFIXES
+    files = sorted(p for p in Path(samples).iterdir() if p.is_file() and p.suffix.lower() in taken)
     vol = modal.Volume.from_name(volume)
     on_volume = {Path(entry.path).name: entry.size for entry in vol.listdir('/')}
     stale = [p.name for p in files if on_volume.get(p.name) != p.stat().st_size]

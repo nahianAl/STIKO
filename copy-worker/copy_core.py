@@ -8,6 +8,8 @@ URL and POST the result to Stiko's callback (/api/conversions/copy-callback).
 - OBJ / FBX / 3MF / STL / PLY / DAE / 3DS (only files over 100 MiB are ever sent): three.js's own
   loaders in Node (mesh/build_mesh.mjs), the copy written in layout v1 (lib/model/meshCopy.ts). Spec:
   docs/superpowers/specs/2026-12-15-large-mesh-copies-design.md.
+- GLB / glTF (only files over 100 MiB are ever sent): the browser's own tidy-up, lib/model/optimizeGlb.ts,
+  run here (gltf/build_gltf.mjs). Spec: docs/superpowers/specs/2026-12-18-large-glb-copies-design.md.
 
 Download, upload, callback and URL checks are the CAD worker's (cad-worker/worker_core.py, copied
 beside this file in the image). Failures are kept apart the same way:
@@ -49,18 +51,28 @@ MESH_UNREADABLE, MESH_EMPTY = 2, 3
 MESH_COUNT_KEYS = ('triangles', 'objects', 'materials', 'textures', 'morphed', 'missingImages',
                    'droppedAttributes', 'glbBytes', 'seconds', 'peakRssGiB')
 MESH_SUFFIXES = {'.obj', '.fbx', '.3mf', '.stl', '.ply', '.dae', '.3ds'}
+# The GLB and glTF route: the same heap, time limit and exit codes as the mesh route. Its copy may be bigger
+# than its original (textures cannot shrink without changing the look, and an already well-packed file can
+# come out a few bytes over), so its output cap is MAX_INPUT_BYTES (520 MiB), not MAX_OUTPUT_BYTES (400 MiB),
+# and not the original's size (convert; plan amendment A2).
+GLTF_SCRIPT = HERE / 'gltf' / 'build_gltf.mjs'
+GLTF_SUFFIXES = {'.glb', '.gltf'}
+# What a GLB copy's log line may hold: counts only.
+GLTF_COUNT_KEYS = ('parts', 'droppedParts', 'primitivesBefore', 'primitives', 'triangles', 'lineIndices',
+                   'centringVertices', 'glbBytes', 'seconds', 'peakRssGiB')
 # The mesh fidelity gate's comparison (gate_file; app.py's mesh_gate). Its heap leaves the 32 GiB container
 # room for the typed arrays, as MESH_HEAP_MB does.
 COMPARE_SCRIPT = HERE / 'mesh' / 'compare_copy.mjs'
 COMPARE_HEAP_MB = 28672
 COMPARE_TIMEOUT_S = 1500
 
-# Which reader a file goes to. Keep in step with occtFormatOf in lib/storageKeys.ts and MESH_COPY_FORMATS
-# in lib/serverCopy.ts, which SERVER_COPY_FORMATS draws from. Rhino (3dm) is not taken until its own
-# check passes (plan Task 11): the start route must never send one.
+# Which reader a file goes to. Keep in step with occtFormatOf in lib/storageKeys.ts, and MESH_COPY_FORMATS
+# and GLTF_COPY_FORMATS in lib/serverCopy.ts, which SERVER_COPY_FORMATS draws from. Rhino (3dm) is not taken
+# until its own check passes (plan Task 11): the start route must never send one.
 SUFFIX_BY_EXTENSION = {
     'step': '.step', 'stp': '.step', 'iges': '.iges', 'igs': '.iges', 'brep': '.brep',
     **{s[1:]: s for s in MESH_SUFFIXES},
+    **{s[1:]: s for s in GLTF_SUFFIXES},
 }
 
 # cad_read.py exit codes
@@ -124,20 +136,22 @@ def run_build(args, run=subprocess.run, node=NODE):
     raise RuntimeError(f'build_glb.mjs exited {p.returncode}: ' + (p.stderr or '').strip()[-300:])
 
 
-def check_glb(glb):
+def check_glb(glb, max_bytes=None):
+    """A GLB, of at most max_bytes (MAX_OUTPUT_BYTES when None)."""
     glb = Path(glb)
     if not glb.exists() or glb.stat().st_size < 12:
         raise JobFailed('bad_glb')
     with open(glb, 'rb') as f:
         if f.read(4) != b'glTF':
             raise JobFailed('bad_glb')
-    if glb.stat().st_size > MAX_OUTPUT_BYTES:
+    if glb.stat().st_size > (MAX_OUTPUT_BYTES if max_bytes is None else max_bytes):
         raise JobFailed('too_large_output')
 
 
-def mesh_counts(stdout):
-    """build_mesh.mjs's JSON line (its last line), keeping only the known numeric keys and the mode, so a
-    log line can never carry text from the file, whatever the script printed."""
+def mesh_counts(stdout, keys=MESH_COUNT_KEYS):
+    """build_mesh.mjs's (or build_gltf.mjs's, with GLTF_COUNT_KEYS) JSON line (its last line), keeping only
+    the known numeric keys and the mode, so a log line can never carry text from the file, whatever the
+    script printed."""
     lines = (stdout or '').strip().splitlines()
     try:
         data = json.loads(lines[-1]) if lines else None
@@ -148,7 +162,7 @@ def mesh_counts(stdout):
     out = {}
     if data.get('mode') in ('exact', 'merged'):
         out['mode'] = data['mode']
-    for key in MESH_COUNT_KEYS:
+    for key in keys:
         value = data.get(key)
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             out[key] = value
@@ -163,20 +177,24 @@ def crash_report(error):
 
 
 def gate_file(name, data, workdir, run=subprocess.run, node=NODE):
-    """The mesh fidelity gate for one file (app.py's mesh_gate): the worker's copy (run_mesh, check_glb),
-    then compare_copy.mjs against three's own loading of the original. Always this file's own line, and
+    """The mesh fidelity gate for one file (app.py's mesh_gate): the worker's copy (run_mesh or run_gltf, then
+    check_glb), then compare_copy.mjs against three's own loading of the original. Always this file's own line, and
     never file content: a verdict ('error'), a crash in the build (crash_report), or the build's counts
     with the comparison's line, or with crash_report when the comparison crashed or ran out of time."""
     suffix = input_suffix(name)
-    if suffix not in MESH_SUFFIXES:
-        return {'name': name, 'error': 'not a mesh file this worker copies'}
+    if suffix not in MESH_SUFFIXES and suffix not in GLTF_SUFFIXES:
+        return {'name': name, 'error': 'not a mesh, GLB or glTF file this worker copies'}
     workdir = Path(workdir)
     src, glb = workdir / ('input' + suffix), workdir / 'copy.glb'
     src.write_bytes(data)
     t = time.time()
     try:
-        counts = run_mesh(src, glb, run=run, node=node)
-        check_glb(glb)
+        if suffix in GLTF_SUFFIXES:
+            counts = run_gltf(src, glb, run=run, node=node)
+            check_glb(glb, max_bytes=MAX_INPUT_BYTES)
+        else:
+            counts = run_mesh(src, glb, run=run, node=node)
+            check_glb(glb)
     except JobFailed as e:
         return {'name': name, 'error': str(e)}
     except Exception as e:  # noqa: BLE001 - a build crash or an out-of-memory kill fails this file's line only
@@ -240,6 +258,26 @@ def run_mesh(src, glb, run=subprocess.run, node=NODE):
     return counts
 
 
+def run_gltf(src, glb, run=subprocess.run, node=NODE):
+    """gltf/build_gltf.mjs: the copy of a GLB or glTF file, optimizeGlb's as the browser makes it. A refusal or
+    an unreadable file, nothing to draw and a timeout are verdicts; anything else (a crash, an out-of-memory
+    kill) is transient. Logs and returns the counts."""
+    cmd = [node, f'--max-old-space-size={MESH_HEAP_MB}', str(GLTF_SCRIPT), str(src), str(glb)]
+    try:
+        p = run(cmd, capture_output=True, text=True, timeout=MESH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise JobFailed('timeout') from None
+    if p.returncode == MESH_UNREADABLE:
+        raise JobFailed('unreadable')
+    if p.returncode == MESH_EMPTY:
+        raise JobFailed('no displayable geometry')
+    if p.returncode != 0:
+        raise RuntimeError(f'build_gltf.mjs exited {p.returncode}: ' + (p.stderr or '').strip()[-300:])
+    counts = mesh_counts(p.stdout, GLTF_COUNT_KEYS)
+    print(f'copy-worker: gltf copy {json.dumps(counts)}')
+    return counts
+
+
 def run_browser(src, glb, run=subprocess.run, node=NODE):
     """build_glb.mjs browser: the browser's own converter (occt-import-js 0.0.23, OpenCascade 7.6.1), so a
     copy of any file the browser can open is exactly the browser's. True when it made the copy. Never a
@@ -263,13 +301,18 @@ def convert(src, workdir, glb, run=subprocess.run, use_browser=True):
     """src → glb. First the browser's own converter (run_browser), for a file a browser could be given
     (BROWSER_MAX_BYTES). When it cannot, or the file is larger, the OCP reader, the way the browser's
     STEPLoader would (stepToGlb in lib/model/stepToGlb.ts): the surfaces if there are any; for a STEP file
-    without them, its curves; otherwise a verdict. Returns which route made the copy: 'browser', 'ocp' or
-    'mesh'. use_browser=False forces the OCP route for a CAD file, for the fidelity gate only; a mesh file
-    always takes the mesh route."""
+    without them, its curves; otherwise a verdict. Returns which route made the copy: 'browser', 'ocp',
+    'mesh' or 'gltf'. use_browser=False forces the OCP route for a CAD file, for the fidelity gate only; a
+    mesh file always takes the mesh route, and a GLB or glTF file the gltf route, whose copy may be as big as
+    MAX_INPUT_BYTES (520 MiB)."""
     if Path(src).suffix in MESH_SUFFIXES:
         run_mesh(src, glb, run=run)
         check_glb(glb)
         return 'mesh'
+    if Path(src).suffix in GLTF_SUFFIXES:
+        run_gltf(src, glb, run=run)
+        check_glb(glb, max_bytes=MAX_INPUT_BYTES)
+        return 'gltf'
     if use_browser and browser_can_open(src) and run_browser(src, glb, run=run):
         check_glb(glb)
         return 'browser'
