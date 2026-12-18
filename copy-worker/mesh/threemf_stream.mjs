@@ -130,7 +130,8 @@ export function decodeReferences(value) {
  * XML markup, tag by tag. feed(text) reads every complete piece of markup in text, and returns the index of
  * the first one that runs past its end (to carry into the next chunk) or text.length. For each start or end
  * tag it calls onTag(name, close, empty), with name stripped of its prefix, and empty true for a tag that
- * closes itself (<x/>, which has no end tag); the tag's attributes are then in keys / values (count of them). Comments, CDATA sections and processing instructions are skipped; declarations
+ * closes itself (<x/>, which has no end tag); the tag's attributes are then in keys / values (count of
+ * them). Comments, CDATA sections and processing instructions are skipped; declarations
  * (<!DOCTYPE ...>) are skipped and counted. Attribute values are as a browser's XML parser hands them
  * over (see the top); a value with a reference it would reject is counted in malformed, and kept as written.
  */

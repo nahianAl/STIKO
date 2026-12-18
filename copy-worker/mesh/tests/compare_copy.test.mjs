@@ -698,7 +698,6 @@ test('the reference: three’s own loader, a stand-in forced or by size; any oth
   }
 });
 
-/** A mesh drawn in two groups, the second with material slot 1. */
 test('the reference: a 3MF whose model XML is over the limit is read by the streaming reader, and that is a true reference', async () => {
   assert.equal(MODEL_XML_LIMIT, 160 * 2 ** 20);
   // A coloured, textured ring whose model XML a comment pads past 1 MiB (it deflates to almost nothing).
@@ -738,6 +737,7 @@ test('the reference: a 3MF whose model XML is over the limit is read by the stre
   await assert.rejects(referenceScene('3mf', missing), { code: 'ENOENT' });
 });
 
+/** A mesh drawn in two groups, the second with material slot 1. */
 function slotted(empty) {
   const g = new THREE.BoxGeometry(2, 2, 2, 2, 2, 2);
   const half = g.index.count / 2;

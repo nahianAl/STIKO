@@ -25,6 +25,10 @@ export class Decline extends Error {}
  *   texture2dgroup → { texid, uvs (Float32Array, u v of each) };
  * - textures: Map from a model relationship's Target to its image's bytes.
  * Throws Decline where ThreeMFLoader would throw.
+ * It changes the model it is given, as the loader's getBuild does: it writes `material` onto each used base
+ * record (one material per base, shared by every mesh that uses it) and `texture` onto each used
+ * texture2dgroup record (null when its texid names no texture2d). A second call with the same model would
+ * reuse them, so the meshes it builds would share the first call's materials and textures.
  */
 export function buildScene(model) {
   const { objects, build, pids, resources, textures } = model;
