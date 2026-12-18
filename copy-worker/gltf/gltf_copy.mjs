@@ -7,7 +7,8 @@
 //      optimizeGlb reads a plain GLB only, and refuses a document that still requires an extension. Refused
 //      (Refused): a file that is not glTF 2.0, one that needs a buffer or image outside itself, and one
 //      requiring any extension but EXT_meshopt_compression and KHR_mesh_quantization (Draco and KTX2, which
-//      the viewer cannot decode either, GPU instancing, and any unknown one).
+//      the viewer cannot decode either, GPU instancing, and any unknown one), and one using Draco even where
+//      it does not require it (three's loader throws on it without a decoder).
 //   2. Tidy up. optimizeGlb stamps a part marker on each named part. With more parts than the part line
 //      (PARTS_LINE, lib/model/glbCopy.ts) it tidies the file as one without parts, and the scene records
 //      stikoParts { dropped: true, count }. Its weld and join drop vertices nothing draws, so the original's
@@ -27,6 +28,7 @@ import { PARTS_LINE, droppedPartsExtras } from '../../lib/model/glbCopy.ts';
 
 const MESHOPT = 'EXT_meshopt_compression';
 const QUANTIZATION = 'KHR_mesh_quantization';
+const DRACO = 'KHR_draco_mesh_compression';
 
 /** A file this route does not copy. `reason` is a fixed word, never text from the file. */
 export class Refused extends Error {
@@ -56,6 +58,8 @@ export function refusal(json) {
   const outside = (item) => typeof item?.uri === 'string' && !item.uri.startsWith('data:');
   if ((json.buffers ?? []).some(outside) || (json.images ?? []).some(outside)) return 'external';
   if ((json.extensionsRequired ?? []).some((name) => name !== MESHOPT && name !== QUANTIZATION)) return 'extension';
+  // Required or not: three's GLTFLoader throws on Draco in extensionsUsed when it has no DRACOLoader.
+  if ((json.extensionsUsed ?? []).includes(DRACO)) return 'extension';
   return null;
 }
 

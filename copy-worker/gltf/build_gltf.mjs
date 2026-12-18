@@ -2,7 +2,7 @@
 //   node --max-old-space-size=24576 build_gltf.mjs <in.glb|in.gltf> <out.glb> [--parts-line N]
 // What the copy is: gltf_copy.mjs. --parts-line is for tests only; copy_core.py never passes it.
 // exit 0: copy written, one JSON line of counts on stdout; 2: refused or unreadable; 3: nothing to draw;
-// 64: usage. Any other exit (a crash, out of memory) is transient for the worker.
+// 64: usage. Any other exit (a crash, out of memory, a RangeError while reading) is transient for the worker.
 // The output never holds a name, a path or file content: console output is silenced (glTF Transform logs
 // through it), and errors are reported by class or by a fixed word only, including an error nothing here
 // catches (below).
@@ -32,6 +32,13 @@ let input;
 try {
   input = await plainGlb(src);
 } catch (error) {
+  // Not a verdict: a RangeError is how an allocation fails (reading the file, or dequantize making its
+  // attributes float32), and running out of memory is retried. A file whose offsets run past its buffer
+  // throws one too and is retried until the worker gives up: a cost, never a wrong verdict.
+  if (error instanceof RangeError) {
+    process.stderr.write(`reader failed: ${errorClass(error)}\n`);
+    process.exit(1);
+  }
   // A verdict on the file: a refusal names its fixed reason; a file glTF Transform cannot read, its class.
   process.stderr.write(error instanceof Refused ? `refused: ${error.reason}\n` : `unreadable: ${errorClass(error)}\n`);
   process.exit(2);

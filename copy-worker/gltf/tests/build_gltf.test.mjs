@@ -86,13 +86,16 @@ async function glbParts(doc) {
   return { json, bin };
 }
 
-function run(name, data, ...args) {
+const run = (name, data, ...args) => runWith([], name, data, ...args);
+
+/** build_gltf.mjs on `data` saved as `name`, Node given `nodeArgs` first. */
+function runWith(nodeArgs, name, data, ...args) {
   const dir = mkdtempSync(join(tmpdir(), 'build-gltf-'));
   try {
     const src = join(dir, name);
     writeFileSync(src, data);
     const out = join(dir, 'copy.glb');
-    const p = spawnSync(process.execPath, [SCRIPT, src, out, ...args], { encoding: 'utf8' });
+    const p = spawnSync(process.execPath, [...nodeArgs, SCRIPT, src, out, ...args], { encoding: 'utf8' });
     let copy = null;
     try {
       copy = readFileSync(out);
@@ -188,25 +191,28 @@ test('a quantized GLB (KHR_mesh_quantization) is copied as floats, drawing what 
   const positions = json.meshes.flatMap((m) => m.primitives.map((p) => json.accessors[p.attributes.POSITION]));
   assert.ok(positions.length > 0 && positions.every((a) => a.componentType !== 5126), 'positions are integers');
 
-  const r = run('in.glb', original);
-  assert.equal(r.status, 0, r.stderr);
-  const copy = await opened(r.copy);
-  assert.deepEqual(copy.required, ['EXT_meshopt_compression']);
-  assert.ok(!copy.doc.getRoot().listExtensionsUsed().some((e) => e.extensionName === 'KHR_mesh_quantization'));
-  for (const mesh of copy.doc.getRoot().listMeshes()) {
-    for (const prim of mesh.listPrimitives()) assert.ok(prim.getAttribute('POSITION').getArray() instanceof Float32Array);
-  }
-  assert.equal(copy.markers, 3);
-  assert.equal(copy.triangles, 6);
+  // Segmented (parts kept), then joined (over the line: flatten and join put the floats in world space).
+  for (const line of [[], ['--parts-line', '1']]) {
+    const r = run('in.glb', original, ...line);
+    assert.equal(r.status, 0, r.stderr);
+    const copy = await opened(r.copy);
+    assert.deepEqual(copy.required, ['EXT_meshopt_compression']);
+    assert.ok(!copy.doc.getRoot().listExtensionsUsed().some((e) => e.extensionName === 'KHR_mesh_quantization'));
+    for (const mesh of copy.doc.getRoot().listMeshes()) {
+      for (const prim of mesh.listPrimitives()) assert.ok(prim.getAttribute('POSITION').getArray() instanceof Float32Array);
+    }
+    assert.equal(copy.markers, line.length ? 0 : 3);
+    assert.equal(copy.triangles, 6);
 
-  // three divides a normalized integer as the dequantized float32 holds it; the copy's floats are rounded to
-  // float32 once (and once more where a joined copy puts them in world space): a few float32 steps at the
-  // model's largest coordinate, nothing more.
-  const a = await drawnPositions(original);
-  const b = await drawnPositions(r.copy);
-  const extent = Math.max(...a.pos.map(Math.abs));
-  assert.equal(b.n, a.n);
-  assert.deepEqual(unmatchedItems(a, b, 4 * FLOAT32_ROUNDOFF * extent), { original: 0, copy: 0 });
+    // three divides a normalized integer as the dequantized float32 holds it; the copy's floats are rounded to
+    // float32 once (and once more where a joined copy puts them in world space): a few float32 steps at the
+    // model's largest coordinate, nothing more.
+    const a = await drawnPositions(original);
+    const b = await drawnPositions(r.copy);
+    const extent = Math.max(...a.pos.map(Math.abs));
+    assert.equal(b.n, a.n);
+    assert.deepEqual(unmatchedItems(a, b, 4 * FLOAT32_ROUNDOFF * extent), { original: 0, copy: 0 }, line.join(' '));
+  }
 });
 
 test('the copy keeps the box the viewer centres on: an orphan vertex far outside what is drawn', async () => {
@@ -228,29 +234,85 @@ test('the copy keeps the box the viewer centres on: an orphan vertex far outside
       }
     }
     const original = Buffer.from(await io.writeBinary(doc));
-
-    const r = run('in.glb', original);
-    assert.equal(r.status, 0, r.stderr);
-    assert.ok(counts(r.stdout).centringVertices >= 1, r.stdout);
-    assert.equal((await opened(r.copy)).markers, instanced ? 4 : 2);
-
     const before = (await loadCopy(new Uint8Array(original))).scene;
     const { all, drawn } = vertexBoxes(before, true);
     assert.ok(boxOff(all, drawn) > 10, 'the orphan moves the centre: a copy without it would fail');
-    const after = (await loadCopy(new Uint8Array(r.copy))).scene;
-    const off = boxOff(centringBox(before), centringBox(after));
-    assert.ok(off <= centringAllowance(all, drawn), `instanced ${instanced}: ${off} > ${centringAllowance(all, drawn)}`);
+
+    // Segmented (parts kept), then joined (over the line: flatten and join).
+    for (const line of [[], ['--parts-line', '1']]) {
+      const r = run('in.glb', original, ...line);
+      assert.equal(r.status, 0, r.stderr);
+      assert.ok(counts(r.stdout).centringVertices >= 1, r.stdout);
+      assert.equal((await opened(r.copy)).markers, line.length ? 0 : instanced ? 4 : 2);
+      const after = (await loadCopy(new Uint8Array(r.copy))).scene;
+      const off = boxOff(centringBox(before), centringBox(after));
+      assert.ok(off <= centringAllowance(all, drawn), `instanced ${instanced} ${line.join(' ')}: ${off} > ${centringAllowance(all, drawn)}`);
+    }
   }
 });
 
-test('refused with exit 2: an external buffer, an external image, Draco, GPU instancing, and not glTF', async () => {
+test('the box kept with morph targets: a target gets a zero delta for the corner, which stays put under any weight', async () => {
+  // Part a, first in the scene: a quad with a POSITION target and a default weight of 0.5. Part b: a quad and
+  // an orphan far outside. The corner goes on b, which has no target; when b has one too (allTargeted), on a.
+  for (const allTargeted of [false, true]) {
+    const doc = new Document();
+    const buffer = doc.createBuffer();
+    const material = doc.createMaterial('m');
+    const scene = doc.createScene('s');
+    const vec3 = (values) => doc.createAccessor().setType('VEC3').setBuffer(buffer).setArray(new Float32Array(values));
+    const quad = () => doc.createAccessor().setType('SCALAR').setBuffer(buffer).setArray(new Uint16Array([0, 1, 2, 0, 2, 3]));
+    const a = doc.createPrimitive().setAttribute('POSITION', vec3([0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0])).setIndices(quad())
+      .setMaterial(material).addTarget(doc.createPrimitiveTarget().setAttribute('POSITION', vec3([0, 0, 0.1, 0, 0, 0.1, 0, 0, 0.1, 0, 0, 0.1])));
+    scene.addChild(doc.createNode('a').setMesh(doc.createMesh('a').addPrimitive(a).setWeights([0.5])));
+    const b = doc.createPrimitive().setAttribute('POSITION', vec3([3, 0, 0, 4, 0, 0, 4, 1, 0, 3, 1, 0, 40, -25, 30])).setIndices(quad())
+      .setMaterial(material);
+    const meshB = doc.createMesh('b').addPrimitive(b);
+    if (allTargeted) {
+      // Moves one corner inwards only: what is drawn stays inside the box POSITION alone gives.
+      b.addTarget(doc.createPrimitiveTarget().setAttribute('POSITION', vec3([0, 0, 0, 0, 0, 0, -0.5, -0.5, 0, 0, 0, 0, 0, 0, 0])));
+      meshB.setWeights([0.5]);
+    }
+    scene.addChild(doc.createNode('b').setMesh(meshB));
+    const original = Buffer.from(await io.writeBinary(doc));
+
+    const r = run('in.glb', original);
+    assert.equal(r.status, 0, r.stderr);
+    const kept = counts(r.stdout).centringVertices;
+    assert.ok(kept >= 1, r.stdout);
+    const copy = await opened(r.copy);
+    const vertices = {};
+    for (const node of copy.doc.getRoot().listNodes()) {
+      for (const prim of node.getMesh()?.listPrimitives() ?? []) {
+        const count = prim.getAttribute('POSITION').getCount();
+        vertices[node.getName()] = count;
+        for (const target of prim.listTargets()) {
+          for (const semantic of target.listSemantics()) assert.equal(target.getAttribute(semantic).getCount(), count, `${semantic} target`);
+        }
+      }
+    }
+    assert.deepEqual(vertices, allTargeted ? { a: 4 + kept, b: 4 } : { a: 4, b: 4 + kept });
+
+    const before = (await loadCopy(new Uint8Array(original))).scene;
+    const { all, drawn } = vertexBoxes(before, true);
+    const box = centringBox((await loadCopy(new Uint8Array(r.copy))).scene);
+    assert.ok([...box.min.toArray(), ...box.max.toArray()].every(Number.isFinite), `allTargeted ${allTargeted}: a finite box`);
+    const off = boxOff(centringBox(before), box);
+    assert.ok(off <= centringAllowance(all, drawn), `allTargeted ${allTargeted}: ${off} > ${centringAllowance(all, drawn)}`);
+  }
+});
+
+test('refused with exit 2: an external buffer, an external image, Draco (even only used), KTX2, GPU instancing, and not glTF', async () => {
   const external = await gltfText(partsDoc(2), (json) => { json.buffers[0].uri = 'model.bin'; });
   const { json, bin } = await glbParts(partsDoc(2, { texture: true }));
   const image = glbOf({ ...json, images: [{ uri: 'skin.png' }] }, bin);
   const draco = glbOf({ ...json, extensionsUsed: ['KHR_draco_mesh_compression'], extensionsRequired: ['KHR_draco_mesh_compression'] }, bin);
+  // three's GLTFLoader throws on Draco in extensionsUsed when it has no DRACOLoader, required or not.
+  const dracoUsed = glbOf({ ...json, extensionsUsed: ['KHR_draco_mesh_compression'] }, bin);
+  const ktx2 = glbOf({ ...json, extensionsUsed: ['KHR_texture_basisu'], extensionsRequired: ['KHR_texture_basisu'] }, bin);
   const instanced = await gltfText(partsDoc(2), (j) => { j.extensionsUsed = ['EXT_mesh_gpu_instancing']; j.extensionsRequired = ['EXT_mesh_gpu_instancing']; });
   for (const [name, data, reason] of [
     ['in.gltf', external, 'external'], ['in.glb', image, 'external'], ['in.glb', draco, 'extension'],
+    ['in.glb', dracoUsed, 'extension'], ['in.glb', ktx2, 'extension'],
     ['in.gltf', instanced, 'extension'], ['in.glb', Buffer.from('not a model at all'), 'not-gltf'],
     ['in.gltf', '{"asset":{"version":"1.0"}}', 'not-gltf'], ['in.gltf', '{ nope', 'not-gltf'],
   ]) {
@@ -267,6 +329,26 @@ test('nothing to draw: exit 3', async () => {
   const r = run('in.glb', await io.writeBinary(doc));
   assert.equal(r.status, 3, r.stderr);
   assert.equal(r.stderr, 'no displayable geometry\n');
+});
+
+test('an allocation that fails while reading is not a verdict: a RangeError exits 1, any other error still 2', async () => {
+  // Injected, not caused: a preload makes reading the input throw, as V8 does when an allocation fails.
+  const failing = (Class) => {
+    const code = `import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      const read = fs.readFileSync;
+      fs.readFileSync = (path, ...rest) => {
+        if (String(path).endsWith('in.glb')) throw new ${Class}('Array buffer allocation failed');
+        return read(path, ...rest);
+      };
+      syncBuiltinESMExports();`;
+    return ['--import', `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`];
+  };
+  const glb = await io.writeBinary(partsDoc(2));
+  const memory = runWith(failing('RangeError'), 'in.glb', glb);
+  assert.deepEqual([memory.status, memory.stderr, memory.copy], [1, 'reader failed: RangeError\n', null]);
+  const other = runWith(failing('Error'), 'in.glb', glb);
+  assert.deepEqual([other.status, other.stderr, other.copy], [2, 'unreadable: Error\n', null]);
 });
 
 test('usage: exit 64', () => {
