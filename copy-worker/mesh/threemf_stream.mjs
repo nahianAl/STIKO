@@ -36,9 +36,14 @@ import { Decline, buildScene } from './threemf_build.mjs';
 /** More distinct pid strings than this in one file, and the reader declines it: the table stays small. */
 export const MAX_PIDS = 65536;
 
-/** A typed array that grows. Places never set read as 0. */
-class Grow {
-  constructor(T) { this.T = T; this.a = new T(1 << 16); this.n = 0; }
+/**
+ * A typed array that grows. Places never set read as 0. It starts small (`initial` places, at least 1: room()
+ * doubles, and 0 doubled stays 0): a resource group's buffer lives to the end of the read, and a mesh makes
+ * several, so a big first buffer for each costs a file with many groups or objects gigabytes. Doubling makes
+ * the starting size irrelevant for a big buffer.
+ */
+export class Grow {
+  constructor(T, initial = 1 << 8) { this.T = T; this.a = new T(initial); this.n = 0; }
   room(n) {
     if (n <= this.a.length) return;
     let size = this.a.length * 2;
@@ -234,7 +239,13 @@ function relationshipTargets(chunks, unsupported) {
   return targets;
 }
 
-export function read3mf(path) {
+/**
+ * Reads the 3MF at `path`. It is read from the file `readBytes` at a time (at least 1; 1 MiB by default): fflate
+ * hands a model part's inflater everything one read holds, which then comes back as one chunk and one string, so a
+ * big read would make a big string (and, for a part that compresses well, an impossible one). Tests use tiny sizes
+ * to cut the markup and the characters of the model in every place.
+ */
+export function read3mf(path, { readBytes = 1 << 20 } = {}) {
   const objects = new Map(); // id -> { id, name, pid, pindex, mesh, components, hasComponents }
   const build = [];
   const unsupported = new Set();
@@ -451,7 +462,7 @@ export function read3mf(path) {
     }
   });
   uz.register(UnzipInflate); uz.register(UnzipPassThrough);
-  const fd = openSync(path, 'r'); const buf = Buffer.allocUnsafe(32 << 20); let pos = 0;
+  const fd = openSync(path, 'r'); const buf = Buffer.allocUnsafe(readBytes); let pos = 0;
   try {
     for (;;) { const n = readSync(fd, buf, 0, buf.length, pos); pos += n; uz.push(new Uint8Array(buf.subarray(0, n)), n === 0); if (!n) break; }
   } finally {

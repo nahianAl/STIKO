@@ -14,7 +14,7 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from '../read_mesh.mjs';
-import { MAX_PIDS, decodeReferences, read3mf } from '../threemf_stream.mjs';
+import { Grow, MAX_PIDS, decodeReferences, read3mf } from '../threemf_stream.mjs';
 import { expandedPositions, sceneSummary, textureBytes } from '../describe.mjs';
 import * as fixtures from './fixtures.mjs';
 
@@ -403,6 +403,97 @@ test('3MF: colour groups: an index missing, out of range or not a number reads N
     { attrs: ' pid="7" pindex="-0"' },
   ]);
   await streamsAsThree('colour-edges.3mf', fixtures.threeMfPackage(model));
+});
+
+test('3MF: Grow starts small, keeps every value past its capacity, zero-fills skipped places, and done() returns a copy', () => {
+  // Every resource group and every mesh holds Grows for the whole read: a big first buffer for each is what
+  // the review measured at +528 MiB for 2,000 colour groups.
+  for (const T of [Uint8Array, Int32Array, Float32Array, Float64Array]) assert.ok(new Grow(T).a.length <= 256, `${T.name}: a small first buffer`);
+  assert.ok(new Grow(Float32Array).a.length >= 1, 'room() needs a first buffer of at least 1');
+  const g = new Grow(Float64Array);
+  const first = g.a.length;
+  const want = [];
+  for (let k = 0; k < 3 * first + 5; k++) { g.push3(k, -k, k + 0.5); want.push(k, -k, k + 0.5); }
+  assert.ok(g.a.length > first, 'it grew');
+  assert.equal(g.n, want.length);
+  assert.deepEqual(Array.from(g.done()), want, 'push3 past the capacity keeps every value');
+  const h = new Grow(Float32Array);
+  for (let k = 0; k < 4 * first; k++) h.push2(k, 2 * k);
+  assert.deepEqual(Array.from(h.done()), Array.from({ length: 8 * first }, (_, i) => (i % 2 ? 2 * ((i - 1) / 2) : i / 2)), 'push2 past the capacity keeps every value');
+  const s = new Grow(Int32Array);
+  s.set(2, 7);
+  s.set(5 * first, 9);
+  assert.equal(s.n, 5 * first + 1);
+  const got = s.done();
+  assert.equal(got.length, 5 * first + 1);
+  assert.deepEqual([got[0], got[1], got[2], got[5 * first - 1], got[5 * first]], [0, 0, 7, 0, 9], 'the places skipped read 0');
+  const padded = s.done(5 * first + 10);
+  assert.equal(padded.length, 5 * first + 10);
+  assert.deepEqual([padded[5 * first], padded[5 * first + 1], padded[5 * first + 9]], [9, 0, 0], 'done(length) pads with 0');
+  s.set(0, 123);
+  s.set(5 * first, 456);
+  assert.deepEqual([got[0], got[5 * first], padded[0]], [0, 9, 0], 'done() is a copy: the Grow changing later does not change it');
+});
+
+test('3MF: a few hundred colour groups, each used by its own one-triangle object, read as ThreeMFLoader reads them', async () => {
+  // Many groups and many objects at once: every group's colours, and every mesh's buffers, are made small.
+  const count = 300;
+  const hex = (k) => `#${((k * 7919) % 0xffffff).toString(16).padStart(6, '0')}`;
+  const groups = Array.from({ length: count }, (_, k) => `<colorgroup id="${k + 1}"><color color="${hex(k)}"/><color color="${hex(k + 1)}"/></colorgroup>`).join('');
+  const objects = Array.from({ length: count }, (_, k) => `<object id="${count + k + 1}" type="model" name="secret-part-name-${k}"><mesh>`
+    + '<vertices><vertex x="0" y="0" z="0"/><vertex x="1" y="0" z="0"/><vertex x="0" y="1" z="0"/></vertices>'
+    + `<triangles><triangle v1="0" v2="1" v3="2" pid="${k + 1}" p1="${k % 2}" p2="${(k + 1) % 2}"/></triangles></mesh></object>`).join('');
+  const items = Array.from({ length: count }, (_, k) => `<item objectid="${count + k + 1}" transform="1 0 0 0 1 0 0 0 1 ${2 * k} 0 0"/>`).join('');
+  const model = '<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">'
+    + `<resources>${groups}${objects}</resources><build>${items}</build></model>`;
+  const meshes = meshesOf(await streamsAsThree('many-groups.3mf', fixtures.threeMfPackage(model)));
+  assert.equal(meshes.length, count);
+  // object 3 reads group 4's colours: p1 = 1 (its second colour, hex(4)), p2 = 0 (hex(3)), p3 = p1
+  assert.deepEqual(Array.from(meshes[3].geometry.attributes.color.array), [...linear(hex(4)), ...linear(hex(3)), ...linear(hex(4))]);
+  assert.equal(new Set(meshes.map((m) => m.material)).size, count, 'a new material for every mesh');
+});
+
+test('3MF: the stream reads the same at any read size: the carry across chunks, the <! look-ahead and a UTF-8 character cut in two', async () => {
+  // Every other 3MF test reads its whole file in one chunk, so the carry (markup cut by a chunk's end) has no
+  // test of its own. The model: every kind of triangle under the m: prefix, a name with multi-byte
+  // characters, a comment and a processing instruction inside <resources> (their '<' and '>' are not tags), and
+  // a '>' inside an attribute value.
+  const coords = Array.from({ length: 36 }, (_, k) => `<m:tex2coord u="${(k % 7) / 7}" v="${(k % 5) / 5}"/>`).join('');
+  const resources = '<!-- a comment with a <tag> and a > in it --><?pi a processing instruction with a <tag> in it?>'
+    + '<m:colorgroup id="7"><m:color color="#FF0000"/><m:color color="#00FF00"/></m:colorgroup>'
+    + `<m:texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png" filter="nearest"/><m:texture2dgroup id="6" texid="5">${coords}</m:texture2dgroup>`
+    + '<m:pbmetallicdisplayproperties id="8"><m:pbmetallic name="steel" metallicness="0.875" roughness="0.25"/></m:pbmetallicdisplayproperties>'
+    + '<m:basematerials id="9"><m:base name="steel" displaycolor="#808080" displaypropertiesid="8"/><m:base name="clay" displaycolor="#CC4D33"/></m:basematerials>';
+  const kinds = (a, b, c, i) => ['', ` pid="7" p1="${a % 2}" p2="${b % 2}"`, ` pid="6" p1="${a}" p2="${b}" p3="${c}"`, ' pid="9" p1="0"', ' pid="9" p1="1"'][i % 5];
+  // (an attribute no reader reads holds the '>': linkedom hands three's loader a name re-escaped, see the test above)
+  const objects = [{ attrs: ' note="x > y"', props: kinds }, { attrs: ' pid="9" pindex="1" note="x > y"', props: (a, b, c, i) => (i % 3 ? kinds(a, b, c, i) : '') }];
+  const named = fixtures.ringsModel(resources, objects)
+    .replace('name="secret-part-name-1"', 'name="secret-ü-😀 a"')
+    .replace('name="secret-part-name-2"', 'name="secret-ü-😀 \'c\'"');
+  const parts = fixtures.textureParts();
+  const deflated = fixtures.threeMfPackage(named, parts);
+  const stored = fixtures.threeMfPackage(named, parts, { level: 0 });
+  assert.deepEqual([deflated.readUInt16LE(8), stored.readUInt16LE(8)], [8, 0], 'the second package keeps its parts uncompressed');
+  // the same model with its name written as a reference, which three's loader under linkedom does not decode
+  const referenced = fixtures.threeMfPackage(fixtures.ringsModel(resources, objects).replace('name="secret-part-name-1"', 'name="secret-ü-&#128512;-😀"'), parts);
+
+  const summaryAt = async (name, data, readBytes) => {
+    const path = join(dir, name);
+    writeFileSync(path, data);
+    const { root, unsupported } = read3mf(path, readBytes === undefined ? undefined : { readBytes });
+    assert.ok(root, `${name} at ${readBytes ?? 'the default'}: ${unsupported}`);
+    await tick();
+    return sceneSummary(root);
+  };
+  const root = await streamsAsThree('read-sizes.3mf', deflated); // the default read is three's scene
+  assert.equal(meshesOf(root).length, 9, 'texture, colour, steel, clay and the default, then the same four');
+  assert.equal(root.children[0].name, 'secret-ü-😀 a');
+  for (const [name, data] of [['read-sizes.3mf', deflated], ['read-sizes-stored.3mf', stored], ['read-sizes-reference.3mf', referenced]]) {
+    const expected = await summaryAt(name, data);
+    assert.ok(drawn(expected) > 0, name);
+    for (const readBytes of [1, 7, 64, 4096]) assert.deepEqual(await summaryAt(name, data, readBytes), expected, `${name} read ${readBytes} bytes at a time`);
+  }
+  assert.equal((await summaryAt('read-sizes-reference.3mf', referenced, 7))[1].name, 'secret-ü-😀-😀', 'a reference is decoded whole, whichever way the read cuts it');
 });
 
 test('3MF: groups in the order ThreeMFLoader makes them: array-index pids ascending, then the rest as first named', async () => {

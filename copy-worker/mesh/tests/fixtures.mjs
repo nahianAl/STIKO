@@ -231,12 +231,13 @@ const RELS_3MF = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="ht
 /**
  * A 3MF package: content types, the root relationships and the model part, plus any other parts (a texture,
  * the model's own relationships). A part given as null is left out; model null leaves out the model part.
+ * options: fflate's zip options ({ level: 0 } stores every part uncompressed).
  */
-export function threeMfPackage(model, parts = {}) {
+export function threeMfPackage(model, parts = {}, options = {}) {
   const entries = { '[Content_Types].xml': CONTENT_TYPES_3MF, '_rels/.rels': RELS_3MF, '3D/3dmodel.model': model, ...parts };
   return Buffer.from(zipSync(Object.fromEntries(Object.entries(entries)
     .filter(([, data]) => data !== null)
-    .map(([name, data]) => [name, typeof data === 'string' ? strToU8(data) : new Uint8Array(data)]))));
+    .map(([name, data]) => [name, typeof data === 'string' ? strToU8(data) : new Uint8Array(data)])), options));
 }
 
 /** colored: triangles take a base material, which the streaming reader declines (three's loader reads it). */
