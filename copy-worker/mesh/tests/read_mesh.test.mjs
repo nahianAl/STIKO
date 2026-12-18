@@ -13,7 +13,7 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
 import { readMesh } from '../read_mesh.mjs';
-import { MAX_PIDS, read3mf } from '../threemf_stream.mjs';
+import { MAX_PIDS, decodeReferences, read3mf } from '../threemf_stream.mjs';
 import { expandedPositions, sceneSummary, textureBytes } from '../describe.mjs';
 import * as fixtures from './fixtures.mjs';
 
@@ -297,6 +297,55 @@ test('3MF: a pid that names a built-in property (constructor, __proto__) is decl
     assert.throws(() => withLocalNames(() => new ThreeMFLoader().parse(bytes(path))), name);
     await assert.rejects(readMesh(path, '3mf'), name);
   }
+});
+
+test('3MF: decodeReferences replaces what a browser\'s XML parser replaces in an attribute value, and nothing else', () => {
+  for (const [value, decoded] of [
+    ['plain', 'plain'],
+    ['Tom &amp; Jerry', 'Tom & Jerry'],
+    ['&lt;&gt;&quot;&apos;&amp;amp;', '<>"\'&amp;'], // what a reference gives is not read again
+    ['&#65;&#x42;&#x6a;&#0067;', 'ABjC'],
+    ['&#x1F600;&#128512;', '\u{1F600}\u{1F600}'],
+    ['&#9;&#10;&#13;', '\t\n\r'],
+  ]) assert.equal(decodeReferences(value), decoded, value);
+  // An undefined entity (names are case-sensitive), a reference with no ';', a lone '&', and character
+  // references that are malformed (an uppercase X, a sign, a point) or name no XML character: a browser's
+  // parser rejects each.
+  for (const value of ['&foo;', '&AMP;', '&amp', 'a & b', '&;', '&#;', '&#x;', '&#X41;', '&#-1;', '&#1.5;', '&#0;', '&#8;', '&#xD800;', '&#xFFFE;', '&#x110000;', '&#99999999999999999999;']) {
+    assert.equal(decodeReferences(value), null, value);
+  }
+});
+
+test('3MF: attribute values decoded as a browser decodes them, after literal tabs and line ends become spaces', async () => {
+  // Judged by what a browser's parser gives, not by ThreeMFLoader under linkedom, which decodes nothing.
+  const model = fixtures.ringsModel('', [{}, {}])
+    .replace('name="secret-part-name-1"', 'name="Tom &amp; Jerry&#9;&lt;1&gt;\tline&#10;end"')
+    .replace('name="secret-part-name-2"', "name='&#x53;&#101;cret &quot;part&quot; &apos;2&apos;'");
+  // the relationship's Target too: '&#46;' is the '.' of '.model'
+  const rels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Target="/3D/3dmodel&#46;model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+  const path = join(dir, 'entities.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(model, { '_rels/.rels': rels }));
+  const { root, unsupported } = read3mf(path);
+  assert.ok(root, `the streaming reader covers it: ${unsupported}`);
+  // each build item's group, then its meshes: every one takes the object's name
+  assert.deepEqual(root.children.map((o) => [o.name, ...meshesOf(o).map((m) => m.name)]), [
+    ['Tom & Jerry\t<1> line\nend', 'Tom & Jerry\t<1> line\nend'],
+    ['Secret "part" \'2\'', 'Secret "part" \'2\''],
+  ]);
+});
+
+test('3MF: a reference a browser cannot parse is declined, so ThreeMFLoader reads the file as before', async () => {
+  const reason = 'an undefined or malformed entity reference';
+  const named = (value) => fixtures.threeMfPackage(fixtures.ringsModel('', [{}]).replace('name="secret-part-name-1"', `name="${value}"`));
+  for (const [name, value] of [['undefined-entity.3mf', 'a &foo; b'], ['lone-amp.3mf', 'a & b'], ['no-character.3mf', 'a&#0;b']]) {
+    const path = declines(name, named(value), reason);
+    assert.ok((await readMesh(path, '3mf')).root, `${name}: ThreeMFLoader reads it (under linkedom)`);
+  }
+  // in the package's relationships too
+  const rels = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + '<Relationship Target="/3D/3dmodel.model" Id="rel&bogus;" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+  declines('rels-entity.3mf', fixtures.threeMfPackage(fixtures.ringsModel('', [{}]), { '_rels/.rels': rels }), reason);
 });
 
 test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {

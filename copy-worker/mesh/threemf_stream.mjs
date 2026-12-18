@@ -13,9 +13,12 @@
 //
 // Elements are matched by local name (<m:colorgroup> is a colorgroup), as a browser's querySelectorAll
 // matches them for ThreeMFLoader. Attributes are read as getAttribute returns them: in either quote
-// style, with any space around '=', and a '>' inside a quoted value is part of the value. Values are
-// not entity-decoded; their tabs and line ends read as spaces, as a browser's parser hands them over
-// (normalizeAttributeValue). A vertex or triangle outside a mesh (a slice stack's, an extension's) is
+// style, with any space around '=', and a '>' inside a quoted value is part of the value. Values come as a
+// browser's XML parser hands them over: their literal tabs and line ends read as spaces
+// (normalizeAttributeValue), and then character references and the five predefined entities are replaced
+// (decodeReferences), so '&#9;' is a real tab. Any other reference ('&foo;', '&#0;', a lone '&') makes the
+// file one a browser cannot parse, and the reader declines it. Text between tags is not read, so not
+// checked. A vertex or triangle outside a mesh (a slice stack's, an extension's) is
 // ignored, as ThreeMFLoader, which reads only a mesh's 'vertices vertex' and 'triangles triangle', ignores it.
 //
 // Memory: a triangle's data goes into typed arrays that grow (Grow): its vertex indices, its p1–p3 with
@@ -72,15 +75,52 @@ const isSpace = (c) => c === 32 || c === 9 || c === 10 || c === 13;
 const SPACED = /[\t\n\r]/;
 const GT = 62, SLASH = 47, EQ = 61, DQ = 34, SQ = 39, BANG = 33, QUERY = 63;
 
+// The entities XML itself defines. A 3MF can define no others: a DOCTYPE is declined.
+const PREDEFINED = new Map([['lt', '<'], ['gt', '>'], ['amp', '&'], ['quot', '"'], ['apos', "'"]]);
+const DECIMAL = /^#[0-9]+$/;
+const HEX = /^#x[0-9a-fA-F]+$/;
+/** Is c a character XML allows (its Char production)? A reference to any other is not well-formed. */
+const isXmlChar = (c) => c === 0x9 || c === 0xa || c === 0xd || (c >= 0x20 && c <= 0xd7ff) || (c >= 0xe000 && c <= 0xfffd) || (c >= 0x10000 && c <= 0x10ffff);
+
+/**
+ * An attribute value with its references replaced, as a browser's XML parser replaces them: the five
+ * predefined entities (&lt; &gt; &amp; &quot; &apos;) and character references (&#NNN; and &#xHHH;) to a
+ * character XML allows. null for anything else ('&foo;', '&AMP;', '&#0;', '&#X41;', a lone '&'): a
+ * browser's parser rejects the whole file as not well-formed. What a reference gives is not read again
+ * ('&amp;lt;' is '&lt;').
+ */
+export function decodeReferences(value) {
+  let out = '';
+  let from = 0;
+  for (let amp = value.indexOf('&'); amp >= 0; amp = value.indexOf('&', from)) {
+    const semi = value.indexOf(';', amp + 1);
+    if (semi < 0) return null;
+    const ref = value.slice(amp + 1, semi);
+    let text;
+    if (DECIMAL.test(ref) || HEX.test(ref)) {
+      const code = ref[1] === 'x' ? parseInt(ref.slice(2), 16) : parseInt(ref.slice(1), 10);
+      if (!isXmlChar(code)) return null;
+      text = String.fromCodePoint(code);
+    } else {
+      text = PREDEFINED.get(ref);
+      if (text === undefined) return null;
+    }
+    out += value.slice(from, amp) + text;
+    from = semi + 1;
+  }
+  return out + value.slice(from);
+}
+
 /**
  * XML markup, tag by tag. feed(text) reads every complete piece of markup in text, and returns the index of
  * the first one that runs past its end (to carry into the next chunk) or text.length. For each start or end
  * tag it calls onTag(name, close), with name stripped of its prefix; the tag's attributes are then in keys /
  * values (count of them). Comments, CDATA sections and processing instructions are skipped; declarations
- * (<!DOCTYPE ...>) are skipped and counted.
+ * (<!DOCTYPE ...>) are skipped and counted. Attribute values are as a browser's XML parser hands them
+ * over (see the top); a value with a reference it would reject is counted in malformed, and kept as written.
  */
 class TagScanner {
-  constructor(onTag) { this.onTag = onTag; this.keys = []; this.values = []; this.count = 0; this.declarations = 0; }
+  constructor(onTag) { this.onTag = onTag; this.keys = []; this.values = []; this.count = 0; this.declarations = 0; this.malformed = 0; }
 
   feed(text) {
     let i = 0;
@@ -147,8 +187,16 @@ class TagScanner {
       const v1 = text.indexOf(c === DQ ? '"' : "'", i + 1);
       if (v1 < 0) return -1;
       this.keys[this.count] = text.slice(k0, k1);
-      const value = text.slice(i + 1, v1);
-      this.values[this.count++] = SPACED.test(value) ? normalizeAttributeValue(value) : value;
+      // As a browser's parser: literal tabs and line ends become spaces first, then references are replaced
+      // (so '&#9;' stays a tab). Only a value with an '&' is decoded.
+      let value = text.slice(i + 1, v1);
+      if (SPACED.test(value)) value = normalizeAttributeValue(value);
+      if (value.includes('&')) {
+        const decoded = decodeReferences(value);
+        if (decoded === null) this.malformed++;
+        else value = decoded;
+      }
+      this.values[this.count++] = value;
       i = v1 + 1;
     }
   }
@@ -312,11 +360,13 @@ export function read3mf(path) {
     const targets = [];
     const rels = new TagScanner((name, close) => { if (!close && name === 'Relationship') targets.push(rels.get('Target')); });
     rels.feed(new TextDecoder().decode(Buffer.concat(relsParts[0])));
+    if (rels.malformed) unsupported.add('an undefined or malformed entity reference');
     const target = targets.find((t) => t === undefined || t.split('.').pop().toLowerCase() === 'model');
     if (target === undefined || target.substring(1) !== modelParts[0]) unsupported.add('the relationships do not name the model part');
   }
   for (const [name, count] of Object.entries(seen)) if (count !== 1) unsupported.add(`${count} ${name} elements`);
   if (tags.declarations) unsupported.add('a DOCTYPE');
+  if (tags.malformed) unsupported.add('an undefined or malformed entity reference');
   for (const o of objects.values()) if (!o.mesh && !o.hasComponents) unsupported.add('an object with no mesh and no components');
   if (unsupported.size) return { root: null, unsupported: [...unsupported] };
 
