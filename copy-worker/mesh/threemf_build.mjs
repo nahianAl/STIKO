@@ -4,7 +4,10 @@
 // object's triangles are grouped by sorting their indices, never as one JS object or Map entry per
 // triangle (the loader's own triangle objects are what run it out of memory on a big file).
 import { THREE } from './three_env.mjs';
-import { objectKeyOrder } from './object_keys.mjs';
+import { isArrayIndex, objectKeyOrder } from './object_keys.mjs';
+
+/** Thrown while building where ThreeMFLoader would throw: read3mf then declines the file with its message. */
+export class Decline extends Error {}
 
 /**
  * The scene from read3mf's model, { objects, build, pids, resources }:
@@ -16,7 +19,10 @@ import { objectKeyOrder } from './object_keys.mjs';
  *   holds each triangle's pid as its place in pids plus 1, or 0 where it has none;
  * - build: the build items, { objectId, transform (a Matrix4, or null) };
  * - pids: each distinct pid string, once;
- * - resources: Maps by id. colorgroup → { colors (Float32Array, r g b of each) }.
+ * - resources: Maps by id. colorgroup → { colors (Float32Array, r g b of each) }; basematerials →
+ *   { bases: [{ name, displaycolor, displaypropertiesid, index }] }; pbmetallicdisplayproperties →
+ *   { data: [{ metallicness, roughness }] }.
+ * Throws Decline where ThreeMFLoader would throw.
  */
 export function buildScene(model) {
   const { objects, build, pids, resources } = model;
@@ -91,7 +97,7 @@ function objectMeshes(ctx, o) {
   for (let t = 0; t < count; t++) order[next[slotOf[keyOf(t)]]++] = t;
   for (const k of keys) slotOf[k] = -1;
 
-  const { colorgroup } = ctx.resources;
+  const { basematerials, colorgroup } = ctx.resources;
   const slotByName = new Map(keys.map((k, s) => [ctx.keyName(k), s]));
   const meshes = [];
   for (const name of objectKeyOrder([...slotByName.keys()])) {
@@ -99,7 +105,8 @@ function objectMeshes(ctx, o) {
     const list = order.subarray(starts[s], starts[s] + sizes[s]);
     // getResourceType's order: texture2dgroup, basematerials, colorgroup, then 'default'. Any other
     // resource: the loader logs "Unsupported resource type." and makes no mesh.
-    if (colorgroup.has(name)) meshes.push(colourMesh(o, colorgroup.get(name), list));
+    if (basematerials.has(name)) for (const mesh of baseMeshes(ctx, o, basematerials.get(name), list)) meshes.push(mesh);
+    else if (colorgroup.has(name)) meshes.push(colourMesh(o, colorgroup.get(name), list));
     else if (name === 'default') meshes.push(defaultMesh(o));
   }
   if (o.name) for (const mesh of meshes) mesh.name = o.name;
@@ -161,6 +168,68 @@ function colourMesh(o, group, list) {
   }
   g.setAttribute('color', attribute);
   return new THREE.Mesh(g, new THREE.MeshPhongMaterial({ vertexColors: true, flatShading: true }));
+}
+
+/**
+ * buildBasematerialsMeshes: the group's triangles split by material index (p1, else the object's pindex
+ * text), one mesh of positions per base, in the order a plain object lists the indices: every index that
+ * works names a base, so is an array index, so ascending. Any other index makes the loader throw.
+ */
+function baseMeshes(ctx, o, group, list) {
+  const { bases } = group;
+  const { flags, props } = o.mesh;
+  const pindex = o.pindex !== undefined && isArrayIndex(o.pindex) ? Number(o.pindex) : -1;
+  const index = new Uint32Array(list.length);
+  const sizes = new Uint32Array(bases.length);
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    let b = pindex;
+    if (flags && flags[t] & 1) {
+      const p = props[3 * t]; // as a key, String(p): '0' for -0, never an index for NaN or a negative
+      b = Number.isInteger(p) && p >= 0 ? p : -1;
+    }
+    if (b < 0 || b >= bases.length) throw new Decline('a basematerials index with no base');
+    index[i] = b;
+    sizes[b]++;
+  }
+  const starts = new Uint32Array(bases.length + 1);
+  for (let b = 0; b < bases.length; b++) starts[b + 1] = starts[b] + sizes[b];
+  const next = starts.slice(0, bases.length);
+  const sorted = new Uint32Array(list.length);
+  for (let i = 0; i < list.length; i++) sorted[next[index[i]]++] = list[i];
+  const meshes = [];
+  for (let b = 0; b < bases.length; b++) {
+    if (!sizes[b]) continue;
+    const base = bases[b];
+    base.material ??= baseMaterial(ctx.resources, base); // getBuild: one material per base, shared
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', positionsOf(o, sorted.subarray(starts[b], starts[b + 1])));
+    meshes.push(new THREE.Mesh(g, base.material));
+  }
+  return meshes;
+}
+
+/**
+ * buildBasematerial: MeshStandardMaterial when the base's displaypropertiesid names metallic display
+ * properties (their entry at the base's own index), else MeshPhongMaterial; then its name, its colour from
+ * the displaycolor's first 7 characters, and an opacity from the two after them (transparent stays false).
+ */
+function baseMaterial(resources, base) {
+  const { pbmetallicdisplayproperties } = resources;
+  let material;
+  if (base.displaypropertiesid !== null && pbmetallicdisplayproperties.has(base.displaypropertiesid)) {
+    const metallic = pbmetallicdisplayproperties.get(base.displaypropertiesid).data[base.index];
+    if (metallic === undefined) throw new Decline('metallic display properties with no entry for the base');
+    material = new THREE.MeshStandardMaterial({ flatShading: true, roughness: metallic.roughness, metalness: metallic.metallicness });
+  } else {
+    material = new THREE.MeshPhongMaterial({ flatShading: true });
+  }
+  material.name = base.name;
+  const { displaycolor } = base;
+  if (displaycolor === null) throw new Decline('a base material with no displaycolor');
+  material.color.setStyle(displaycolor.substring(0, 7), THREE.SRGBColorSpace);
+  if (displaycolor.length === 9) material.opacity = parseInt(displaycolor.charAt(7) + displaycolor.charAt(8), 16) / 255;
+  return material;
 }
 
 /** buildDefaultMesh: ALL the object's triangles, indexed, whichever group asked for it. */

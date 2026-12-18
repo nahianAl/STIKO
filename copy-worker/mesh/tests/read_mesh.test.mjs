@@ -108,8 +108,9 @@ test('DAE: the streaming reader builds what ColladaLoader builds', async () => {
   await same((await readMesh(files['g.dae'], 'dae')).root, new ColladaLoader().parse(text('g.dae'), '').scene);
 });
 
-test('3MF: the streaming reader builds what ThreeMFLoader builds; a coloured file falls back to it', async () => {
+test('3MF: the streaming reader builds what ThreeMFLoader builds, plain or in a base material', async () => {
   for (const name of ['h.3mf', 'i.3mf']) {
+    assert.ok(read3mf(files[name]).root, `the streaming reader covers ${name}`);
     const r = await readMesh(files[name], '3mf');
     assert.equal(r.zUp, true, name);
     await same(r.root, new ThreeMFLoader().parse(bytes(name)));
@@ -412,6 +413,80 @@ test('3MF: declined, so read by ThreeMFLoader as before: a colour with no color,
   const nested = declines('nested.3mf', ring('<colorgroup id="7"><color color="#FF0000"/><colorgroup id="8"><color color="#00FF00"/></colorgroup></colorgroup>'), 'a resource group inside another');
   assert.ok((await readMesh(nested, '3mf')).root, 'ThreeMFLoader reads it');
   declines('builtin-group.3mf', ring('<colorgroup id="constructor"><color color="#FF0000"/></colorgroup><colorgroup id="7"><color color="#FF0000"/></colorgroup>'), 'a resource name that is also a built-in property name');
+});
+
+test('3MF: base materials: Phong, or Standard from metallic display properties; the opacity of a 9-character displaycolor; one material per base, shared', async () => {
+  const resources = '<m:pbmetallicdisplayproperties id="8"><m:pbmetallic name="steel" metallicness="0.875" roughness="0.25"/><m:pbmetallic name="clay" metallicness="0" roughness="0.75"/></m:pbmetallicdisplayproperties>'
+    + '<basematerials id="9"><base name="clay" displaycolor="#CC4D33"/><base name="steel" displaycolor="#808080" displaypropertiesid="8"/>'
+    + '<base name="moss" displaycolor="#66B34D80"/><base name="unused"/></basematerials>'; // a base no triangle uses needs no displaycolor
+  const model = fixtures.ringsModel(resources, [
+    { attrs: ' pid="9" pindex="0"' }, // every triangle in base 0
+    { props: (a, b, c, i) => ` pid="9" p1="${[2, 1, 0][i % 3]}"` }, // split by base: 0, 1, 2
+    { attrs: ' pid="9" pindex="1"', props: (a, b, c, i) => (i % 2 ? ' p1="2"' : ' p1="-0"') }, // -0 is base 0, as the key '0'
+  ]);
+  const meshes = meshesOf(await streamsAsThree('bases.3mf', fixtures.threeMfPackage(model)));
+  assert.deepEqual(meshes.map((m) => [m.material.name, m.material.type, m.geometry.index]), [
+    ['clay', 'MeshPhongMaterial', null],
+    ['clay', 'MeshPhongMaterial', null], ['steel', 'MeshStandardMaterial', null], ['moss', 'MeshPhongMaterial', null],
+    ['clay', 'MeshPhongMaterial', null], ['moss', 'MeshPhongMaterial', null],
+  ]);
+  assert.equal(meshes[0].material, meshes[4].material, 'one material per base, across objects');
+  // the metallic entry at the BASE's index (1), as the loader takes it
+  assert.deepEqual([meshes[2].material.roughness, meshes[2].material.metalness], [0.75, 0]);
+  assert.deepEqual([meshes[3].material.opacity, meshes[3].material.transparent], [0x80 / 255, false]);
+});
+
+test('3MF: a pid that names both base materials and a colour group is base materials, as getResourceType looks', async () => {
+  const resources = '<colorgroup id="9"><color color="#00FF00"/></colorgroup><basematerials id="9"><base name="clay" displaycolor="#CC4D33"/></basematerials>';
+  const meshes = meshesOf(await streamsAsThree('base-first.3mf', fixtures.threeMfPackage(fixtures.ringsModel(resources, [{ props: () => ' pid="9" p1="0"' }]))));
+  assert.deepEqual(meshes.map((m) => m.material.name), ['clay']);
+});
+
+test('3MF: base materials: an index that names no base is declined, where ThreeMFLoader throws', async () => {
+  const resources = '<basematerials id="9"><base name="a" displaycolor="#FF0000"/><base name="b" displaycolor="#00FF00"/></basematerials>';
+  const cases = {
+    'base-past.3mf': [{ props: () => ' pid="9" p1="2"' }],
+    'base-nan.3mf': [{ props: () => ' pid="9" p1="x"' }],
+    'base-negative.3mf': [{ props: () => ' pid="9" p1="-1"' }],
+    'base-pindex-text.3mf': [{ attrs: ' pid="9" pindex="01"' }], // the key '01' is no array index
+    'base-none.3mf': [{ attrs: ' pid="9"' }], // no p1, no pindex: the key 'undefined'
+  };
+  for (const [name, objects] of Object.entries(cases)) {
+    const path = declines(name, fixtures.threeMfPackage(fixtures.ringsModel(resources, objects)), 'a basematerials index with no base');
+    assert.throws(() => withLocalNames(() => new ThreeMFLoader().parse(bytes(path))), name);
+    await assert.rejects(readMesh(path, '3mf'), name);
+  }
+});
+
+test('3MF: base materials: declined where ThreeMFLoader throws building one: no displaycolor, no metallic entry at its index', async () => {
+  const ring = (resources) => fixtures.threeMfPackage(fixtures.ringsModel(resources, [{ props: () => ' pid="9" p1="1"' }]));
+  const cases = [
+    ['base-no-colour.3mf', '<basematerials id="9"><base name="a" displaycolor="#FF0000"/><base name="b"/></basematerials>', 'a base material with no displaycolor'],
+    ['base-no-metal.3mf', '<pbmetallicdisplayproperties id="8"><pbmetallic name="steel" metallicness="1" roughness="0"/></pbmetallicdisplayproperties>'
+      + '<basematerials id="9"><base name="a" displaycolor="#FF0000"/><base name="b" displaycolor="#00FF00" displaypropertiesid="8"/></basematerials>',
+    'metallic display properties with no entry for the base'],
+  ];
+  for (const [name, resources, reason] of cases) {
+    const path = declines(name, ring(resources), reason);
+    assert.throws(() => withLocalNames(() => new ThreeMFLoader().parse(bytes(path))), name);
+    await assert.rejects(readMesh(path, '3mf'), name);
+  }
+  declines('base-builtin.3mf', ring('<basematerials id="9"><base name="a" displaycolor="#FF0000"/><base name="b" displaycolor="#00FF00" displaypropertiesid="toString"/></basematerials>'),
+    'a resource name that is also a built-in property name');
+});
+
+test('3MF: base materials: a name, a colour and a pid with references are decoded as a browser decodes them', async () => {
+  // Judged by what a browser's parser gives, not by ThreeMFLoader under linkedom, which decodes nothing.
+  const resources = '<basematerials id="9"><base name="Steel &amp; Co &#x2014; &lt;brushed&gt;" displaycolor="&#35;FF0000"/></basematerials>';
+  const path = join(dir, 'base-entities.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(fixtures.ringsModel(resources, [{ attrs: ' pid="&#57;" pindex="0"' }]))); // pid '9'
+  const { root, unsupported } = read3mf(path);
+  assert.ok(root, `the streaming reader covers it: ${unsupported}`);
+  const meshes = meshesOf(root);
+  assert.equal(meshes.length, 1);
+  assert.equal(meshes[0].material.type, 'MeshPhongMaterial');
+  assert.equal(meshes[0].material.name, 'Steel & Co — <brushed>');
+  assert.deepEqual(meshes[0].material.color.toArray(), [1, 0, 0]);
 });
 
 test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {

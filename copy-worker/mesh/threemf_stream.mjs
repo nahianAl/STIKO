@@ -27,7 +27,7 @@
 import { openSync, readSync, closeSync } from 'node:fs';
 import { Unzip, UnzipInflate, UnzipPassThrough } from 'fflate';
 import { THREE, normalizeAttributeValue } from './three_env.mjs';
-import { buildScene } from './threemf_build.mjs';
+import { Decline, buildScene } from './threemf_build.mjs';
 
 /** More distinct pid strings than this in one file, and the reader declines it: the table stays small. */
 export const MAX_PIDS = 65536;
@@ -220,7 +220,7 @@ export function read3mf(path) {
   // The resource groups, by id as ThreeMFLoader keys them (getAttribute's null as 'null'): a later group with
   // the same id replaces the earlier one, as the loader's plain-object assignment does. Only groups inside
   // <resources> count (parseResourcesNode). `group` is the one whose children are being read.
-  const resources = { colorgroup: new Map() };
+  const resources = { colorgroup: new Map(), basematerials: new Map(), pbmetallicdisplayproperties: new Map() };
   let inResources = false;
   let group = null;
   const openGroup = (kind, record, empty) => {
@@ -345,7 +345,28 @@ export function read3mf(path) {
         record.colors.push3(record.color.r, record.color.g, record.color.b);
         break;
       }
-      case 'basematerials': case 'texture2dgroup': case 'texture2d': case 'pbmetallicdisplayproperties':
+      // parseBasematerialsNode: each base's index is its place in the group; name, displaycolor and
+      // displaypropertiesid as getAttribute gives them (null when missing).
+      case 'basematerials':
+        if (inResources) openGroup(name, { bases: [] }, empty);
+        break;
+      case 'base': {
+        if (group?.kind !== 'basematerials') break;
+        const { bases } = group.record;
+        const displaypropertiesid = tags.get('displaypropertiesid') ?? null;
+        if (displaypropertiesid !== null && displaypropertiesid in Object.prototype) unsupported.add('a resource name that is also a built-in property name');
+        bases.push({ name: tags.get('name') ?? null, displaycolor: tags.get('displaycolor') ?? null, displaypropertiesid, index: bases.length });
+        break;
+      }
+      // parseMetallicDisplaypropertiesNode: metallicness and roughness through parseFloat.
+      case 'pbmetallicdisplayproperties':
+        if (inResources) openGroup(name, { data: [] }, empty);
+        break;
+      case 'pbmetallic':
+        if (group?.kind !== 'pbmetallicdisplayproperties') break;
+        group.record.data.push({ metallicness: parseFloat(tags.get('metallicness')), roughness: parseFloat(tags.get('roughness')) });
+        break;
+      case 'texture2dgroup': case 'texture2d':
         unsupported.add(name); break;
     }
   });
@@ -401,5 +422,10 @@ export function read3mf(path) {
   if (unsupported.size) return { root: null, unsupported: [...unsupported] };
 
   for (const record of resources.colorgroup.values()) record.colors = record.colors.done();
-  return { root: buildScene({ objects, build, pids, resources }), unsupported: [] };
+  try {
+    return { root: buildScene({ objects, build, pids, resources }), unsupported: [] };
+  } catch (error) {
+    if (error instanceof Decline) return { root: null, unsupported: [error.message] };
+    throw error;
+  }
 }
