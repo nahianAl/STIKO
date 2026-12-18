@@ -105,7 +105,11 @@ local files (`add_local_file`, as for `meshCopy.ts`) and the `gltf/` folder; no 
 - `lib/serverCopy.ts`: `GLTF_COPY_FORMATS = ['glb', 'gltf']`, family `gltf`, in
   `SERVER_COPY_FORMAT_ORDER` after the mesh formats; `wantsServerCopy` over 100 MiB (as mesh);
   `noCopyOutcome` as mesh (the browser opens the original up to 210 MiB when no copy is coming, "failed"
-  above it); switchable.
+  above it), with one difference: a GLB or glTF whose copy failed for good also opens in the browser up to
+  210 MiB, where a mesh file shows "failed" at any size. (Amended 2026-12-18 after the final review: this
+  route refuses or caps files the browser opens today, such as GPU instancing, required WebP, AVIF or texture
+  transforms, and quantized files whose copy passes 520 MiB, and no file that opens today may stop opening
+  when copies are switched on.) Switchable.
 - `lib/modelLimits.ts`: display names for `glb` and `gltf`. The limit itself follows from the format list.
 - The variant route: decision 4.
 - `copy-worker/copy_core.py`: `.glb` and `.gltf` accepted, routed to `build_gltf.mjs`, the output cap per
