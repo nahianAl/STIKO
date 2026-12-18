@@ -33,8 +33,9 @@ one never touches it.
 
 **Mesh files** (OBJ, FBX, 3MF, STL, PLY, DAE, 3DS; Stiko only sends those over 100 MiB) take one route:
 `mesh/build_mesh.mjs` reads the file with three.js 0.169's own loaders in Node (OBJ, PLY and DAE
-through streaming versions generated from three's code by `mesh/gen/`, and uncoloured 3MF through a
-hand-written streaming reader, `mesh/threemf_stream.mjs`; each builds the same scene), adds only what the viewer adds (STL drops its face normals and is welded; PLY gets
+through streaming versions generated from three's code by `mesh/gen/`, and 3MF, colours, textures and
+materials included, through a hand-written streaming reader, `mesh/threemf_stream.mjs` with
+`mesh/threemf_build.mjs`, which falls back to three's `ThreeMFLoader` for what it refuses; each builds the same scene), adds only what the viewer adds (STL drops its face normals and is welded; PLY gets
 `computeVertexNormals()`; 3MF is stood upright), and writes the copy in layout v1
 (`lib/model/meshCopy.ts`): the original materials, textures, groups, hidden flags, lights and cameras
 are recorded in extras, and the viewer rebuilds the original's scene from them. Up to 1.5M triangles
@@ -66,7 +67,7 @@ How failures are handled:
 | `cad_read.py` | OCP reader mirroring occt-import-js 0.0.23 |
 | `build_glb.mjs` | The browser's converter and the app's GLB builder as a command (Node type stripping imports the app's `.ts`) |
 | `fidelity.mjs` | Compares copies with the browser's own conversion |
-| `mesh/` | The mesh route: `build_mesh.mjs` (the command), `read_mesh.mjs` (file → three's scene), `scene_to_glb.mjs` (scene → copy), the streaming loaders and their generators (`gen/`), and the gate's `compare_copy.mjs` |
+| `mesh/` | The mesh route: `build_mesh.mjs` (the command), `read_mesh.mjs` (file → three's scene), `scene_to_glb.mjs` (scene → copy), the streaming loaders (3MF: `threemf_stream.mjs` reads, `threemf_build.mjs` builds, `object_keys.mjs` gives the loader's order of groups) and their generators (`gen/`, which also holds the gate's file maker `make_big.mjs` and the 3MF reader's memory check `read_peak.mjs`), and the gate's `compare_copy.mjs` (with `zip_directory.mjs`, which reads a zip's entry sizes from its central directory) |
 
 The image copies `lib/model/stepToGlb.ts`, `stepWireframe.ts` and `partTree.ts` when the worker is
 deployed, and installs `occt-import-js@0.0.23`. **After changing any of them, or upgrading
@@ -130,6 +131,7 @@ mkdir -p $G/full
 node copy-worker/mesh/gen/make_big.mjs obj-exact $G/full/exact.obj
 node copy-worker/mesh/gen/make_big.mjs dae-exact $G/full/exact.dae
 node copy-worker/mesh/gen/make_big.mjs 3mf-colour $G/full/colour.3mf
+node copy-worker/mesh/gen/make_big.mjs 3mf-colour $G/full/colour-mid.3mf 150
 for k in obj stl ply dae; do node copy-worker/mesh/gen/make_big.mjs $k $G/full/big.$k 300; done
 node copy-worker/mesh/gen/make_big.mjs 3mf $G/full/big.3mf 150
 node copy-worker/mesh/gen/make_big.mjs 3ds $G/full/big.3ds 200
@@ -138,12 +140,23 @@ node copy-worker/mesh/gen/make_big.mjs obj $G/seed.obj 4
 cp $G/seed.fbx $G/full/exact.fbx   # the seed itself, 65,536 triangles: an exact FBX copy
 /tmp/copyw-venv/bin/python copy-worker/mesh/gen/fbx_tile.py $G/seed.fbx $G/full/big.fbx 300   # numpy: the venv from "Tests"
 /Applications/Blender.app/Contents/MacOS/Blender -b --factory-startup --python copy-worker/mesh/gen/blender_fbx.py -- $G/full/exact.obj $G/full/textured.fbx --textured
-modal run copy-worker/app.py::mesh_fidelity --samples $G/full
+modal volume create stiko-mesh-gate
+for f in $G/full/*; do modal volume put stiko-mesh-gate $f /$(basename $f); done   # rerun one file if a put fails
+modal run --detach copy-worker/app.py::mesh_fidelity --samples $G/full --volume stiko-mesh-gate
+modal volume delete stiko-mesh-gate
 ```
 
-That is 12 files (about 2.5 GB, measured 2026-12-16), so 12 lines and the verdict. `exact.obj`,
-`exact.dae`, `exact.fbx` and `textured.fbx` get exact copies; `colour.3mf` (5.6M triangles) and the seven
-`big.*` files merged ones.
+The files go on a Volume because a call argument over 2 MiB cannot reach `mesh_gate`: Modal keeps it in
+its blob store, and `restrict_modal_access` stops the container asking Modal for it (a 401 on BlobGet).
+The Volume is mounted for the gate's run only, so the deployed app never refers to it. `--detach` keeps
+the app running if the laptop's connection drops; each `sent` line names its call, so its result can be
+read afterwards with `modal.FunctionCall.from_id(id).get()`. Delete the Volume only after every line,
+the verdict included, is in: a detached run's calls still read it.
+
+That is 13 files (about 2.5 GB: the first 12 measured 2026-12-16, plus the 67 MiB of `colour-mid.3mf`),
+so 13 lines and the verdict. `exact.obj`, `exact.dae`, `exact.fbx` and
+`textured.fbx` get exact copies; `colour.3mf` (5.6M triangles), `colour-mid.3mf` (1,966,080 triangles)
+and the seven `big.*` files merged ones.
 - `exact.fbx` is there for its node transforms, which an OBJ does not have: Blender leaves a turn of
   about 3.8e-8 rad on its models, which glTF Transform's writer once dropped (`exactNodeTransforms` in
   `scene_to_glb.mjs`). It is 1.4 MiB, so Stiko itself would never send it, but the gate runs the worker
@@ -156,10 +169,23 @@ That is 12 files (about 2.5 GB, measured 2026-12-16), so 12 lines and the verdic
   turned nodes. Its one node marked hidden is drawn: none of three's seven loaders sets `visible = false`,
   so hidden objects are checked by the unit tests only.
 - `colour.3mf` (108 MiB, model XML 442 MiB) is coloured and textured under the `m:` prefix, with a
-  component object and mirrored and turned build items. Its XML is under V8's string limit, so three's own
-  loader reads it, through linkedom: the gate's heaviest read. Measured here at 42, 81 and 162 MiB of XML,
-  that takes about 40 MB of heap per MiB, so about 17.5 GiB (the copy's heap is 24 GiB, the comparison's
-  28 GiB), and an estimated 1.5–3.5 minutes per read. Its full size has not run yet: it needs Modal.
+  component object and mirrored and turned build items. The copy reads it through the streaming reader.
+  three's own loader cannot: through linkedom it takes about 40 MB of heap per MiB of XML (measured at
+  42, 81 and 162 MiB), and in the 2b-B gate run on Modal its read of this file died at about 8 GB with
+  V8's `FATAL ERROR: invalid table size`, which no code can catch. So its comparison reads it with the
+  streaming reader too (the reference rule below): its line checks the writer and the copy's restore at
+  full size.
+- `colour-mid.3mf` (67 MiB, model XML 152 MiB) is the same kind of file, made smaller. Its XML is under
+  160 MiB, so three's own loader is its reference: its line compares the streaming reader's colours,
+  textures and materials with the browser's own reading of a big file. Its line must say
+  `"reference":"three"`: if it ever says `"stream"`, the reader was compared with itself and the line
+  proves nothing. Measured on a laptop on 2026-12-17:
+  - the reader alone, `node copy-worker/mesh/gen/read_peak.mjs <file.3mf>`, on `colour-mid.3mf` (66.9 MiB,
+    model XML 151.7 MiB): 117 meshes, 1,966,080 triangles, 3.6 s, 0.6 GiB peak RSS;
+  - the whole route on a generated file with 42.3 MiB of model XML (`make_big.mjs 3mf-colour <out> 40`,
+    51.4 MiB): the copy was exact, 589,824 triangles, 33 objects, 19 materials and 1 texture, in 1.7 s at
+    0.56 GiB; then the comparison with three's own loader as reference said `"ok":true`, with 17 of the 64
+    rays hit and none mismatched, in 13.6 s at 1.58 GiB.
 
 The last line is the verdict, `{'gate': 'PASS' | 'FAIL', 'files', 'passed', 'failed', 'failing': [names]}`
 (`copy_core.gate_verdict`); the run exits 0 either way, so no line above it is lost.
@@ -167,15 +193,27 @@ Every line's `compare` must end `"ok": true`; a failing one names its failed che
 with `"error"` fails: a verdict on the file, or `"crashed"` with the error's class (a crash, an
 out-of-memory kill or a timeout, in the copy, the comparison or Modal). Each line also records how long
 the copy took and how much memory it used (`build.seconds`, `build.peakRssGiB`): a copy near 720 s or
-24 GiB is a warning for larger real files. One run costs about $1.50–4 (an estimate: it has not run
-yet). `compare_copy.mjs` documents each check.
+24 GiB is a warning for larger real files. The gate has run on Modal (most recently on 2026-12-17, before
+`colour-mid.3mf` was added); no cost is recorded here, so read a run's cost from Modal's usage. `compare_copy.mjs`
+documents each check.
 
-Only `big.3mf` may say `"reference":"stream"`, with `"fallback":"size limit (Error ERR_STRING_TOO_LONG)"`:
-its model XML is about 1.2 GB, past V8's ~512 MiB string limit, so three's own loader cannot hold it (as
-a browser cannot) and the worker's streaming reader stands in. That line checks the writer and the
-copy's restore, not the reader against three. Every other line must say `"reference":"three"`. A stand-in
-for any other reason fails its line (`"failed":["reference"]`, with the error's class in `"fallback"`):
-the reader would only be compared with itself.
+Only two lines may say `"reference":"stream"`, where the worker's streaming reader stands in for three's
+own loader, each with `"fallback":"size limit (model XML over 160 MiB)"`:
+- `big.3mf`: its model XML is about 1.2 GB, which is also past V8's ~512 MiB string limit, so three's own
+  loader could not hold it anyway (as a browser cannot).
+- `colour.3mf`: its model XML is 442 MiB, under V8's string limit, but three's loader through linkedom
+  needs about 40 MB of heap per MiB of XML and can die in a way no code can catch.
+
+`compare_copy.mjs` does not try three's loader on a 3MF whose model part inflates to more than 160 MiB
+(`MODEL_XML_LIMIT`). It reads that size from the zip's central directory before anything is inflated.
+160 MiB is just under the largest size at which three-through-linkedom was measured to work (162 MiB). A
+3MF whose zip directory does not give its model XML's size (not a zip, a ZIP64 directory, or a size left
+to a ZIP64 field) counts as over it, with `"fallback":"size limit (model XML size unknown)"`; none of the
+13 files is one, so no line may say that.
+
+Those lines check the writer and the copy's restore, not the reader against three. Every other line must
+say `"reference":"three"`. A stand-in for any other reason fails its line (`"failed":["reference"]`, with
+the error's class in `"fallback"`): the reader would only be compared with itself.
 
 ## Secret and deploy
 

@@ -171,18 +171,73 @@ export function model3mf(colored) {
 </model>`;
 }
 
+/**
+ * A 3MF model of rings, one object each, the k-th's build item moving it 12 × k along x, after `resources`
+ * (XML; '' for none). objects: [{ attrs, props }]: attrs, the object's own extra attributes (' pid="7"');
+ * props(a, b, c, i), the extra attributes of its i-th triangle, whose corners are a, b and c. Each object is
+ * named 'secret-part-name-<its id>'. The materials namespace is declared under the m: prefix.
+ */
+export function ringsModel(resources, objects) {
+  const { v, f } = ring();
+  const vertices = v.map(([x, y, z]) => `<vertex x="${x}" y="${y}" z="${z}"/>`).join('');
+  const object = ({ attrs = '', props = () => '' }, k) => `<object id="${k + 1}" type="model" name="secret-part-name-${k + 1}"${attrs}><mesh>`
+    + `<vertices>${vertices}</vertices><triangles>${f.map(([a, b, c], i) => `<triangle v1="${a}" v2="${b}" v3="${c}"${props(a, b, c, i)}/>`).join('')}</triangles></mesh></object>`;
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/02">
+  <resources>
+    ${resources}
+    ${objects.map(object).join('\n    ')}
+  </resources>
+  <build>${objects.map((_, k) => `<item objectid="${k + 1}" transform="1 0 0 0 1 0 0 0 1 ${12 * k} 0 0"/>`).join('')}</build>
+</model>`;
+}
+
+/**
+ * A model relationships part (3D/_rels/<model>.rels) with one texture Relationship per target; a null target
+ * writes a Relationship with no Target.
+ */
+export function modelRels(...targets) {
+  return '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+    + targets.map((target, k) => `<Relationship${target === null ? '' : ` Target="${target}"`} Id="tex${k}" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dtexture"/>`).join('')
+    + '</Relationships>';
+}
+
+/** threeMfPackage's parts for one image, the 1 × 1 PNG at /3D/Texture/secret-texture.png, and its relationship. */
+export const textureParts = () => ({
+  '3D/_rels/3dmodel.model.rels': modelRels('/3D/Texture/secret-texture.png'),
+  '3D/Texture/secret-texture.png': pngBytes(),
+});
+
+/**
+ * A copy of a zip (one fflate wrote: no comments, no ZIP64) whose central directory leaves the uncompressed
+ * size of the entry `name` to a ZIP64 field (0xFFFFFFFF), as a writer does for an entry of 4 GiB or more.
+ * The local headers keep the real size, so a streaming read is unchanged.
+ */
+export function withZip64Size(zip, name) {
+  const out = Buffer.from(zip);
+  const end = out.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const count = out.readUInt16LE(end + 10);
+  for (let p = out.readUInt32LE(end + 16), k = 0; k < count; k++) {
+    const nameLength = out.readUInt16LE(p + 28);
+    if (out.toString('utf8', p + 46, p + 46 + nameLength) === name) out.writeUInt32LE(0xffffffff, p + 24);
+    p += 46 + nameLength + out.readUInt16LE(p + 30) + out.readUInt16LE(p + 32);
+  }
+  return out;
+}
+
 const CONTENT_TYPES_3MF = '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/><Default Extension="png" ContentType="image/png"/></Types>';
 const RELS_3MF = '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 
 /**
  * A 3MF package: content types, the root relationships and the model part, plus any other parts (a texture,
  * the model's own relationships). A part given as null is left out; model null leaves out the model part.
+ * options: fflate's zip options ({ level: 0 } stores every part uncompressed).
  */
-export function threeMfPackage(model, parts = {}) {
+export function threeMfPackage(model, parts = {}, options = {}) {
   const entries = { '[Content_Types].xml': CONTENT_TYPES_3MF, '_rels/.rels': RELS_3MF, '3D/3dmodel.model': model, ...parts };
   return Buffer.from(zipSync(Object.fromEntries(Object.entries(entries)
     .filter(([, data]) => data !== null)
-    .map(([name, data]) => [name, typeof data === 'string' ? strToU8(data) : new Uint8Array(data)]))));
+    .map(([name, data]) => [name, typeof data === 'string' ? strToU8(data) : new Uint8Array(data)])), options));
 }
 
 /** colored: triangles take a base material, which the streaming reader declines (three's loader reads it). */

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,7 +12,7 @@ import { readMesh } from '../read_mesh.mjs';
 import { sceneToCopy } from '../scene_to_glb.mjs';
 import { loadCopy } from '../load_copy.mjs';
 import { drawnItems, drawnVertices, orderedMismatches, unmatchedItems } from '../describe.mjs';
-import { EXACT_TOLERANCE, MERGED_TOLERANCE, centringAllowance, compareCopy, isSizeLimit, referenceScene, vertexBoxes } from '../compare_copy.mjs';
+import { EXACT_TOLERANCE, MERGED_TOLERANCE, MODEL_XML_LIMIT, centringAllowance, compareCopy, isSizeLimit, modelXmlBytes, referenceScene, vertexBoxes } from '../compare_copy.mjs';
 import { meshCopyGeometry } from '../../../lib/model/meshCopy.ts';
 import * as fixtures from './fixtures.mjs';
 import { CUBE, CUBE_TRIANGLES, FAR_ORPHANS, farOrphanScene } from './scene_fixture.mjs';
@@ -696,6 +696,45 @@ test('the reference: three’s own loader, a stand-in forced or by size; any oth
     const line = await run(fn);
     assert.deepEqual([line.reference, line.fallback, line.ok, line.failed], ['stream', 'RangeError', false, ['reference']], what);
   }
+});
+
+test('the reference: a 3MF whose model XML is over the limit is read by the streaming reader, and that is a true reference', async () => {
+  assert.equal(MODEL_XML_LIMIT, 160 * 2 ** 20);
+  // A coloured, textured ring whose model XML a comment pads past 1 MiB (it deflates to almost nothing).
+  const coords = Array.from({ length: 36 }, (_, k) => `<m:tex2coord u="${(k % 7) / 7}" v="${(k % 5) / 5}"/>`).join('');
+  const model = fixtures.ringsModel('<m:colorgroup id="7"><m:color color="#FF0000"/><m:color color="#00FF00"/></m:colorgroup>'
+    + `<m:texture2d id="5" path="/3D/Texture/secret-texture.png" contenttype="image/png"/><m:texture2dgroup id="6" texid="5">${coords}</m:texture2dgroup>`, [
+    { props: (a, b, c) => ` pid="7" p1="${a % 2}" p2="${b % 2}" p3="${c % 2}"` },
+    { props: (a, b, c) => ` pid="6" p1="${a}" p2="${b}" p3="${c}"` },
+  ]).replace('<resources>', `<resources><!--${' '.repeat(2 ** 20)}-->`);
+  const path = join(dir, 'xml-limit.3mf');
+  writeFileSync(path, fixtures.threeMfPackage(model, fixtures.textureParts()));
+  assert.equal(modelXmlBytes(path), Buffer.byteLength(model));
+  const read = await readMesh(path, '3mf');
+  const glb = (await sceneToCopy(read.root, { of: '3mf', zUp: read.zUp })).glb;
+  const over = await compareCopy('3mf', await referenceScene('3mf', path, { modelXmlLimit: 2 ** 20 }), await loadCopy(glb));
+  assert.deepEqual([over.reference, over.fallback, over.ok, over.failed], ['stream', 'size limit (model XML over 1 MiB)', true, []]);
+  const under = await compareCopy('3mf', await referenceScene('3mf', path), await loadCopy(glb));
+  assert.deepEqual([under.reference, under.fallback, under.ok], ['three', null, true]);
+  assert.equal((await referenceScene('3mf', path, { stream: true, modelXmlLimit: 2 ** 20 })).fallback, 'forced');
+  // The same file with the model's size left to a ZIP64 field: unknown counts as over, so the stream reader
+  // stands in, and that too is a true reference.
+  const unsized = join(dir, 'xml-size-unknown.3mf');
+  writeFileSync(unsized, fixtures.withZip64Size(readFileSync(path), '3D/3dmodel.model'));
+  assert.equal(modelXmlBytes(unsized), null);
+  const unknown = await compareCopy('3mf', await referenceScene('3mf', unsized), await loadCopy(glb));
+  assert.deepEqual([unknown.reference, unknown.fallback, unknown.ok, unknown.failed], ['stream', 'size limit (model XML size unknown)', true, []]);
+  // A file that is no zip: its size is unknown too, so three's loader is not given it, and the stream route
+  // (the reader, then ThreeMFLoader as read_mesh falls back) rejects it.
+  const notZip = join(dir, 'not-a-zip.3mf');
+  writeFileSync(notZip, 'not a zip');
+  assert.equal(modelXmlBytes(notZip), null);
+  await assert.rejects(referenceScene('3mf', notZip));
+  // Only a file the directory cannot describe is "size unknown". A read that fails (here: no such file) is no
+  // reason for a stand-in: the line would compare the reader with itself and still pass.
+  const missing = join(dir, 'missing.3mf');
+  assert.throws(() => modelXmlBytes(missing), { code: 'ENOENT' });
+  await assert.rejects(referenceScene('3mf', missing), { code: 'ENOENT' });
 });
 
 /** A mesh drawn in two groups, the second with material slot 1. */

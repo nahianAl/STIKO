@@ -1,12 +1,13 @@
 // File → the scene the browser's own loader builds from it (three 0.169.0), for the copy writer.
 // OBJ and DAE go through streaming versions of three's loaders, and PLY through a version that keeps its
 // arrays typed (a big scan has more indices than a JS array holds); all three are derived mechanically
-// from three's own code by gen/. An uncoloured 3MF goes through a hand-written stream reader
-// (threemf_stream.mjs); any other 3MF through three's loader. read_mesh.test.mjs checks each builds the
-// same scene as three's own loader. STL, FBX and 3DS go through three's loaders unchanged. Only what the
-// viewer itself adds is added: PLY gets computeVertexNormals(); STL drops its per-face normals and is
-// welded (weld.mjs). Limits: an ASCII STL, an ASCII FBX, or a coloured or textured 3MF whose text passes
-// V8's ~512 MiB string limit is rejected, as the browser would reject it.
+// from three's own code by gen/. A 3MF goes through a hand-written stream reader (threemf_stream.mjs),
+// colours, textures and materials included; a 3MF it declines (several model parts, an image it cannot
+// find, ...) through three's loader. read_mesh.test.mjs checks each builds the same scene as three's own
+// loader. STL, FBX and 3DS go through three's loaders unchanged. Only what the viewer itself adds is added:
+// PLY gets computeVertexNormals(); STL drops its per-face normals and is welded (weld.mjs). Limits: an ASCII
+// STL, an ASCII FBX, or a 3MF the stream reader declines whose text passes V8's ~512 MiB string limit is
+// rejected, as the browser would reject it.
 import { readFileSync } from 'node:fs';
 import { THREE, withLocalNames } from './three_env.mjs';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -70,9 +71,9 @@ export async function readMesh(path, format) {
       break;
     }
     case '3mf': {
-      // The streaming reader declines what it does not cover (colours, textures, odd packages); three's own
-      // loader then reads the file, as long as its XML fits in one string, or rejects it. It matches the
-      // model's elements by local name, as in a browser (three_env.mjs).
+      // The streaming reader declines what it does not cover (odd packages, and what ThreeMFLoader would throw
+      // on or misread); three's own loader then reads the file, as long as its XML fits in one string, or
+      // rejects it. It matches the model's elements by local name, as in a browser (three_env.mjs).
       const streamed = read3mf(path);
       root = streamed.root ?? withLocalNames(() => new ThreeMFLoader().parse(fileBuffer(path)));
       zUp = true;
