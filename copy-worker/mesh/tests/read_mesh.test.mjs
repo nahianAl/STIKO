@@ -352,6 +352,23 @@ test('3MF: a reference a browser cannot parse is declined, so ThreeMFLoader read
   declines('rels-entity.3mf', fixtures.threeMfPackage(fixtures.ringsModel('', [{}]), { '_rels/.rels': rels }), reason);
 });
 
+const DOCTYPE = '<!DOCTYPE Relationships [<!ENTITY t "/3D/3dmodel.model">]>';
+
+test('3MF: a DOCTYPE in the package relationships is declined, as one in the model is, so ThreeMFLoader reads the file as before', async () => {
+  const rels = `<?xml version="1.0" encoding="UTF-8"?>${DOCTYPE}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+    + '<Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
+  const path = declines('rels-doctype.3mf', fixtures.threeMfPackage(fixtures.ringsModel('', [{}]), { '_rels/.rels': rels }), 'a DOCTYPE');
+  assert.ok((await readMesh(path, '3mf')).root, 'ThreeMFLoader reads it (under linkedom)');
+});
+
+test('3MF: a DOCTYPE in the model relationships is declined, as one in the model is, so ThreeMFLoader reads the file as before', async () => {
+  const rels = fixtures.modelRels('/3D/Texture/secret-texture.png').replace('?><Relationships', `?>${DOCTYPE}<Relationships`);
+  const path = declines('model-rels-doctype.3mf', fixtures.threeMfPackage(fixtures.ringsModel('', [{}]), {
+    ...fixtures.textureParts(), '3D/_rels/3dmodel.model.rels': rels,
+  }), 'a DOCTYPE');
+  assert.ok((await readMesh(path, '3mf')).root, 'ThreeMFLoader reads it (under linkedom)');
+});
+
 /** A colour as ThreeMFLoader stores it: three's sRGB reading of #RRGGBB, in a Float32Array. */
 const linear = (hex) => new THREE.Color().setStyle(hex, THREE.SRGBColorSpace).toArray().map(Math.fround);
 

@@ -20,7 +20,8 @@
 // browser's XML parser hands them over: their literal tabs and line ends read as spaces
 // (normalizeAttributeValue), and then character references and the five predefined entities are replaced
 // (decodeReferences), so '&#9;' is a real tab. Any other reference ('&foo;', '&#0;', a lone '&') makes the
-// file one a browser cannot parse, and the reader declines it. Text between tags is not read, so not
+// file one a browser cannot parse, and the reader declines it; so does a DOCTYPE (it can define entities).
+// Both are checked in the model and in each relationships part. Text between tags is not read, so not
 // checked. A vertex or triangle outside a mesh (a slice stack's, an extension's) is
 // ignored, as ThreeMFLoader, which reads only a mesh's 'vertices vertex' and 'triangles triangle', ignores it.
 //
@@ -214,6 +215,23 @@ class TagScanner {
 function closer(text, token, from) {
   const at = text.indexOf(token, from);
   return at < 0 ? -1 : at + token.length - 1;
+}
+
+/** Why the reader declines a file with a reference a browser's XML parser would reject (see decodeReferences). */
+const MALFORMED_REFERENCE = 'an undefined or malformed entity reference';
+
+/**
+ * The Target of each Relationship in a relationships part given as its chunks (undefined for one with no
+ * Target), read as the model is: by local name, attributes decoded as a browser decodes them. A DOCTYPE or a
+ * reference a browser would reject in the part is added to unsupported, as the model part's are.
+ */
+function relationshipTargets(chunks, unsupported) {
+  const targets = [];
+  const rels = new TagScanner((name, close) => { if (!close && name === 'Relationship') targets.push(rels.get('Target')); });
+  rels.feed(new TextDecoder().decode(Buffer.concat(chunks)));
+  if (rels.declarations) unsupported.add('a DOCTYPE');
+  if (rels.malformed) unsupported.add(MALFORMED_REFERENCE);
+  return targets;
 }
 
 export function read3mf(path) {
@@ -446,10 +464,7 @@ export function read3mf(path) {
   if (relsParts.length !== 1) unsupported.add(`${relsParts.length} relationship parts`);
   if (modelParts.length !== 1) unsupported.add(`${modelParts.length} model parts`);
   if (relsParts.length === 1 && modelParts.length === 1) {
-    const targets = [];
-    const rels = new TagScanner((name, close) => { if (!close && name === 'Relationship') targets.push(rels.get('Target')); });
-    rels.feed(new TextDecoder().decode(Buffer.concat(relsParts[0])));
-    if (rels.malformed) unsupported.add('an undefined or malformed entity reference');
+    const targets = relationshipTargets(relsParts[0], unsupported);
     const target = targets.find((t) => t === undefined || t.split('.').pop().toLowerCase() === 'model');
     if (target === undefined || target.substring(1) !== modelParts[0]) unsupported.add('the relationships do not name the model part');
   }
@@ -457,18 +472,14 @@ export function read3mf(path) {
   // first character. A Relationship with no Target makes the loader throw.
   const textures = new Map();
   if (modelRels) {
-    const targets = [];
-    const rels = new TagScanner((name, close) => { if (!close && name === 'Relationship') targets.push(rels.get('Target')); });
-    rels.feed(new TextDecoder().decode(Buffer.concat(modelRels)));
-    if (rels.malformed) unsupported.add('an undefined or malformed entity reference');
-    for (const target of targets) {
+    for (const target of relationshipTargets(modelRels, unsupported)) {
       if (target === undefined) unsupported.add('a model relationship with no Target');
       else if (textureParts.has(target.substring(1))) textures.set(target, Buffer.concat(textureParts.get(target.substring(1))));
     }
   }
   for (const [name, count] of Object.entries(seen)) if (count !== 1) unsupported.add(`${count} ${name} elements`);
   if (tags.declarations) unsupported.add('a DOCTYPE');
-  if (tags.malformed) unsupported.add('an undefined or malformed entity reference');
+  if (tags.malformed) unsupported.add(MALFORMED_REFERENCE);
   for (const o of objects.values()) if (!o.mesh && !o.hasComponents) unsupported.add('an object with no mesh and no components');
   if (unsupported.size) return { root: null, unsupported: [...unsupported] };
 
