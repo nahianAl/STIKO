@@ -144,7 +144,7 @@ function dedupAccessorsLinear(document: Document): void {
  *
  * weld() gives every primitive fresh compacted accessors anyway, so a private accessor per primitive
  * first changes nothing in the output, provided the copy has everything weld() carries over from its
- * source accessor: type, array, normalized, buffer, extras and sparse (weld clones sparse accessors
+ * source accessor: name, type, array, normalized, buffer and sparse (weld clones sparse accessors
  * sparse). The copy SHARES the typed array (no memory cost): weld only reads it. POINTS primitives,
  * which weld skips (and join may transform in place), are left alone.
  */
