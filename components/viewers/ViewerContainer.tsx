@@ -54,7 +54,7 @@ interface ViewerContainerProps {
   partColors: Record<string, string>;
   hiddenParts: string[];
   highlightedPart: string | null;
-  onPartsLoaded: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>) => void;
+  onPartsLoaded: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>, partsDropped: boolean) => void;
   onPartPick: (key: string) => void;
   // Measurement props. `measureActive` is 3D-only — PDFKonvaViewer reads the armed tool out of
   // `activeTool` itself. The rest go to whichever surface is on screen; each collects points in

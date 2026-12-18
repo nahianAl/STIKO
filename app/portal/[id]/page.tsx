@@ -457,6 +457,8 @@ export default function PortalPage() {
   const [selectedPlane, setSelectedPlane] = useState<PlaneId | null>(null);
 
   const [parts, setParts] = useState<PartNode[]>([]);
+  // The model is a server copy that dropped its parts (too many to list): the panel shows a note.
+  const [partsDropped, setPartsDropped] = useState(false);
   // Reported by the viewer, which is the only place the loaded materials exist. The panel
   // needs it so its swatches resolve colours exactly as the viewport does.
   const [authored, setAuthored] = useState(false);
@@ -532,6 +534,7 @@ export default function PortalPage() {
   // regardless, independent of whether this effect has run yet.
   useEffect(() => {
     setParts([]);
+    setPartsDropped(false);
     setAuthored(false);
     setHiddenParts([]);
     setHoveredPart(null);
@@ -572,13 +575,15 @@ export default function PortalPage() {
     setPartColors(next);
   }, [selectedFile?.partColors, selectedFileId]);
 
-  const handlePartsLoaded = useCallback((next: PartNode[], nextAuthored: boolean, baseColors: Map<string, string>) => {
+  const handlePartsLoaded = useCallback((next: PartNode[], nextAuthored: boolean, baseColors: Map<string, string>, dropped: boolean) => {
     setParts(next);
+    setPartsDropped(dropped);
     setAuthored(nextAuthored);
     setPartBaseColors(baseColors);
-    // PartsPanel renders nothing for a model with no parts, so an open panel would be invisible
-    // and the sidebar it collapsed would have no way back.
-    if (next.length === 0) setPartsPanelOpen(false);
+    // PartsPanel renders nothing for a model with no parts (unless its copy dropped them: then it
+    // shows a note), so an open panel would be invisible and the sidebar it collapsed would have no
+    // way back.
+    if (next.length === 0 && !dropped) setPartsPanelOpen(false);
   }, [setPartsPanelOpen]);
 
   // Re-picking the same part while the panel is already open and scrolled to it is a no-op by
@@ -2795,6 +2800,7 @@ export default function PortalPage() {
               <div className="absolute bottom-3 left-3 z-20 flex items-end gap-2">
                 <PartsPanel
                   parts={parts}
+                  partsDropped={partsDropped}
                   hiddenParts={hiddenParts}
                   partColors={partColors}
                   effectiveColor={effectivePartColor}

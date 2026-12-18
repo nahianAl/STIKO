@@ -7,6 +7,8 @@ import {
   disposeTree,
   isRegisteredModel,
   resetModelCacheForTests,
+  noteDownloadedBytes,
+  cacheBytesFor,
 } from '../../lib/model/modelCache.ts';
 
 const MB = 1024 * 1024;
@@ -240,4 +242,33 @@ test('an evicted model is no longer registered', () => {
   registerModel({ url: 'new', loader: 'L', root: {}, bytes: 200 * MB, clearLoaderCache: clear });
   assert.equal(isRegisteredModel('old'), false);
   assert.equal(isRegisteredModel('new'), true);
+});
+
+test('a copy is counted at the bytes its loader downloaded, not at the original file size', () => {
+  resetModelCacheForTests();
+  for (const loaded of [10 * MB, 40 * MB, 25 * MB]) noteDownloadedBytes('copy', loaded); // progress, then a stray smaller event
+  assert.equal(cacheBytesFor('copy', 500 * MB), 40 * MB);
+  assert.equal(cacheBytesFor('original', 80 * MB), 80 * MB, 'no progress: the file size');
+  assert.equal(cacheBytesFor('original', String(80 * MB)), 80 * MB, 'a BIGINT string is a number');
+  for (const bad of [0, -5, NaN, Infinity]) noteDownloadedBytes('odd', bad);
+  assert.equal(cacheBytesFor('odd', 7), 7);
+});
+
+test('three 100 MB copies of 500 MB originals fit the budget together', () => {
+  resetModelCacheForTests();
+  const cleared = [];
+  for (const url of ['a', 'b', 'c']) {
+    noteDownloadedBytes(url, 100 * MB);
+    registerModel({ url, loader: 'L', root: {}, bytes: cacheBytesFor(url, 500 * MB), clearLoaderCache: (l, u) => cleared.push(u) });
+  }
+  assert.deepEqual(cleared, []);
+});
+
+test('an evicted url forgets its download, so a reopen counts afresh', () => {
+  resetModelCacheForTests();
+  noteDownloadedBytes('old', 200 * MB);
+  const clear = () => {};
+  for (const url of ['old', 'mid', 'new']) registerModel({ url, loader: 'L', root: {}, bytes: cacheBytesFor(url, 200 * MB), clearLoaderCache: clear });
+  assert.equal(isRegisteredModel('old'), false);
+  assert.equal(cacheBytesFor('old', 3), 3);
 });

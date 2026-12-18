@@ -163,6 +163,27 @@ interface Registered {
 const registry = new Map<string, Registered>();
 
 /**
+ * The bytes each url's loader downloaded, from its progress events (noteDownloadedBytes). The viewer's
+ * `bytes` is the FILE's size, which for a converted copy is the original's: a big GLB's copy can be a
+ * fraction of it, and the budget would evict sooner than it needs to. Spec 2026-12-18-large-glb-copies.
+ */
+const downloaded = new Map<string, number>();
+
+/** A loader progress event for `url` (ProgressEvent#loaded): keeps the largest byte count seen. */
+export function noteDownloadedBytes(url: string, loaded: number): void {
+  if (!Number.isFinite(loaded) || loaded <= 0) return;
+  if (loaded > (downloaded.get(url) ?? 0)) downloaded.set(url, loaded);
+}
+
+/**
+ * What the budget counts for `url`: the bytes its loader downloaded, or `fileSize` when it reported none (a
+ * loader with no progress events). For an original the two are the same number.
+ */
+export function cacheBytesFor(url: string, fileSize: number): number {
+  return downloaded.get(url) ?? Number(fileSize);
+}
+
+/**
  * A monotonic counter, not a clock. Two models registered in the same millisecond
  * must still order deterministically, and Date.now() cannot promise that.
  */
@@ -207,6 +228,7 @@ export function registerModel({ url, loader, root, bytes, clearLoaderCache }: Re
     disposeTree(entry.root);
     clearLoaderCache(entry.loader, victim);
     registry.delete(victim);
+    downloaded.delete(victim);
   }
 }
 
@@ -222,5 +244,6 @@ export function isRegisteredModel(url: string): boolean {
 /** Test seam. Module state would otherwise leak between test cases. */
 export function resetModelCacheForTests(): void {
   registry.clear();
+  downloaded.clear();
   useCounter = 0;
 }

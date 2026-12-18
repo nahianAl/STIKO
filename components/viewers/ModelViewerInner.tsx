@@ -31,7 +31,8 @@ import { isPointerOverGizmo } from '@/lib/gizmoLayout';
 import { IDENTITY_TRANSFORM, isValidTransform, modelToWorld, worldToModel, type ObjectTransform } from '@/lib/objectTransform';
 import { cuttingPlaneIds, defaultPoseFor, emptySlots, isClipped, type ModelBox, type PlaneId, type SectionSlots } from '@/lib/crossSection';
 import { boundsForUrl, type MeasuredModel } from '@/lib/modelMeasurement';
-import { isRegisteredModel, registerModel } from '@/lib/model/modelCache';
+import { cacheBytesFor, isRegisteredModel, noteDownloadedBytes, registerModel } from '@/lib/model/modelCache';
+import { droppedPartsOf } from '@/lib/model/glbCopy';
 import { clickIndexEnabled, collectIndexGeometries } from '@/lib/model/clickIndex';
 import { installClickIndexRaycast } from '@/lib/model/clickIndexRaycast';
 import { buildClickIndex } from '@/lib/model/runClickIndex';
@@ -104,12 +105,11 @@ export interface ModelViewerHandle {
 export interface ModelViewerInnerProps {
   url: string;
   /**
-   * Source size of the file being displayed, for the model cache's eviction budget.
-   *
-   * This is the ORIGINAL's size while the viewer may be loading a smaller optimized
-   * variant, so it overestimates. That is the safe direction — the budget evicts
-   * sooner than strictly necessary — and it avoids both a schema change and threading
-   * a byte count back out of the loader.
+   * Source size of the file being displayed, for the model cache's eviction budget when the
+   * loader reports no download. This is the ORIGINAL's size while the viewer may be loading a
+   * converted copy, so the cache counts the bytes the loader actually downloaded whenever it
+   * reports them (cacheBytesFor in lib/model/modelCache.ts): a big GLB's copy can be a fraction
+   * of its original. No schema change.
    */
   bytes: number;
   commentToolActive?: boolean;
@@ -149,8 +149,10 @@ export interface ModelViewerInnerProps {
    * way the viewport does, and it cannot see the materials itself. `baseColors` is each part's
    * own baked colour (first instance's, for a multi-instance part) — the panel's last-resort
    * fallback, replacing a fixed grey that disagreed with whatever the viewport actually showed.
+   * `partsDropped`: the model is a server copy that dropped its parts, too many to list
+   * (lib/model/glbCopy.ts); `parts` is then empty and the panel shows a note instead.
    */
-  onPartsLoaded?: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>) => void;
+  onPartsLoaded?: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>, partsDropped: boolean) => void;
   /** Fired when a part is clicked in the viewport (comment tool must be off). */
   onPartPick?: (key: string) => void;
   /** True while any measure tool is armed. Arms the pick path below; nothing else changes. */
@@ -336,7 +338,7 @@ function Model({
   partColors: Record<string, string>;
   hiddenParts: string[];
   highlightedPart: string | null;
-  onPartsLoaded?: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>) => void;
+  onPartsLoaded?: (parts: PartNode[], authored: boolean, baseColors: Map<string, string>, partsDropped: boolean) => void;
   /** Hands the batches to SceneInteraction so a click can be mapped back to a part. */
   onBatchesReady?: (batches: PartBatches | null) => void;
   /** The active cutting planes, written by ApplyCrossSection. Edge lines that arrive late are given them. */
@@ -344,8 +346,10 @@ function Model({
 }) {
   const ext = getExtFromUrl(url);
   const LoaderClass = getLoaderForExt(ext);
+  // The progress events say how many bytes this url really downloaded: the model cache counts those
+  // (a converted copy's own size), not the original's `bytes`.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const loaded = useLoader(LoaderClass as any, url, configureLoader as any);
+  const loaded = useLoader(LoaderClass as any, url, configureLoader as any, (event: ProgressEvent) => noteDownloadedBytes(url, event.loaded));
   // A server copy of a big mesh file (lib/model/meshCopy.ts) arrives already restored to its original's
   // scene. An STL or PLY copy is drawn from its one geometry, as those originals are. The URL's
   // extension still decides the loader and the upright turn: a copy is a .glb that is already turned.
@@ -362,7 +366,7 @@ function Model({
       url,
       loader: LoaderClass,
       root: loaded,
-      bytes,
+      bytes: cacheBytesFor(url, bytes),
       clearLoaderCache: (loader, cachedUrl) =>
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
         useLoader.clear(loader as any, cachedUrl),
@@ -419,6 +423,8 @@ function Model({
   // rows that persist colour writes against keys with no lasting meaning.
   const marked = useMemo(() => (root ? hasMarkers(root) : false), [root]);
   const parts = useMemo(() => (root && marked ? buildPartTree(root) : []), [root, marked]);
+  // A server copy of a GLB with too many parts to list keeps none, and its scene says so (lib/model/glbCopy.ts).
+  const partsDropped = useMemo(() => (root ? droppedPartsOf(root.userData) !== null : false), [root]);
   // HAZARD, currently latent, not live: buildBatches allocates real GPU resources (BatchedMesh
   // buffers, materials) inside this render-phase useMemo, while disposal only happens in the
   // commit-phase cleanup below (`useEffect(() => () => batches?.dispose(), [batches])`). React
@@ -588,8 +594,8 @@ function Model({
   }, [edges, clipPlanesRef]);
 
   useEffect(() => {
-    onPartsLoadedRef.current?.(parts, authored, partBaseColors);
-  }, [parts, authored, partBaseColors]);
+    onPartsLoadedRef.current?.(parts, authored, partBaseColors, partsDropped);
+  }, [parts, authored, partBaseColors, partsDropped]);
 
   useEffect(() => {
     onBatchesReadyRef.current?.(batches);
