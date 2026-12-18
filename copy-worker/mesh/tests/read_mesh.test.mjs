@@ -348,6 +348,72 @@ test('3MF: a reference a browser cannot parse is declined, so ThreeMFLoader read
   declines('rels-entity.3mf', fixtures.threeMfPackage(fixtures.ringsModel('', [{}]), { '_rels/.rels': rels }), reason);
 });
 
+/** A colour as ThreeMFLoader stores it: three's sRGB reading of #RRGGBB, in a Float32Array. */
+const linear = (hex) => new THREE.Color().setStyle(hex, THREE.SRGBColorSpace).toArray().map(Math.fround);
+
+test('3MF: colour groups: p1 only, p1 to p3, and the object\'s pid and pindex standing in, as ThreeMFLoader reads them', async () => {
+  const resources = '<m:colorgroup id="7"><m:color color="#FF0000"/><m:color color="#00FF00"/><m:color color="#0000FF80"/></m:colorgroup>'
+    + '<colorgroup id="8"/>'; // an empty group, closed in its own tag
+  const model = fixtures.ringsModel(resources, [
+    { props: (a, b, c, i) => ` pid="7" p1="${i % 3}"` }, // p1 only: every corner takes it
+    { props: (a, b, c) => ` pid="7" p1="${a % 3}" p2="${b % 3}" p3="${c % 3}"` }, // a colour per corner
+    // the object's pid, and its pindex for a missing p1; a missing p2 or p3 takes p1; an empty p3 is missing
+    { attrs: ' pid="7" pindex="2"', props: (a, b, c, i) => ['', ' p1="1"', ' p2="0"', ' p3="1"', ' p2="0" p3=""'][i % 5] },
+    { attrs: ' pid="7" pindex=""', props: (a, b, c, i) => (i % 2 ? ' p2="1"' : '') }, // no p1, and an empty pindex is none: NaN
+  ]);
+  const meshes = meshesOf(await streamsAsThree('colours.3mf', fixtures.threeMfPackage(model)));
+  assert.equal(meshes.length, 4);
+  for (const m of meshes) assert.deepEqual([m.material.type, m.material.vertexColors, m.geometry.index], ['MeshPhongMaterial', true, null]);
+  assert.deepEqual(Array.from(meshes[0].geometry.attributes.color.array.slice(0, 9)), [...linear('#FF0000'), ...linear('#FF0000'), ...linear('#FF0000')]);
+  assert.deepEqual(Array.from(meshes[2].geometry.attributes.color.array.slice(0, 3)), linear('#0000FF'), 'pindex 2, alpha dropped');
+  assert.ok(Number.isNaN(meshes[3].geometry.attributes.color.array[0]));
+  assert.notEqual(meshes[0].material, meshes[1].material, 'a new material for every mesh');
+});
+
+test('3MF: colour groups: an index missing, out of range or not a number reads NaN, as in ThreeMFLoader; a colour three cannot parse keeps the one before', async () => {
+  const resources = '<colorgroup id="7"><color color="#336699"/><color color="nonsense"/><color color="#F00"/><color color="red"/><color color="#00FF00AA"/></colorgroup>';
+  // a p1 that parses to NaN ('x') stays NaN; a missing one (null) takes the pindex
+  const p1 = ['99', 'x', '-1', '4', '1e0', ' 2', '0x1', '3', null];
+  const model = fixtures.ringsModel(resources, [
+    { attrs: ' pindex="1"', props: (a, b, c, i) => `${p1[i % 9] === null ? '' : ` p1="${p1[i % 9]}"`} pid="7" p2="${i % 6}"` },
+    { attrs: ' pid="7" pindex="0x1"' }, // (pindex * 3) reads '0x1' as 1
+    { attrs: ' pid="7" pindex=" 2"' },
+    { attrs: ' pid="7" pindex="1.5"' }, // colors[4.5]: undefined, so NaN
+    { attrs: ' pid="7" pindex="-0"' },
+  ]);
+  await streamsAsThree('colour-edges.3mf', fixtures.threeMfPackage(model));
+});
+
+test('3MF: groups in the order ThreeMFLoader makes them: array-index pids ascending, then the rest as first named', async () => {
+  const hex = { 10: '#FF0000', 2: '#00FF00', b: '#0000FF', a: '#FFFF00', '01': '#00FFFF' };
+  const resources = ['10', '2', 'b', 'a', '01'].map((id) => `<colorgroup id="${id}"><color color="${hex[id]}"/></colorgroup>`).join('');
+  const names = ['b', '10', 'default', 'a', '2', '01', 'nothing'];
+  const model = fixtures.ringsModel(resources, [{ props: (a, b, c, i) => (names[i % 7] === 'default' ? '' : ` pid="${names[i % 7]}" p1="0"`) }]);
+  const meshes = meshesOf(await streamsAsThree('order.3mf', fixtures.threeMfPackage(model)));
+  // '2' and '10' first (ascending), then 'b', 'default', 'a', '01' as the triangles first name them; 'nothing' makes no mesh
+  assert.deepEqual(meshes.map((m) => (m.geometry.attributes.color ? Array.from(m.geometry.attributes.color.array.slice(0, 3)) : m.material.name)),
+    [linear(hex[2]), linear(hex[10]), linear(hex.b), '__DEFAULT', linear(hex.a), linear(hex['01'])]);
+});
+
+test('3MF: a later resource group with the same id replaces the earlier; a group outside <resources> is not one', async () => {
+  const resources = '<colorgroup id="7"><color color="#FF0000"/></colorgroup><colorgroup id="7"><color color="#0000FF"/></colorgroup>';
+  const model = fixtures.ringsModel(resources, [{ props: () => ' pid="7" p1="0"' }, { props: () => ' pid="9" p1="0"' }, {}])
+    .replace('</resources>', '</resources><colorgroup id="9"><color color="#00FF00"/></colorgroup>');
+  const meshes = meshesOf(await streamsAsThree('duplicate.3mf', fixtures.threeMfPackage(model)));
+  assert.deepEqual(Array.from(meshes[0].geometry.attributes.color.array.slice(0, 3)), linear('#0000FF'));
+  assert.equal(meshes.length, 2, 'pid 9 names no resource: no mesh');
+});
+
+test('3MF: declined, so read by ThreeMFLoader as before: a colour with no color, a group inside a group, a group named like a built-in', async () => {
+  const ring = (resources) => fixtures.threeMfPackage(fixtures.ringsModel(resources, [{ props: () => ' pid="7" p1="0"' }]));
+  const noColour = declines('no-colour.3mf', ring('<colorgroup id="7"><color color="#FF0000"/><color/></colorgroup>'), 'a colour with no color attribute');
+  assert.throws(() => withLocalNames(() => new ThreeMFLoader().parse(bytes(noColour))), 'ThreeMFLoader throws on it');
+  await assert.rejects(readMesh(noColour, '3mf'));
+  const nested = declines('nested.3mf', ring('<colorgroup id="7"><color color="#FF0000"/><colorgroup id="8"><color color="#00FF00"/></colorgroup></colorgroup>'), 'a resource group inside another');
+  assert.ok((await readMesh(nested, '3mf')).root, 'ThreeMFLoader reads it');
+  declines('builtin-group.3mf', ring('<colorgroup id="constructor"><color color="#FF0000"/></colorgroup><colorgroup id="7"><color color="#FF0000"/></colorgroup>'), 'a resource name that is also a built-in property name');
+});
+
 test('DAE: a texture next to the file (here a .tga) fails to load, as in the browser, and the file still reads', async () => {
   const r = await readMesh(files['o.dae'], 'dae');
   const maps = [];

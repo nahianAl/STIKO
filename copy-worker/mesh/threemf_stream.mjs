@@ -114,8 +114,8 @@ export function decodeReferences(value) {
 /**
  * XML markup, tag by tag. feed(text) reads every complete piece of markup in text, and returns the index of
  * the first one that runs past its end (to carry into the next chunk) or text.length. For each start or end
- * tag it calls onTag(name, close), with name stripped of its prefix; the tag's attributes are then in keys /
- * values (count of them). Comments, CDATA sections and processing instructions are skipped; declarations
+ * tag it calls onTag(name, close, empty), with name stripped of its prefix, and empty true for a tag that
+ * closes itself (<x/>, which has no end tag); the tag's attributes are then in keys / values (count of them). Comments, CDATA sections and processing instructions are skipped; declarations
  * (<!DOCTYPE ...>) are skipped and counted. Attribute values are as a browser's XML parser hands them
  * over (see the top); a value with a reference it would reject is counted in malformed, and kept as written.
  */
@@ -162,7 +162,7 @@ class TagScanner {
     let name = text.slice(start, i);
     const colon = name.indexOf(':');
     if (colon >= 0) name = name.slice(colon + 1);
-    this.onTag(name, close);
+    this.onTag(name, close, !close && text.charCodeAt(end - 1) === SLASH);
     return end;
   }
 
@@ -217,6 +217,20 @@ export function read3mf(path) {
   let verts = null, tris = null, flags = null, props = null, tpids = null;
   const seen = { model: 0, resources: 0, build: 0 };
 
+  // The resource groups, by id as ThreeMFLoader keys them (getAttribute's null as 'null'): a later group with
+  // the same id replaces the earlier one, as the loader's plain-object assignment does. Only groups inside
+  // <resources> count (parseResourcesNode). `group` is the one whose children are being read.
+  const resources = { colorgroup: new Map() };
+  let inResources = false;
+  let group = null;
+  const openGroup = (kind, record, empty) => {
+    const id = String(tags.get('id') ?? null);
+    if (id in Object.prototype) unsupported.add('a resource name that is also a built-in property name');
+    if (group) unsupported.add('a resource group inside another');
+    resources[kind].set(id, record);
+    if (!empty) group = { kind, record };
+  };
+
   // Each distinct pid string, triangles' and objects', once: a triangle keeps its place here.
   const pids = [];
   const pidPlace = new Map();
@@ -236,7 +250,7 @@ export function read3mf(path) {
     return k;
   };
 
-  const tags = new TagScanner((name, close) => {
+  const tags = new TagScanner((name, close, empty) => {
     if (close) {
       if (name === 'mesh' && cur && verts) {
         const raw = tris.done();
@@ -253,6 +267,8 @@ export function read3mf(path) {
         verts = tris = flags = props = tpids = null;
       } else if (name === 'object') cur = null;
       else if (name === 'build') inBuild = false;
+      else if (name === 'resources') inResources = false;
+      else if (name === group?.kind) group = null;
       return;
     }
     switch (name) {
@@ -314,8 +330,22 @@ export function read3mf(path) {
         }
         break;
       case 'model': seen.model++; break;
-      case 'resources': seen.resources++; break;
-      case 'basematerials': case 'colorgroup': case 'texture2dgroup': case 'texture2d': case 'pbmetallicdisplayproperties':
+      case 'resources': seen.resources++; inResources = !empty; break;
+      // parseColorGroupNode: one Color for the group, set from each colour's first 7 characters (#RRGGBB: the
+      // alpha is dropped); a colour three cannot parse leaves it as it was.
+      case 'colorgroup':
+        if (inResources) openGroup(name, { colors: new Grow(Float32Array), color: new THREE.Color() }, empty);
+        break;
+      case 'color': {
+        if (group?.kind !== 'colorgroup') break;
+        const color = tags.get('color');
+        if (color === undefined) { unsupported.add('a colour with no color attribute'); break; } // the loader throws
+        const { record } = group;
+        record.color.setStyle(color.substring(0, 7), THREE.SRGBColorSpace);
+        record.colors.push3(record.color.r, record.color.g, record.color.b);
+        break;
+      }
+      case 'basematerials': case 'texture2dgroup': case 'texture2d': case 'pbmetallicdisplayproperties':
         unsupported.add(name); break;
     }
   });
@@ -370,5 +400,6 @@ export function read3mf(path) {
   for (const o of objects.values()) if (!o.mesh && !o.hasComponents) unsupported.add('an object with no mesh and no components');
   if (unsupported.size) return { root: null, unsupported: [...unsupported] };
 
-  return { root: buildScene({ objects, build, pids }), unsupported: [] };
+  for (const record of resources.colorgroup.values()) record.colors = record.colors.done();
+  return { root: buildScene({ objects, build, pids, resources }), unsupported: [] };
 }

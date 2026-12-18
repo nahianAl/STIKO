@@ -7,7 +7,7 @@ import { THREE } from './three_env.mjs';
 import { objectKeyOrder } from './object_keys.mjs';
 
 /**
- * The scene from read3mf's model, { objects, build, pids }:
+ * The scene from read3mf's model, { objects, build, pids, resources }:
  * - objects: Map id → { id, name, pid (its place in pids, or -1), pindex (the attribute's text, or
  *   undefined), mesh, components, hasComponents }. A mesh is { vertices (Float32Array), triangles (v1 v2 v3
  *   of each: Uint32Array, or Float64Array when one is not a uint32), flags, props, pids }: flags (Uint8Array,
@@ -15,14 +15,16 @@ import { objectKeyOrder } from './object_keys.mjs';
  *   props (Float64Array or null) holds their parseInt values, three a triangle; pids (Int32Array or null)
  *   holds each triangle's pid as its place in pids plus 1, or 0 where it has none;
  * - build: the build items, { objectId, transform (a Matrix4, or null) };
- * - pids: each distinct pid string, once.
+ * - pids: each distinct pid string, once;
+ * - resources: Maps by id. colorgroup → { colors (Float32Array, r g b of each) }.
  */
 export function buildScene(model) {
-  const { objects, build, pids } = model;
+  const { objects, build, pids, resources } = model;
   // analyzeObject: a triangle's resource is its pid, else its object's, else 'default'. Here that is a
   // place in pids; 'default' is the place of a pid that spells it, or else one past the end.
   const named = pids.indexOf('default');
   const ctx = {
+    resources,
     defaultKey: named >= 0 ? named : pids.length,
     keyName: (k) => (k < pids.length ? pids[k] : 'default'),
     slotOf: new Int32Array(pids.length + 1).fill(-1), // a resource's group in the object being built
@@ -66,21 +68,99 @@ function objectMeshes(ctx, o) {
   const { triangles, pids } = o.mesh;
   const count = triangles.length / 3;
   const own = o.pid >= 0 ? o.pid : ctx.defaultKey;
+  const keyOf = (t) => (pids && pids[t] ? pids[t] - 1 : own);
   const { slotOf } = ctx;
   const keys = []; // each group's resource, as a place in pids, in the order the triangles first name them
+  const sizes = [];
   for (let t = 0; t < count; t++) {
-    const k = pids && pids[t] ? pids[t] - 1 : own;
-    if (slotOf[k] < 0) slotOf[k] = keys.push(k) - 1;
+    const k = keyOf(t);
+    if (slotOf[k] < 0) {
+      slotOf[k] = keys.push(k) - 1;
+      sizes.push(0);
+    }
+    sizes[slotOf[k]]++;
   }
+  // Each group's triangles side by side, in file order: a stable counting sort by group.
+  const starts = [];
+  for (let s = 0, at = 0; s < keys.length; s++) {
+    starts.push(at);
+    at += sizes[s];
+  }
+  const next = starts.slice();
+  const order = new Uint32Array(count);
+  for (let t = 0; t < count; t++) order[next[slotOf[keyOf(t)]]++] = t;
   for (const k of keys) slotOf[k] = -1;
+
+  const { colorgroup } = ctx.resources;
+  const slotByName = new Map(keys.map((k, s) => [ctx.keyName(k), s]));
   const meshes = [];
-  for (const name of objectKeyOrder(keys.map(ctx.keyName))) {
+  for (const name of objectKeyOrder([...slotByName.keys()])) {
+    const s = slotByName.get(name);
+    const list = order.subarray(starts[s], starts[s] + sizes[s]);
     // getResourceType's order: texture2dgroup, basematerials, colorgroup, then 'default'. Any other
     // resource: the loader logs "Unsupported resource type." and makes no mesh.
-    if (name === 'default') meshes.push(defaultMesh(o));
+    if (colorgroup.has(name)) meshes.push(colourMesh(o, colorgroup.get(name), list));
+    else if (name === 'default') meshes.push(defaultMesh(o));
   }
   if (o.name) for (const mesh of meshes) mesh.name = o.name;
   return meshes;
+}
+
+/**
+ * The corner positions of the listed triangles, as buildVertexColorMesh, buildTexturedMesh and
+ * buildBasematerialsMeshes push vertices[(v * 3) + k]: an index past the end reads as NaN, as the loader's
+ * undefined becomes NaN in its Float32BufferAttribute.
+ */
+function positionsOf(o, list) {
+  const { vertices, triangles } = o.mesh;
+  const attribute = new THREE.Float32BufferAttribute(list.length * 9, 3); // given a length: nothing copied
+  const out = attribute.array;
+  let j = 0;
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i] * 3;
+    for (let c = 0; c < 3; c++) {
+      const v = triangles[t + c];
+      out[j++] = vertices[(v * 3) + 0];
+      out[j++] = vertices[(v * 3) + 1];
+      out[j++] = vertices[(v * 3) + 2];
+    }
+  }
+  return attribute;
+}
+
+/**
+ * buildVertexColorMesh: corner colours from p1, else the object's pindex; p2 and p3, else that p1. The
+ * loader multiplies the pindex text by 3 (so '0x1' is 1 and a missing one NaN), and reads colors[(p * 3) + k]
+ * from a Float32Array: an index that is not a whole number in range reads undefined, which is NaN here as in
+ * its Float32BufferAttribute. A new material for every mesh.
+ */
+function colourMesh(o, group, list) {
+  const { flags, props } = o.mesh;
+  const { colors } = group;
+  const pindex = Number(o.pindex); // what (pindex * 3) makes of the text, or of undefined
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', positionsOf(o, list));
+  const attribute = new THREE.Float32BufferAttribute(list.length * 9, 3);
+  const out = attribute.array;
+  let j = 0;
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    const has = flags ? flags[t] : 0;
+    const p1 = has & 1 ? props[3 * t] : pindex;
+    const p2 = has & 2 ? props[3 * t + 1] : p1;
+    const p3 = has & 4 ? props[3 * t + 2] : p1;
+    out[j++] = colors[(p1 * 3) + 0];
+    out[j++] = colors[(p1 * 3) + 1];
+    out[j++] = colors[(p1 * 3) + 2];
+    out[j++] = colors[(p2 * 3) + 0];
+    out[j++] = colors[(p2 * 3) + 1];
+    out[j++] = colors[(p2 * 3) + 2];
+    out[j++] = colors[(p3 * 3) + 0];
+    out[j++] = colors[(p3 * 3) + 1];
+    out[j++] = colors[(p3 * 3) + 2];
+  }
+  g.setAttribute('color', attribute);
+  return new THREE.Mesh(g, new THREE.MeshPhongMaterial({ vertexColors: true, flatShading: true }));
 }
 
 /** buildDefaultMesh: ALL the object's triangles, indexed, whichever group asked for it. */
