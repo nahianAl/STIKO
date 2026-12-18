@@ -21,7 +21,7 @@ import { EXTMeshoptCompression } from '@gltf-transform/extensions';
 import { flatten, join, prune, reorder, weld } from '@gltf-transform/functions';
 import { MeshoptEncoder } from 'meshoptimizer';
 import { THREE, imageBytes } from './three_env.mjs';
-import { fastDedup, unshareAccessors, unshareMeshes } from './fastDedup.ts';
+import { fastDedup, unshareAccessors, unshareMeshes } from '../../lib/model/fastDedup.ts';
 import { EDGE_MAX_TRIANGLES } from '../../lib/model/buildEdges.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../lib/model/upAxis.ts';
 import {
@@ -527,12 +527,15 @@ export async function sceneToCopy(root, { of, zUp = false, defaultMaterial = fal
   doc.getRoot().setDefaultScene(scene);
 
   if (mode === 'merged') {
+    // Accessors, meshes and skins only: a copy's materials and images are its own records (lib/model/meshCopy.ts),
+    // which dedup cannot see, so they are never merged.
+    const dedupTypes = [PropertyType.MESH, PropertyType.SKIN];
     await doc.transform(
-      fastDedup(),
+      fastDedup(dedupTypes),
       // cleanup: false on flatten and join: their own prune drops every empty node, extras or not, and
       // lights and light targets are empty nodes with extras. The prune below keeps them.
       flatten({ cleanup: false }),
-      fastDedup(),
+      fastDedup(dedupTypes),
       unshareAccessors(),
       weld(),
       unshareMeshes(),

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Document } from '@gltf-transform/core';
 import { join } from '@gltf-transform/functions';
-import { unshareMeshes } from '../fastDedup.ts';
+import { unshareMeshes } from '../../../lib/model/fastDedup.ts';
 
 /** One triangle mesh drawn by `copies` nodes side by side, as dedup leaves every copy of one part. */
 function copiesOfOnePart(copies) {

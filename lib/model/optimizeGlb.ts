@@ -3,13 +3,13 @@ import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import {
   convertPrimitiveToLines,
   convertPrimitiveToTriangles,
-  dedup,
   flatten,
   join,
   joinPrimitives,
   prune,
   weld,
 } from '@gltf-transform/functions';
+import { fastDedup, unshareAccessors } from './fastDedup.ts';
 import { PART_MARKER } from './partTree.ts';
 
 /**
@@ -324,9 +324,10 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
     // Order is load-bearing: weld() must precede join(), or join() leaves a
     // KHR_mesh_primitive_restart state that weld() refuses outright.
     await doc.transform(
-      dedup(),
+      fastDedup(),
       flatten(),
-      dedup(),
+      fastDedup(),
+      unshareAccessors(),
       weld(),
       join({ keepNamed: false }),
       prune({ keepLeaves: false })
@@ -334,7 +335,8 @@ export async function optimizeGlb(input: ArrayBuffer): Promise<OptimizeResult> {
   } else {
     // SEGMENTED MODE — the file named its objects, so those names are the parts.
     await doc.transform(
-      dedup(),                      // merge identical accessors / materials / textures
+      fastDedup(),                  // merge identical accessors / materials / textures
+      unshareAccessors(),           // keeps weld() linear (lib/model/fastDedup.ts)
       weld(),                       // index and merge co-located vertices
       prune({ keepLeaves: true })   // keepLeaves so an emptied part node is not pruned away
     );

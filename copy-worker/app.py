@@ -57,6 +57,8 @@ copy_image = (
     .add_local_file(REPO / 'lib' / 'model' / 'buildEdges.ts', f'{APP_DIR}/lib/model/buildEdges.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'upAxis.ts', f'{APP_DIR}/lib/model/upAxis.ts')
     .add_local_file(REPO / 'lib' / 'model' / 'creaseEdges.ts', f'{APP_DIR}/lib/model/creaseEdges.ts')  # the gate's edges
+    # The linear dedup (the mesh and GLB routes).
+    .add_local_file(REPO / 'lib' / 'model' / 'fastDedup.ts', f'{APP_DIR}/lib/model/fastDedup.ts')
     # The mesh route, without its tests, generators or local node_modules (the image installs its own).
     .add_local_dir(HERE / 'mesh', f'{WORK}/mesh',
                    ignore=lambda p: bool(p.parts) and p.parts[0] in ('tests', 'gen', 'node_modules'))
