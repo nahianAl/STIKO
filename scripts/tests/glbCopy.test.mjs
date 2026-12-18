@@ -9,8 +9,8 @@ import { optimizeGlb } from '../../lib/model/optimizeGlb.ts';
 import { PART_MARKER } from '../../lib/model/partTree.ts';
 import { OPTIMIZE_FIXTURES } from './helpers/optimizeGlbFixtures.mjs';
 
-test('the part line starts at 10,000 and the note is the spec\'s', () => {
-  assert.equal(PARTS_LINE, 10_000);
+test('the part line is 40,000 and the note is the spec\'s', () => {
+  assert.equal(PARTS_LINE, 40_000);
   assert.equal(STIKO_PARTS, 'stikoParts');
   assert.equal(TOO_MANY_PARTS_NOTE, 'This model has too many parts to list them here.');
 });

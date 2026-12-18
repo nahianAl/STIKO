@@ -215,6 +215,25 @@ Those lines check the writer and the copy's restore, not the reader against thre
 say `"reference":"three"`. A stand-in for any other reason fails its line (`"failed":["reference"]`, with
 the error's class in `"fallback"`): the reader would only be compared with itself.
 
+## The part line
+
+`PARTS_LINE` in `lib/model/glbCopy.ts` is the most parts a GLB or glTF copy keeps. A file with more gets a
+copy joined across parts, as a file without names does, and its Parts panel shows one line, "This model
+has too many parts to list them here." The line is the largest part count whose copy the viewer drew at 30
+frames a second or more while orbiting and answered a click in under 150 ms. Measured 2026-12-18 on this laptop
+(16 GB, Apple GPU), in Chrome on a production build, with the 2026-12-13 bench method
+(`~/Desktop/stiko-large-samples/runner/bench.mjs`, which mounts the real viewer on a temporary page), on
+copies of `make_big.mjs glb-many <parts>` made with `build_gltf.mjs --parts-line 1000000` (every part kept):
+
+| Parts | Copy (MiB) | Opened in (s) | Orbit (fps) | Click (ms) |
+|---|---|---|---|---|
+| 5,000 | 9.0 | 0.8 | 59.7 | 0 |
+| 10,000 | 18.1 | 1.1 | 59.8 | 0 |
+| 20,000 | 36.4 | 1.4 | 59.7 | 0 |
+| 40,000 | 72.9 | 2.6 | 58.2 | 0 |
+
+So `PARTS_LINE` is 40,000. Measure again after changing how the viewer draws or picks parts.
+
 ## Secret and deploy
 
 - **Modal secret `stiko-copy-worker`.**

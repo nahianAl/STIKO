@@ -9,9 +9,9 @@
 /**
  * The most parts a copy keeps. A file with more is copied as a file without parts (optimizeGlb's unsegmented
  * steps: one draw call per material), and its Parts panel shows TOO_MANY_PARTS_NOTE instead of a list.
- * 10,000 to start; set by measuring the viewer (copy-worker/README.md, "The part line").
+ * 40,000 (measured 2026-12-18); set by measuring the viewer (copy-worker/README.md, "The part line").
  */
-export const PARTS_LINE = 10_000;
+export const PARTS_LINE = 40_000;
 
 /** The scene extras key. */
 export const STIKO_PARTS = 'stikoParts';
