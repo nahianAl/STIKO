@@ -2,45 +2,48 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   BROWSER_FALLBACK_MAX_BYTES, COPY_CLAIM_STALE_MS, COPY_MAX_ATTEMPTS, COPY_POLL_INTERVAL_MS, COPY_WAIT_LIMIT_MS, LARGE_COPY_WAIT_LIMIT_MS,
-  MESH_COPY_FORMATS, SERVER_COPY_FORMAT_ORDER,
+  GLTF_COPY_FORMATS, MESH_COPY_FORMATS, SERVER_COPY_FORMAT_ORDER,
   copyCapLikePattern, copyClaimDecision, copyClaimId, copyExpected, copyFamilyOf, copyMonthlyCap, copyPollStep,
   isCopyClaimId, isServerCopyFilename, noCopyOutcome, parseServerCopyFormats, serverCopyEnabled, serverCopyFormatOf,
-  serverCopyKey, skipsBrowser, wantsServerCopy,
+  serverCopyKey, serverMakesCopy, skipsBrowser, wantsServerCopy,
 } from '../../lib/serverCopy.ts';
 
 const MIB = 1024 * 1024;
 const NOW = new Date('2026-12-13T10:00:00.000Z');
 const ago = (ms) => new Date(NOW.getTime() - ms);
 
-test('the formats are STEP, IGES, BREP and the eight mesh formats, by extension', () => {
+test('the formats are STEP, IGES, BREP, the eight mesh formats, GLB and glTF, by extension', () => {
   for (const [name, format] of [
     ['a.STEP', 'step'], ['a.stp', 'step'], ['b.igs', 'iges'], ['b.IGES', 'iges'], ['c.brep', 'brep'],
     ['m.obj', 'obj'], ['m.FBX', 'fbx'], ['m.3mf', '3mf'], ['m.stl', 'stl'], ['m.ply', 'ply'],
     ['m.dae', 'dae'], ['m.3DS', '3ds'], ['m.3dm', '3dm'],
-    ['d.glb', null], ['d.gltf', null], ['e.sldprt', null], ['x.constructor', null], ['noext', null], ['.obj', null],
+    ['d.glb', 'glb'], ['d.GLB', 'glb'], ['d.gltf', 'gltf'], ['e.sldprt', null], ['x.constructor', null], ['noext', null], ['.obj', null],
+    ['.glb', null], ['d.glb.zip', null],
   ]) {
     assert.equal(serverCopyFormatOf(name), format, name);
     assert.equal(isServerCopyFilename(name), format !== null, name);
   }
   assert.deepEqual([...MESH_COPY_FORMATS], ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm']);
-  assert.deepEqual([...SERVER_COPY_FORMAT_ORDER], ['step', 'iges', 'brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm']);
+  assert.deepEqual([...GLTF_COPY_FORMATS], ['glb', 'gltf']);
+  assert.deepEqual([...SERVER_COPY_FORMAT_ORDER], ['step', 'iges', 'brep', 'obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds', '3dm', 'glb', 'gltf']);
 });
 
-test('families: STEP, IGES and BREP are cad; the eight are mesh', () => {
+test('families: STEP, IGES and BREP are cad; the eight are mesh; GLB and glTF are gltf', () => {
   for (const f of ['step', 'iges', 'brep']) assert.equal(copyFamilyOf(f), 'cad', f);
   for (const f of MESH_COPY_FORMATS) assert.equal(copyFamilyOf(f), 'mesh', f);
+  for (const f of GLTF_COPY_FORMATS) assert.equal(copyFamilyOf(f), 'gltf', f);
 });
 
-test('a cad file wants a copy at every size; a mesh file only over 100 MiB', () => {
+test('a cad file wants a copy at every size; a mesh, GLB or glTF file only over 100 MiB', () => {
   for (const name of ['a.step', 'b.igs', 'c.brep']) {
     assert.equal(wantsServerCopy(name, 1), true, name);
     assert.equal(wantsServerCopy(name, 300 * MIB), true, name);
   }
-  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds', 'm.3dm']) {
+  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds', 'm.3dm', 'd.glb', 'd.gltf']) {
     assert.equal(wantsServerCopy(name, 100 * MIB), false, name);
     assert.equal(wantsServerCopy(name, 100 * MIB + 1), true, name);
   }
-  for (const name of ['d.glb', 'e.sldprt', 'f.pdf']) assert.equal(wantsServerCopy(name, 300 * MIB), false, name);
+  for (const name of ['e.sldprt', 'f.pdf']) assert.equal(wantsServerCopy(name, 300 * MIB), false, name);
 });
 
 test('no copy coming: cad files fail; mesh files open in the browser unless their copy failed for good', () => {
@@ -73,7 +76,7 @@ test('a mesh file with no copy coming opens in the browser up to the ceiling, an
     'not ok, failed status': [false, { conversionStatus: 'failed', convertedStorageKey: null }],
     'no answer': [false, null],
   };
-  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds']) {
+  for (const name of ['m.obj', 'm.fbx', 'm.3mf', 'm.stl', 'm.ply', 'm.dae', 'm.3ds', 'd.glb', 'd.gltf']) {
     for (const [label, [ok, body]] of Object.entries(answers)) {
       assert.equal(noCopyOutcome(name, at, ok, body), 'browser', `${name} at the ceiling, ${label}`);
       assert.equal(noCopyOutcome(name, at + 1, ok, body), 'failed', `${name} one byte over, ${label}`);
@@ -90,12 +93,15 @@ test('copies switched off (503 disabled) opens a mesh file in the browser at any
   }
   // The spec's named case: the 217 MiB Rhino file in production, its format switched off.
   assert.equal(noCopyOutcome('r.3dm', 217 * MIB, false, disabled), 'browser');
+  // A big GLB from before the 100 MB limit opens as it did before copies, while glb is switched off.
+  assert.equal(noCopyOutcome('d.glb', 300 * MIB, false, disabled), 'browser');
 });
 
 test('a mesh file whose copy failed for good fails at any size', () => {
   const failed = { conversionStatus: 'failed', convertedStorageKey: null };
   for (const size of [1, 100 * MIB + 1, BROWSER_FALLBACK_MAX_BYTES, BROWSER_FALLBACK_MAX_BYTES + 1, 520 * MIB]) {
     assert.equal(noCopyOutcome('m.obj', size, true, failed), 'failed', String(size));
+    assert.equal(noCopyOutcome('d.glb', size, true, failed), 'failed', String(size));
   }
 });
 
@@ -122,11 +128,13 @@ test('the switch is a lenient list of the canonical names; unset or empty is off
   assert.deepEqual(parseServerCopyFormats(' STEP ; brep | step '), ['step', 'brep']);
   assert.deepEqual(parseServerCopyFormats('stp,igs,catpart'), []);
   assert.deepEqual(parseServerCopyFormats('obj, FBX;3mf|stl ply dae 3ds'), ['obj', 'fbx', '3mf', 'stl', 'ply', 'dae', '3ds']);
-  assert.deepEqual(parseServerCopyFormats('glb,gltf,rhino'), []);
+  assert.deepEqual(parseServerCopyFormats('glb,GLTF,rhino'), ['glb', 'gltf']);
   assert.equal(serverCopyEnabled('x.stp', 'step'), true);
   assert.equal(serverCopyEnabled('x.igs', 'step'), false);
   assert.equal(serverCopyEnabled('x.step', undefined), false);
   assert.equal(serverCopyEnabled('x.glb', 'step,iges,brep'), false);
+  assert.equal(serverCopyEnabled('x.glb', 'step,glb'), true);
+  assert.equal(serverCopyEnabled('x.gltf', 'step,glb'), false);
 });
 
 test('the switch ignores 3dm: the worker refuses Rhino, so a slip must not start copies or raise the Rhino limit', () => {
@@ -207,10 +215,10 @@ test('a STEP, IGES or BREP file over 100 MB with no copy skips the browser, whet
       assert.equal(skipsBrowser(name, 100 * MIB, null), false, name);
       assert.equal(skipsBrowser(name, 300 * MIB, 'k.glb'), false, name);
     }
-    for (const name of ['d.glb', 'f.pdf', 'g.sldprt']) {
+    for (const name of ['f.pdf', 'g.sldprt']) {
       assert.equal(skipsBrowser(name, 300 * MIB, null), false, name);
     }
-    for (const name of ['e.obj', 'e.stl', 'e.3mf', 'e.3dm']) {
+    for (const name of ['e.obj', 'e.stl', 'e.3mf', 'e.3dm', 'e.glb', 'e.gltf']) {
       assert.equal(skipsBrowser(name, 100 * MIB + 1, null), true, name);
       assert.equal(skipsBrowser(name, 100 * MIB, null), false, name);
       assert.equal(skipsBrowser(name, 300 * MIB, 'k.glb'), false, name);
@@ -234,4 +242,17 @@ test('a file that skipped the browser waits 15 minutes before "still preparing"'
   assert.equal(copyPollStep('completed', 'k.glb', false, t, t + 1, L), 'swap');
   assert.equal(copyPollStep('failed', null, false, t, t + 1, L), 'show-failed');
   assert.equal(copyPollStep(null, null, false, t, t + 1, L), 'show-failed');
+});
+
+test('the server makes the copy only of a file that wants one, its format switched on', () => {
+  const on = 'step,iges,brep,obj,glb,gltf';
+  for (const name of ['d.glb', 'd.gltf', 'm.obj']) {
+    assert.equal(serverMakesCopy(name, 100 * MIB, on), false, `${name} at 100 MiB keeps the browser's own copy`);
+    assert.equal(serverMakesCopy(name, 100 * MIB + 1, on), true, `${name} over 100 MiB`);
+    assert.equal(serverMakesCopy(name, 300 * MIB, 'step'), false, `${name} switched off`);
+  }
+  assert.equal(serverMakesCopy('a.step', 1, on), true, 'a STEP file at any size');
+  assert.equal(serverMakesCopy('a.step', 1, 'glb'), false);
+  assert.equal(serverMakesCopy('f.pdf', 300 * MIB, on), false);
+  assert.equal(serverMakesCopy('d.glb', 300 * MIB, undefined), false);
 });
