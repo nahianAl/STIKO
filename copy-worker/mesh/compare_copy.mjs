@@ -1,5 +1,8 @@
 // The fidelity gate's check of one mesh copy against its original (spec "Fidelity gate"; plan Task 10).
 //   node --max-old-space-size=28672 copy-worker/mesh/compare_copy.mjs <format> <original> <copy.glb> [--stream]
+//   node --max-old-space-size=28672 copy-worker/mesh/compare_copy.mjs <glb|gltf> <original> <copy.glb> [--parts-line N]
+// A GLB or glTF copy (copy-worker/gltf/) is checked by compareGltfCopy, below; everything from here to it is
+// about the mesh formats' copies.
 // (copy_core.COMPARE_HEAP_MB: the heap the worker gives it)
 // The original is read by three's OWN loader, as a browser reads it, with the viewer's own steps (PLY
 // normals, 3MF upright; STL and PLY drawn with one shared material). The copy is opened as the viewer
@@ -59,6 +62,8 @@ import { ColladaLoader } from 'three/examples/jsm/loaders/ColladaLoader.js';
 import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js';
 import { TDSLoader } from 'three/examples/jsm/loaders/TDSLoader.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { readMesh } from './read_mesh.mjs';
 import { MODEL_PART } from './threemf_stream.mjs';
 import { ZipFormatError, zipEntrySizes } from './zip_directory.mjs';
@@ -69,6 +74,8 @@ import { meshCopyGeometry, meshCopyInfo } from '../../lib/model/meshCopy.ts';
 import { EDGE_MAX_TRIANGLES, collectEdgeSourcesForObject } from '../../lib/model/buildEdges.ts';
 import { CREASE_THRESHOLD_DEG, extractCreaseEdges } from '../../lib/model/creaseEdges.ts';
 import { Z_UP_TO_Y_UP_X_ROTATION } from '../../lib/model/upAxis.ts';
+import { PARTS_LINE, droppedPartsOf } from '../../lib/model/glbCopy.ts';
+import { PART_MARKER } from '../../lib/model/partTree.ts';
 
 const MIB = 2 ** 20;
 
@@ -562,6 +569,118 @@ export async function compareCopy(format, reference, gltf, { maxExactTriangles =
   return result;
 }
 
+// ---- GLB and glTF copies (copy-worker/gltf/build_gltf.mjs; spec 2026-12-18-large-glb-copies-design.md) ----
+
+const GLTF_FORMATS = new Set(['glb', 'gltf']);
+
+/**
+ * The original as the browser opens it: GLTFLoader with the meshopt decoder, without the copy plugin. A .gltf
+ * is read as text (its buffers and images are data: URIs, three_env.mjs reads those). { root, by: 'three' }.
+ */
+export async function referenceGltf(format, path) {
+  const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+  const bytes = readFileSync(path);
+  const data = format === 'gltf' ? bytes.toString('utf8') : bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+  const gltf = await new Promise((resolve, reject) => loader.parse(data, '', resolve, reject));
+  return { root: gltf.scene, by: 'three', fallback: null };
+}
+
+/**
+ * The parts optimizeGlb stamps (lib/model/optimizeGlb.ts), counted on three's reading of the original, where
+ * GLTFLoader keeps each node's own name in userData.name: every named node that draws something, itself or
+ * below it. Same-named siblings that draw are one part (optimizeGlb wraps them in one), and none under a parent
+ * of that same name (the parent is the part).
+ */
+export function expectedParts(root) {
+  const nameOf = (o) => (typeof o.userData?.name === 'string' ? o.userData.name : '');
+  const draws = (o) => drawableType(o) !== null || o.children.some(draws);
+  let parts = 0;
+  const visit = (parent) => {
+    const siblings = new Map();
+    for (const child of parent.children) {
+      const name = nameOf(child);
+      if (name && draws(child)) siblings.set(name, (siblings.get(name) ?? 0) + 1);
+    }
+    siblings.forEach((count, name) => {
+      if (count === 1 || nameOf(parent) !== name) parts++;
+    });
+    parent.children.forEach(visit);
+  };
+  visit(root);
+  return parts;
+}
+
+/** How many objects of the copy carry optimizeGlb's part marker. */
+function partMarkers(root) {
+  let n = 0;
+  root.traverse((o) => { if (o.userData?.[PART_MARKER] === true) n++; });
+  return n;
+}
+
+/**
+ * A GLB or glTF copy against its original. The copy is optimizeGlb's tidy-up, which welds, joins and flattens by
+ * design, so objects and crease edges are not compared; what is drawn is:
+ *   size       the original's drawn box has a size (every tolerance is a fraction of it)
+ *   copy size  the box of the vertices each side draws agrees within the tolerance; the box of every vertex
+ *              (what the viewer's <Center precise> centres on) within the tolerance plus centringAllowance
+ *              (allBoxOff against allBoxLimit): weld and join drop orphans, and the worker puts their box back
+ *              as float32 corners at their distance past the drawn part (keepCentringBox); every stored box is
+ *              its vertices' box
+ *   triangles  the same count
+ *   items      every triangle, segment and point one to one within 1e-6 × size, with its normals, UVs, colours
+ *              and material (names aside: dedup merges equal materials and textures whatever their names)
+ *   materials  the same distinct materials, names aside
+ *   parts      at or under the part line, one part marker per part the original has (2 or more), else none; over
+ *              it, no marker and the scene's stikoParts says dropped, with the original's count
+ *   rays       the 64 fixed rays hit both alike
+ */
+export async function compareGltfCopy(format, reference, gltf, { partsLine = PARTS_LINE } = {}) {
+  const a = reference.root;
+  const b = gltf.scene;
+  const original = vertexBoxes(a, true);
+  const copy = vertexBoxes(b, true);
+  const box = original.drawn;
+  const size = box.getSize(new THREE.Vector3()).length();
+  const tol = MERGED_TOLERANCE * size;
+  const ia = await drawnItems(a, { materialNames: false, mappedUvs: true });
+  const ib = await drawnItems(b, { materialNames: false, mappedUvs: true });
+  const expected = expectedParts(a);
+  const markers = partMarkers(b);
+  const dropped = droppedPartsOf(b.userData);
+  const allBoxOff = boxOff(original.all, copy.all);
+  const allBoxLimit = tol + centringAllowance(original.all, original.drawn);
+  const result = {
+    format,
+    reference: reference.by,
+    size: shown(size),
+    drawnBoxOff: shown(boxOff(original.drawn, copy.drawn)),
+    allBoxOff: shown(allBoxOff),
+    allBoxLimit: shown(allBoxLimit),
+    boundsOff: storedBoundsOff(b, tol),
+    triangles: [triangleCount(ia), triangleCount(ib)],
+    drawn: [ia.n, ib.n],
+    items: unmatchedItems(ia, ib, tol),
+    materials: [ia.kinds.length, ib.kinds.length],
+    parts: { expected, markers, dropped: dropped?.count ?? null, line: partsLine },
+  };
+  const partsOk = expected > partsLine
+    ? markers === 0 && dropped?.count === expected
+    : dropped === null && markers === (expected >= 2 ? expected : 0);
+  result.rays = rayMismatches(a, b, box, size, tol);
+  const checks = [
+    ['size', Number.isFinite(size) && size > 0],
+    ['copy size', near(boxOff(original.drawn, copy.drawn), 0, tol) && near(allBoxOff, 0, allBoxLimit) && result.boundsOff === 0],
+    ['triangles', result.triangles[0] === result.triangles[1]],
+    ['items', result.items.original === 0 && result.items.copy === 0],
+    ['materials', JSON.stringify(ia.kinds) === JSON.stringify(ib.kinds)],
+    ['parts', partsOk],
+    ['rays', result.rays.mismatches === 0],
+  ];
+  result.failed = checks.filter(([, pass]) => !pass).map(([name]) => name);
+  result.ok = result.failed.length === 0;
+  return result;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   for (const key of ['log', 'info', 'warn', 'error', 'debug']) console[key] = () => {};
   // As in build_mesh.mjs: an error nothing here catches would print its message and stack (which can hold
@@ -573,17 +692,21 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exit(2);
     });
   }
-  const [format, original, copy, flag] = process.argv.slice(2);
-  if (!format || !original || !copy) {
-    process.stderr.write('usage: compare_copy.mjs <format> <original> <copy.glb> [--stream]\n');
+  const [format, original, copy, flag, value] = process.argv.slice(2);
+  const gltfFormat = GLTF_FORMATS.has(format);
+  const flagOk = flag === undefined || (gltfFormat ? flag === '--parts-line' && /^\d+$/.test(value ?? '') : flag === '--stream');
+  if (!format || !original || !copy || !flagOk) {
+    process.stderr.write('usage: compare_copy.mjs <format> <original> <copy.glb> [--stream]; <glb|gltf> <original> <copy.glb> [--parts-line N]\n');
     process.exit(2);
   }
   try {
     const started = Date.now();
-    const reference = await referenceScene(format, original, { stream: flag === '--stream' });
+    const reference = gltfFormat ? await referenceGltf(format, original) : await referenceScene(format, original, { stream: flag === '--stream' });
     const bytes = readFileSync(copy);
     const gltf = await loadCopy(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength));
-    const result = await compareCopy(format, reference, gltf);
+    const result = gltfFormat
+      ? await compareGltfCopy(format, reference, gltf, flag ? { partsLine: Number(value) } : {})
+      : await compareCopy(format, reference, gltf);
     result.seconds = (Date.now() - started) / 1000;
     result.peakRssGiB = +(process.resourceUsage().maxRSS / 2 ** 20).toFixed(2);
     process.stdout.write(`${JSON.stringify(result)}\n`);

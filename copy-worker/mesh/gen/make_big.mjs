@@ -24,11 +24,19 @@
 //              size of the model XML (default 440, under V8's ~512 MiB string limit, so three's own loader
 //              reads it); the package is then over 100 MiB
 //   3ds        one object per tile, positions and UVs, three materials (colours); no normals
-//   node copy-worker/mesh/gen/make_big.mjs <kind> <out> [MiB, default 300]
+//   glb-parts  a GLB, one named node per tile (a part), positions, normals and UVs, three materials
+//              (colours); every tile has the same index and UV bytes, so the copy's dedup shares them
+//   glb-many   a GLB of [parts] named parts (default PARTS_LINE + 1000, lib/model/glbCopy.ts), each a small
+//              8 × 8-quad patch (128 triangles) placed by its node's translation: more parts than a copy keeps
+//   glb-textured  a GLB, one named tile per texture, each its own material with its own generated PNG
+//              (4096 × 4096 at 64 MiB and over, else 128 × 128): mostly images, so its copy is near its size
+//   gltf-big   glb-parts as a .gltf: one buffer, embedded as a base64 data: URI, [MiB] the size of the text
+//   node copy-worker/mesh/gen/make_big.mjs <kind> <out> [MiB, default 300; for glb-many the part count]
 // obj-exact and dae-exact have a fixed size; every other kind is written until it reaches [MiB].
 import { closeSync, openSync, statSync, writeSync } from 'node:fs';
 import { crc32, deflateSync } from 'node:zlib';
 import { Zip, ZipDeflate, ZipPassThrough, strToU8 } from 'fflate';
+import { PARTS_LINE } from '../../../lib/model/glbCopy.ts';
 
 const Q = 128; // quads per tile side
 const V = (Q + 1) * (Q + 1); // 16,641 vertices: under 3DS's 65,535 per object
@@ -288,11 +296,14 @@ const hash2 = (x, y) => {
   return (h ^ (h >>> 13)) >>> 0;
 };
 
-/** Earth colours by height band, and fine noise in the low bits: the noise keeps the PNG from shrinking. */
-function terrainTexture(size) {
+/**
+ * Earth colours by height band, and fine noise in the low bits: the noise keeps the PNG from shrinking. Each
+ * seed gives other noise, so two textures are never the same bytes (a GLB copy's dedup would merge them).
+ */
+function terrainTexture(size, seed = 0) {
   return png(size, size, (x, y, rgb) => {
     const band = Math.floor(4 + 4 * Math.sin(x / 97) * Math.cos(y / 131)) & 7;
-    const n = hash2(x, y);
+    const n = hash2(x, y + seed * size);
     rgb[0] = (90 + band * 18 + (n & 63)) & 255;
     rgb[1] = (70 + band * 14 + ((n >>> 8) & 63)) & 255;
     rgb[2] = (40 + band * 9 + ((n >>> 16) & 63)) & 255;
@@ -470,12 +481,164 @@ function daeExact(w) {
   w.write('</visual_scene></library_visual_scenes><scene><instance_visual_scene url="#s"/></scene></COLLADA>\n');
 }
 
+// ---- GLB and glTF (copy-worker/gltf/): one named node per part, each with one mesh of one primitive ----
+
+const TILE_BYTES = V * 32 + T * 12; // positions, normals and UVs (32 bytes a vertex), and the uint32 index
+const PATCH = 8; // quads per glb-many patch side
+const PATCH_V = (PATCH + 1) * (PATCH + 1);
+const PLAIN = COLORS.map((c, k) => ({
+  name: `material_${k}`,
+  pbrMetallicRoughness: { baseColorFactor: [...c.map((x) => x / 255), 1], metallicFactor: 0, roughnessFactor: 0.8 },
+}));
+
+/** glb-many's part i: an 8 × 8-quad patch about its own origin; its node puts it on a 200-wide grid. */
+function patch(i) {
+  const positions = new Float32Array(PATCH_V * 3);
+  const normals = new Float32Array(PATCH_V * 3);
+  for (let j = 0, v = 0; j <= PATCH; j++) {
+    for (let k = 0; k <= PATCH; k++, v++) {
+      positions.set([k, j, 0.25 * Math.sin((k + i) * 0.7) * Math.cos(j * 0.9)], v * 3);
+      normals.set([0, 0, 1], v * 3);
+    }
+  }
+  const index = new Uint32Array(PATCH * PATCH * 6);
+  for (let j = 0, q = 0; j < PATCH; j++) {
+    for (let k = 0; k < PATCH; k++, q += 6) {
+      const a = j * (PATCH + 1) + k;
+      index.set([a, a + 1, a + PATCH + 2, a, a + PATCH + 2, a + PATCH + 1], q);
+    }
+  }
+  return { positions, normals, index, translation: [(i % 200) * 10, Math.floor(i / 200) * 10, 0] };
+}
+
+/**
+ * Writes a GLB (or, with { gltf: true }, a .gltf whose one buffer is a base64 data: URI) in two passes over its
+ * parts: the JSON first, which needs every buffer view's length and every position's bounds, then the binary,
+ * part by part, so only one part is ever held. part(i) gives { positions, normals?, uvs?, index, translation? }
+ * (Float32Array, Uint32Array) and is called twice for each i. Part i is node `part_<i>` with mesh `part_<i>`,
+ * drawn with materials[materialOf(i)]. images: PNG bytes, held whole, one texture each, written first.
+ */
+function writeGltf(w, count, part, { materials, materialOf, images = [], gltf = false }) {
+  const json = {
+    asset: { version: '2.0', generator: 'Stiko fidelity gate (make_big.mjs)' },
+    scene: 0,
+    scenes: [{ nodes: Array.from({ length: count }, (_, i) => i) }],
+    nodes: [], meshes: [], materials, accessors: [], bufferViews: [],
+  };
+  let offset = 0;
+  const view = (byteLength, target) => {
+    json.bufferViews.push({ buffer: 0, byteOffset: offset, byteLength, ...(target ? { target } : {}) });
+    offset += byteLength;
+    return json.bufferViews.length - 1;
+  };
+  if (images.length) {
+    json.images = images.map((bytes) => ({ bufferView: view(bytes.length), mimeType: 'image/png' }));
+    json.textures = images.map((_, k) => ({ source: k }));
+  }
+  const padding = (4 - (offset % 4)) % 4; // accessors start on 4 bytes
+  offset += padding;
+  for (let i = 0; i < count; i++) {
+    const p = part(i);
+    const min = [Infinity, Infinity, Infinity];
+    const max = [-Infinity, -Infinity, -Infinity];
+    for (let k = 0; k < p.positions.length; k++) {
+      min[k % 3] = Math.min(min[k % 3], p.positions[k]);
+      max[k % 3] = Math.max(max[k % 3], p.positions[k]);
+    }
+    const n = p.positions.length / 3;
+    const accessor = (array, type, extra = {}) => {
+      json.accessors.push({ bufferView: view(array.byteLength, array instanceof Uint32Array ? 34963 : 34962),
+        componentType: array instanceof Uint32Array ? 5125 : 5126, count: array instanceof Uint32Array ? array.length : n, type, ...extra });
+      return json.accessors.length - 1;
+    };
+    const attributes = { POSITION: accessor(p.positions, 'VEC3', { min, max }) };
+    if (p.normals) attributes.NORMAL = accessor(p.normals, 'VEC3');
+    if (p.uvs) attributes.TEXCOORD_0 = accessor(p.uvs, 'VEC2');
+    const indices = accessor(p.index, 'SCALAR');
+    json.meshes.push({ name: `part_${i}`, primitives: [{ attributes, indices, material: materialOf(i) }] });
+    json.nodes.push({ name: `part_${i}`, mesh: i, ...(p.translation ? { translation: p.translation } : {}) });
+  }
+  const bytes = offset;
+  const parts = function* () {
+    yield* images;
+    yield Buffer.alloc(padding);
+    for (let i = 0; i < count; i++) {
+      const p = part(i);
+      for (const a of [p.positions, p.normals, p.uvs, p.index]) if (a) yield Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+    }
+  };
+  if (gltf) {
+    json.buffers = [{ byteLength: bytes, uri: 'data:application/octet-stream;base64,' }];
+    const text = JSON.stringify(json);
+    const cut = text.lastIndexOf('"}]}'); // the uri's closing quote, the buffer, the list and the document
+    w.write(text.slice(0, cut));
+    let carry = Buffer.alloc(0); // base64 goes 3 bytes at a time: what is left over waits for the next chunk
+    for (const chunk of parts()) {
+      const all = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+      const whole = all.length - (all.length % 3);
+      w.write(all.subarray(0, whole).toString('base64'));
+      carry = Buffer.from(all.subarray(whole));
+    }
+    w.write(carry.toString('base64'));
+    w.write(text.slice(cut));
+    return;
+  }
+  json.buffers = [{ byteLength: bytes }];
+  const text = Buffer.from(JSON.stringify(json));
+  const jsonChunk = Buffer.concat([text, Buffer.alloc((4 - (text.length % 4)) % 4, 0x20)]);
+  const header = Buffer.alloc(20);
+  header.write('glTF', 0, 'latin1');
+  header.writeUInt32LE(2, 4);
+  header.writeUInt32LE(12 + 8 + jsonChunk.length + 8 + bytes, 8);
+  header.writeUInt32LE(jsonChunk.length, 12);
+  header.writeUInt32LE(0x4e4f534a, 16); // JSON
+  w.write(header);
+  w.write(jsonChunk);
+  const bin = Buffer.alloc(8);
+  bin.writeUInt32LE(bytes, 0);
+  bin.writeUInt32LE(0x004e4942, 4); // BIN
+  w.write(bin);
+  for (const chunk of parts()) w.write(chunk);
+}
+
+const tilePart = (i) => {
+  const { positions, normals, uvs, index } = tile(i);
+  return { positions, normals, uvs, index };
+};
+
+function glbParts(w, target, gltf = false) {
+  const binary = gltf ? (target * 3) / 4 : target; // a .gltf's text holds 4 base64 characters per 3 bytes
+  writeGltf(w, Math.max(1, Math.ceil(binary / TILE_BYTES)), tilePart, { materials: PLAIN, materialOf: (i) => i % 3, gltf });
+}
+
+function glbMany(w, count) {
+  writeGltf(w, count, patch, { materials: PLAIN, materialOf: (i) => i % 3 });
+}
+
+function glbTextured(w, target) {
+  const side = target >= 64 * MIB ? 4096 : 128;
+  const images = [];
+  let bytes = 0;
+  while (images.length === 0 || bytes < target) {
+    const image = terrainTexture(side, images.length);
+    images.push(image);
+    bytes += image.length + TILE_BYTES;
+  }
+  const materials = images.map((_, k) => ({
+    name: `textured_${k}`, pbrMetallicRoughness: { baseColorTexture: { index: k }, metallicFactor: 0, roughnessFactor: 0.8 },
+  }));
+  writeGltf(w, images.length, tilePart, { materials, materialOf: (i) => i, images });
+}
+
 const [kind, out, mib] = process.argv.slice(2);
 const target = Number(mib ?? 300) * MIB;
-const KINDS = { obj, stl, ply, dae, '3mf': threeMf, '3ds': tds };
-const FIXED = ['obj-exact', 'dae-exact', '3mf-colour'];
+const KINDS = {
+  obj, stl, ply, dae, '3mf': threeMf, '3ds': tds,
+  'glb-parts': glbParts, 'glb-textured': glbTextured, 'gltf-big': (w, bytes) => glbParts(w, bytes, true),
+};
+const FIXED = ['obj-exact', 'dae-exact', '3mf-colour', 'glb-many'];
 if (!(kind in KINDS) && !FIXED.includes(kind)) {
-  process.stderr.write('usage: make_big.mjs <obj|obj-exact|stl|ply|dae|dae-exact|3mf|3mf-colour|3ds> <out> [MiB]\n');
+  process.stderr.write('usage: make_big.mjs <obj|obj-exact|stl|ply|dae|dae-exact|3mf|3mf-colour|3ds|glb-parts|glb-many|glb-textured|gltf-big> <out> [MiB | parts]\n');
   process.exit(64);
 }
 const w = sink(out);
@@ -485,6 +648,10 @@ else if (kind === 'dae-exact') daeExact(w);
 else if (kind === '3mf-colour') {
   const { xml, tiles } = threeMfColour(w, Number(mib ?? 440) * MIB);
   note = `, model XML ${(xml / MIB).toFixed(1)} MiB, ${tiles} tiles + 2 in a component`;
+} else if (kind === 'glb-many') {
+  const parts = Number(mib ?? PARTS_LINE + 1000);
+  glbMany(w, parts);
+  note = `, ${parts} parts`;
 } else KINDS[kind](w, target);
 w.close();
 const size = statSync(out).size;
